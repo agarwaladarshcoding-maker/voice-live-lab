@@ -1,7 +1,7 @@
 //! Reads a public web page or a YouTube video without opening it: a small free Gemini model does it, with the user's own key.
 use serde_json::{json, Value};
 use std::{io::Write, process::{Command, Stdio}};
-/// Small models, the best first. Each has its own free limit (500 questions a day), so when one is used up or busy the next answers at once.
+/// Small models, the best first. Each has its own free limit (500 questions a day for the first two, 20 for the third), so when one is used up or busy the next answers at once.
 const MODELS: [&str; 3] = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
 /// Until when a model is used up.
 static SPENT: std::sync::Mutex<[Option<std::time::Instant>; 3]> = std::sync::Mutex::new([None; 3]);

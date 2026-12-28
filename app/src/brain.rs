@@ -61,6 +61,12 @@ fn names_but(words: &str, apps: &[String]) -> Vec<String> {
 /// Did the user ask something, so that an answer is owed?
 /// They want to hear something, also when it is not put as a question.
 fn wants_to_know(words: &str) -> bool { let l = words.to_lowercase(); asks(words) || ["tell me", "let me know", "read me", "read it to me", "what does", "what is", "find out"].iter().any(|k| l.contains(k)) }
+/// A question about the world that is answered better from pages than from memory: how something is done, what is possible, newest, or supported. Not about what is on the screen or in their own things.
+fn needs_source(words: &str) -> bool {
+    let l = format!(" {} ", words.to_lowercase().replace('’', "'")); let has = |k: &[&str]| k.iter().any(|x| l.contains(x));
+    l.split_whitespace().count() >= 7 && has(&["how do i ", "how can i ", "how to ", "how do you ", "is it possible", "is there a way", "can i still", "which is the ", "what is the latest", "what is the last", "what is the newest", "what is the best", "latest version", "still supported", "why does ", "why is "])
+        && !has(&[" this ", " here ", " screen", " page ", " open tab", " my last ", " my mail", " my message", " my calendar", " told me", " wrote", " sent me", "do it", "for me"])
+}
 /// "I have already told you": nobody has seen anything yet, so this is no answer.
 fn refers_back(s: &str) -> bool { let l = s.to_lowercase(); ["already provided", "already told", "already given", "already read", "already answered", "has been read", "have provided", "has been provided", "as mentioned", "everything requested"].iter().any(|k| l.contains(k)) }
 fn site_name(title: &str) -> String {
@@ -122,7 +128,7 @@ run: target = one zsh command, run in the background in the home folder; you get
 Sure commands: sound osascript -e 'set volume output volume 30' (first read it with osascript -e 'output volume of (get volume settings)' when they say a bit); dark mode osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to true'; open apps osascript -e 'tell application \"System Events\" to get name of every process whose background only is false'; quit osascript -e 'tell application \"Notes\" to quit' (one step for each app; never Finder or Adaskive); free space df -h /System/Volumes/Data; battery pmset -g batt; keep awake caffeinate -d -t 3600 &; picture sizes sips; a sheet or list as a .csv file. \
 Reminders, Calendar, Notes, Mail, Contacts and Messages: osascript with that app is surer and faster than clicking: a reminder: osascript -e 'set d to (current date) + 1 * days' -e 'set time of d to 9 * hours' -e 'tell application \"Reminders\" to make new reminder with properties {name:\"Call the bank\", remind me date:d}'. Today: osascript -e 'set a to current date' -e 'set time of a to 0' -e 'tell application \"Calendar\" to get {summary, start date} of (every event of every calendar whose start date ≥ a and start date < a + 1 * days)'. New event: tell application \"Calendar\" to make new event at end of events of (first calendar whose writable is true) with properties {summary:\"Lunch\", start date:a, end date:a + 1 * hours}. Mail draft: tell application \"Mail\" to make new outgoing message with properties {subject:\"..\", content:\"..\", visible:true}. Look a person up in Contacts first; if there is none, use the chat or mail site they are open in, or ask. Settings pages open with x-apple.systempreferences:com.apple.Sound-Settings.extension (also Bluetooth, Displays-Settings, Network-Settings). \
 risk: pay if the step spends money, authorize if it gives an app, a site or a person access or signs in, forever if it destroys something that no Bin or undo brings back; otherwise none. Sending, posting and putting things in the Bin are none. \
-Meaning: people speak loosely, and speech is misheard. In your first call write goal: what will be different on the Mac when the user is content, not their words. Then take the shortest sure way a skilled person would take, and do it for everything they mean in one go: a whole group of files is one step with a star, as trash ~/Desktop/Screenshot*.png; look into the folder first (look_up files ~/Desktop) to see the real names, and never touch a thing that does not belong to the group. \
+Meaning: people speak loosely, and speech is misheard. Settings means the settings of the app or site in front, when it has its own; the Mac's System Settings only when nothing there fits. When only a scrap of a name was heard (La, Ra), take it only if the rest of their words or exactly one name on the screen fits it for sure; otherwise ask which one. In your first call write goal: what will be different on the Mac when the user is content, not their words. Then take the shortest sure way a skilled person would take, and do it for everything they mean in one go: a whole group of files is one step with a star, as trash ~/Desktop/Screenshot*.png; look into the folder first (look_up files ~/Desktop) to see the real names, and never touch a thing that does not belong to the group. \
 Ways, easiest first: files with move, copy, trash; settings of the Mac, facts about it, many things at once: run; a command of the app: menu; then clicking; then look_up. \
 Do each step once. Only do what was asked. If the user says what to tell somebody (say hi to Kittu, reply that I come at five), write it in the right chat or mail and send it; if they only ask for a draft or a text, do not send. If a dialog is in the way, close it in the safest way. \
 If more than one item fits the user's words and you cannot tell which, or something is unclear or missing, call ask: one short sentence saying what the problem is, and 2 to 4 short choices. Do not ask when the request is clear. \
@@ -460,6 +466,7 @@ impl Brain {
             if !self.more_speech() { self.talks += 1; if self.talks > 1 { self.talks = 1; self.awaiting = Some(Instant::now()); self.write(); return true } self.say.clear() }
             self.log("it started talking; cut off"); self.cut = true; self.awaiting = None;
             if let Some(w) = self.plain_wish() { self.grant(w); return true }
+            if self.from_memory() { return true }
             if !self.more_speech() { self.waits += 1; if self.waits > 4 { self.waits = 0; self.climb(""); return true }
                 let s = self.settle(600); self.tell(&format!("The user cannot hear you. If you wanted to tell them something, call finish now with exactly that in answer. Otherwise make exactly one tool call.{}", self.facts()), s, true) }
             return true
@@ -554,6 +561,7 @@ impl Brain {
                     self.idle_done = true; self.log("nothing was done yet"); let s = self.look(); let f = self.facts();
                     return self.tell(&format!("Not done: nothing was done or answered yet.{f} Do it now, or tell the user plainly in answer why it is not needed or not possible."), s, true)
                 }
+                "finish" if !self.kept.is_empty() && self.from_memory() => return,
                 // It says no, but the log shows every step of the help page: it only did not see a sign of it.
                 "finish" if self.sure_how && self.verified != self.done.len() && self.big.asks.is_empty() && self.deal.item.is_empty() && !self.more_speech() && !asks(&self.heard) && habit::gives_up(a["answer"].as_str().unwrap_or("")) && self.done_after_all() => {
                     self.log(&format!("no “no”: {}", a["answer"])); self.kept.clear(); self.unused = false; self.compared = 2; self.verified = self.done.len(); return self.handle(vec![json!({"name": "finish", "args": {"result": "look at it"}})])
@@ -697,6 +705,11 @@ impl Brain {
     }
     /// The search words, when the model does not write any: from its goal, without anything private.
     fn own_question(&self) -> String { let open = self.open_part(); google::question(open.as_deref().unwrap_or(if self.goal.is_empty() { self.heard.trim() } else { &self.goal }), &self.place(), &self.private()) }
+    /// It is about to answer a question about the world out of its head: the app searches first. True when it does.
+    fn from_memory(&mut self) -> bool {
+        if self.more_speech() || self.cfg.dry || !self.done.is_empty() || !self.looked.is_empty() || !self.habit.untried() || !self.big.asks.is_empty() || !needs_source(&self.heard) || self.cfg.only.is_some() && !(crate::hidden::on() && std::env::var_os("ADA_GOOGLE").is_some()) { return false }
+        self.log("no answer from memory; looks it up first"); self.kept.clear(); self.say.clear(); let q = self.heard.trim().to_string(); self.look_up(&json!({"where": "google", "what": q, "want": q})); true
+    }
     fn not_in_log(&self, missing: &str) -> Option<String> { let open: Vec<String> = self.scr.iter().flat_map(|s| s.items.iter()).filter(|i| matches!(i.role.as_str(), "button" | "menu item")).map(|i| i.label.chars().take(50).collect()).collect(); still_missing(missing, &self.heard, &self.done, &open) }
     /// The log of the steps, with what came up on the screen after them.
     fn proven(&self) -> String { let d = if self.done.is_empty() { "nothing".to_string() } else { self.done.join("; ") }; if self.proof.is_empty() { d } else { format!("{d}. Seen on the screen: {}", self.proof.join("; ")) } }
@@ -1232,6 +1245,7 @@ mod tests {
         assert_eq!(still_missing("star the last message from Meera, mute Kabir for 1 hour, schedule a voice call with Ravi", h, &log, &[]).as_deref(), Some("schedule a voice call with Ravi"));
         assert!(still_missing("archive the chat", "archive the chat", &d(&["clicked \"Archived chats\"", "nothing"])[1..], &[]).is_some()); assert!(still_missing("star Ravi's message", "star Meera's message and star Ravi's message", &d(&["clicked \"Star\""]), &[]).is_some());
     }
+    #[test] fn what_is_looked_up_first() { for t in ["How do I get back a WhatsApp chat that I deleted yesterday when I never made a backup?", "Which is the last macOS version that runs on a MacBook Air from 2017?"] { assert!(needs_source(t), "{t}") } for t in ["How are you today my friend, all good?", "What does the last message from Ravi say?", "How do I say thank you?", "Open my chat with Ravi and tell me what the last message says.", "How do I close this window here on the screen?"] { assert!(!needs_source(t), "{t}") } }
     #[test] fn one_or_several_to_delete() { for t in ["Delete the newest message from Asha", "Remove that reminder"] { assert!(!several(t), "{t}") } for t in ["Delete all messages from Asha", "delete the last 3 messages", "trash both files", "Delete Asha's message and delete Ravi's"] { assert!(several(t), "{t}") } }
     #[test] fn parts_of_a_job() { assert_eq!(parts("Open Safari and mute it"), 1); assert!(parts("Do three things: star the last message from Meera, mute Kabir for 1 hour, and call Ravi") > 2); assert_eq!(parts("Give me the newest message that Asha sent to me yesterday evening please"), 1) }
     #[test] fn half_an_answer() { assert!(!complete("The last message from Ravi")); assert!(complete("Ravi wrote: see you on Saturday.")); assert_eq!(aside(|| Some("x".into())), Some("x".into())); }
