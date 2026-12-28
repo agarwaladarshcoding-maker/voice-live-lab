@@ -11,7 +11,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// True while there is something to stop: a job, a queue or a question.
 pub static BUSY: AtomicBool = AtomicBool::new(false);
 static HELD: AtomicBool = AtomicBool::new(false);
-/// A test run with typed words or a recording never listens to the user's talk key.
+/// A test run with typed words or a recording never listens to the user's talk key; it stops there.
 static DEAF: AtomicBool = AtomicBool::new(false);
 /// Is the talk key down right now? Known even while the working thread is busy.
 pub fn held() -> bool { HELD.load(SeqCst) }
@@ -36,7 +36,7 @@ extern "C" fn tap(_: *const c_void, ty: u32, e: *mut c_void, _: *mut c_void) -> 
     if ty >= 0xfffffffe { CGEventTapEnable(TAP.load(SeqCst), true); return e }
     let (tag, key, flags) = (CGEventGetIntegerValueField(e, 42), CGEventGetIntegerValueField(e, 9), CGEventGetFlags(e));
     let tx = TX.get().unwrap();
-    if ty == 12 && key == TALK && DEAF.load(SeqCst) { return e }
+    if ty == 12 && key == TALK && DEAF.load(SeqCst) { STOP.store(true, SeqCst); let _ = tx.send(Cmd::Stop); return e }
     if ty == 12 && key == TALK && tag != hands::TAG { HELD.store(flags & 0x40 != 0, SeqCst); let _ = tx.send(if flags & 0x40 != 0 { Cmd::TalkDown } else { Cmd::TalkUp }); return e }
     if !BUSY.load(SeqCst) { return e }
     let p = CGEventGetLocation(e); let on = matches!(ty, 1 | 3 | 25) && overlay::HOT.lock().unwrap().iter().any(|r| p.x >= r.origin.x && p.x <= r.origin.x + r.size.width && p.y >= r.origin.y && p.y <= r.origin.y + r.size.height);
