@@ -49,7 +49,7 @@ fn player(command: u32) -> bool { unsafe {
     std::mem::transmute::<*mut c_void, extern "C" fn(u32, *const c_void) -> bool>(f)(command, ptr::null())
 }}
 pub fn on() {
-    let mut h = HELD.lock().unwrap(); if h.is_some() || !crate::held() { return } *WORDS.lock().unwrap() = Default::default(); // the key may be up again already
+    let mut h = HELD.lock().unwrap(); if h.is_some() || !crate::held() || !crate::settings::quiet() { return } *WORDS.lock().unwrap() = Default::default(); // the key may be up again already
     let dev = unsafe { get(1, b"dOut", ANY).filter(|d| !bluetooth(*d) && get(*d, b"mute", OUT) == Some(0) && mute(*d, 1)) }; // already muted by the user: stays so
     *h = Some((dev, std::thread::spawn(|| pausable(&unsafe { apps() }, crate::screen::playing) && player(1))));
 }

@@ -8,12 +8,22 @@ fn write(name: &str, body: &str) { let Some(d) = dir() else { return }; let _ = 
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 fn load() -> Vec<Value> { dir().and_then(|d| std::fs::read_to_string(d.join("memory.jsonl")).ok()).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() }
 /// What the user typed or dictated into a page is not kept, only that something was written. What a command printed is not kept either: tomorrow it is wrong.
-fn plain(s: &str) -> String { if s.starts_with("typed ") { "wrote the text".into() } else { s.split(" (it printed").next().unwrap_or("").chars().take(140).collect() } }
+pub fn plain(s: &str) -> String { if s.starts_with("typed ") { "wrote the text".into() } else { s.split(" (it printed").next().unwrap_or("").chars().take(140).collect() } }
 pub struct Job<'a> { pub words: &'a str, pub how: &'a str, pub did: &'a [String], pub failed: &'a [String], pub learned: &'a [String], pub place: String }
+/// The working thread and the window both change the file.
+static FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn store(all: &[Value]) { let from = all.len().saturating_sub(1000); write("memory.jsonl", &all[from..].iter().map(|v| format!("{v}\n")).collect::<String>()) }
+/// What was learned, newest first: job time, number in that job, text.
+pub fn learned() -> Value { lines(&load()) }
+fn lines(all: &[Value]) -> Value { all.iter().rev().flat_map(|v| v["learned"].as_array().into_iter().flatten().enumerate().map(|(i, l)| json!({"t": v["t"], "i": i, "text": l}))).take(200).collect() }
+pub fn forget(t: u64, i: usize) { let _g = FILE.lock().unwrap(); let mut all = load(); drop_line(&mut all, t, i); store(&all) }
+fn drop_line(all: &mut [Value], t: u64, i: usize) { if let Some(l) = all.iter_mut().find(|v| v["t"] == t && v["learned"].as_array().is_some_and(|l| i < l.len())).and_then(|v| v["learned"].as_array_mut()) { l.remove(i); } }
+pub fn forget_all() { let _g = FILE.lock().unwrap(); let mut all = load(); for v in &mut all { v["learned"] = json!([]) } store(&all) }
 pub fn add(j: &Job) {
+    let _g = FILE.lock().unwrap();
     let list = |v: &[String], n: usize| v.iter().rev().take(n).rev().map(|s| plain(s)).collect::<Vec<_>>();
     let mut all = load(); all.push(json!({"t": now(), "words": j.words.trim().chars().take(300).collect::<String>(), "how": j.how, "did": list(j.did, 12), "failed": list(j.failed, 4), "learned": list(j.learned, 5), "place": j.place}));
-    let from = all.len().saturating_sub(1000); write("memory.jsonl", &all[from..].iter().map(|v| format!("{v}\n")).collect::<String>());
+    store(&all);
 }
 pub fn notepad(j: &Job, looked: &[String]) {
     let part = |t: &str, v: &[String]| if v.is_empty() { String::new() } else { format!("\n## {t}\n{}", v.iter().map(|s| format!("- {}\n", plain(s))).collect::<String>()) };
@@ -52,5 +62,9 @@ mod tests { use super::*;
         assert_eq!(f("add the same Pintola oats again"), ["Add Pintola protein oats to my Amazon cart"]); assert_eq!(f("Reply to Priya once more"), ["Open Priya's mail and reply"]); assert!(f("Turn on dark mode").is_empty()); assert!(f("open that again").is_empty());
     }
     #[test] fn written_text_is_not_kept() { assert_eq!(plain("typed \"my secret\""), "wrote the text"); assert_eq!(plain("open Mail"), "open Mail") }
+    #[test] fn one_learned_line_can_be_forgotten() {
+        let mut a = vec![json!({"t": 5, "learned": ["a", "b"]}), json!({"t": 9, "learned": ["c"]}), json!({"t": 9})]; assert_eq!(lines(&a), json!([{"t": 9, "i": 0, "text": "c"}, {"t": 5, "i": 0, "text": "a"}, {"t": 5, "i": 1, "text": "b"}]));
+        drop_line(&mut a, 5, 0); drop_line(&mut a, 5, 7); drop_line(&mut a, 1, 0); assert_eq!(lines(&a), json!([{"t": 9, "i": 0, "text": "c"}, {"t": 5, "i": 0, "text": "b"}]));
+    }
     #[test] fn times() { assert_eq!(ago(0, 90 * 60), "1 hours ago"); assert_eq!(ago(0, 86400 + 60), "yesterday"); assert_eq!(ago(0, 86400 * 5), "5 days ago") }
 }

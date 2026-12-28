@@ -1,9 +1,10 @@
 //! The setup window: one web page in a native window, only alive while it is open. Main thread only.
-use crate::{brain, helper, history, key, mic::Mic, on_main, settings, Cmd};
+use crate::{brain, helper, history, key, memory, mic::Mic, on_main, settings, undo, Cmd, Fix, Ui, BUSY};
 use objc2::{class, define_class, msg_send, rc::Retained, runtime::AnyObject, sel, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
-use std::{cell::Cell, ffi::c_void, os::unix::fs::PermissionsExt, ptr, sync::Mutex};
+use std::{cell::{Cell, RefCell}, ffi::c_void, os::unix::fs::PermissionsExt, ptr, sync::{atomic::Ordering::SeqCst, Mutex}, time::{Duration, Instant}};
 
 #[link(name = "WebKit", kind = "framework")] extern "C" {}
 #[link(name = "AVFoundation", kind = "framework")] extern "C" {}
@@ -25,6 +26,15 @@ thread_local!(static DELEGATE: Cell<Id> = const { Cell::new(NIL) });
 thread_local!(static CLOSING: Cell<bool> = const { Cell::new(false) }); // close once full screen is left
 /// What the last look at the helper said: "", "checking", "ok", "missing" or "signin".
 static AGY: Mutex<&str> = Mutex::new("");
+
+/// The font of the window and the panel (DM Sans, open licence, ui/DMSans-OFL.txt), only the letters that are needed.
+pub const FONT: &[u8] = include_bytes!("../ui/DMSans.ttf");
+/// Where the page goes when it has loaded: "answer", "key", "helper" or "access".
+thread_local!(static GO: Cell<&'static str> = const { Cell::new("") });
+/// What the panel shows now: state, text, the words understood so far.
+thread_local!(static NOW: RefCell<(&'static str, String, String)> = const { RefCell::new(("idle", String::new(), String::new())) });
+/// What keeps the app from working: kind, and when it is over by itself.
+static TROUBLE: Mutex<Option<(&str, Option<Instant>)>> = Mutex::new(None);
 
 /// A block as the system lays it out, enough to call the navigation answer.
 #[repr(C)] struct Block { isa: *const c_void, flags: i32, reserved: i32, invoke: extern "C" fn(*const Block, isize) }
@@ -73,6 +83,25 @@ unsafe fn leave_full_screen(w: Id) -> bool {
     if !CLOSING.replace(true) { let _: () = msg_send![w, toggleFullScreen: NIL]; }
     true
 }
+/// Opens the window at one place, also when it is open already.
+pub fn show_at(place: &'static str) { GO.set(place); show(); if !WIN.get().1.is_null() { send(json!({"go": place})) } }
+/// Everything the panel shows passes here first, so the window knows the same.
+pub fn now(u: &Ui) {
+    let trouble = |t| *TROUBLE.lock().unwrap() = t;
+    NOW.with_borrow_mut(|n| { let mut set = |s, t: &str| { n.0 = s; n.1 = t.lines().next().unwrap_or("").into() }; match u {
+        Ui::Starting => { set("listening", "Okay, starting"); n.2.clear() } Ui::Ready | Ui::Listening => { set("listening", "Listening"); trouble(None) } Ui::Working(s) => set("working", s), Ui::Ask(q, ..) => set("asking", q), Ui::Words(w) => n.2 = w.clone(), Ui::Level(_) | Ui::Ring(_) => {}
+        Ui::Problem(s, f) => { set("idle", s); match f { Fix::Key => trouble(Some(("key", None))), Fix::Wait(s) => trouble(Some(("limit", Some(Instant::now() + Duration::from_secs(*s))))), Fix::Helper => trouble(Some(("helper", None))), _ => {} } }
+        Ui::Hint(_) | Ui::Answer(_) | Ui::Again(..) | Ui::Done(..) | Ui::Undone(_) | Ui::Stopped => set("idle", "") } });
+    if WIN.get().1.is_null() || matches!(u, Ui::Level(_) | Ui::Ring(_)) { return }
+    send(json!({"now": live()})); if NOW.with_borrow(|n| n.0 == "idle") { std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); on_main(|| send(json!({"changed": true}))) }); } // the list is written a moment after the end; the page then asks for it
+}
+fn live() -> Value { NOW.with_borrow(|n| json!({"state": n.0, "text": n.1, "words": n.2, "tokens": brain::used(), "limit": brain::PER_MINUTE})) }
+fn problem(ok: bool, agy: &str) -> Value {
+    let mut t = TROUBLE.lock().unwrap(); if t.is_some_and(|x| x.1.is_some_and(|e| e <= Instant::now())) { *t = None }
+    if !ok { json!({"kind": "access"}) } else if let Some((k, e)) = *t { json!({"kind": k, "secs": e.map_or(0, |e| e.saturating_duration_since(Instant::now()).as_secs() + 1)}) } else if key::get().is_none() { json!({"kind": "key"}) } else if agy == "missing" || agy == "signin" { json!({"kind": "helper"}) } else { Value::Null }
+}
+/// Puts text on the clipboard, only when the user pressed Copy.
+pub fn copy(s: &str) { unsafe { let p: Id = msg_send![class!(NSPasteboard), generalPasteboard]; let _: isize = msg_send![p, clearContents]; let (s, t) = (NSString::from_str(s), NSString::from_str("public.utf8-plain-text")); let _: bool = msg_send![p, setString: &*s, forType: &*t]; } }
 fn close() { let w = WIN.get().0; if !w.is_null() { unsafe { if !leave_full_screen(w) { let _: () = msg_send![w, close]; } } } }
 
 pub fn show() {
@@ -85,16 +114,19 @@ pub fn show() {
     }
 }
 unsafe fn open() {
-    let d = DELEGATE.get(); let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(780.0, 600.0));
-    let w: Id = msg_send![class!(NSWindow), alloc]; let w: Id = msg_send![w, initWithContentRect: frame, styleMask: 15usize, backing: 2usize, defer: false]; // titled, closable, miniaturizable, resizable
+    let d = DELEGATE.get(); let s: Id = msg_send![class!(NSScreen), mainScreen]; let room: NSRect = msg_send![s, visibleFrame]; // the size of the design, or what fits
+    let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new((room.size.width - 40.0).clamp(860.0, 1200.0), (room.size.height - 40.0).clamp(600.0, 760.0)));
+    let w: Id = msg_send![class!(NSWindow), alloc]; let w: Id = msg_send![w, initWithContentRect: frame, styleMask: 15usize | 1 << 15, backing: 2usize, defer: false]; // titled, closable, miniaturizable, resizable, the page goes up to the top
     let t = NSString::from_str("Adaskive"); let _: () = msg_send![w, setTitle: &*t]; let _: () = msg_send![w, setReleasedWhenClosed: false]; let _: () = msg_send![w, setDelegate: d]; let _: () = msg_send![w, center];
-    let _: () = msg_send![w, setCollectionBehavior: 1usize << 7]; let _: () = msg_send![w, setContentMinSize: frame.size]; // the green button goes full screen
-    let t = NSString::from_str("NSAppearanceNameAqua"); let light: Id = msg_send![class!(NSAppearance), appearanceNamed: &*t]; let _: () = msg_send![w, setAppearance: light]; // always light
+    let _: () = msg_send![w, setCollectionBehavior: 1usize << 7]; let _: () = msg_send![w, setContentMinSize: NSSize::new(860.0, 600.0)]; let _: () = msg_send![w, setTitlebarAppearsTransparent: true]; let _: () = msg_send![w, setTitleVisibility: 1isize]; // the green button goes full screen
+    let t = NSString::from_str("NSAppearanceNameDarkAqua"); let dark: Id = msg_send![class!(NSAppearance), appearanceNamed: &*t]; let _: () = msg_send![w, setAppearance: dark]; // one look, always dark
+    let c: Id = msg_send![class!(NSColor), colorWithSRGBRed: 30.0 / 255.0, green: 26.0 / 255.0, blue: 35.0 / 255.0, alpha: 1.0f64]; let _: () = msg_send![w, setBackgroundColor: c]; // no white flash before the page is there
     let cfg: Id = msg_send![class!(WKWebViewConfiguration), new]; let ucc: Id = msg_send![cfg, userContentController]; let name = NSString::from_str("app"); let _: () = msg_send![ucc, addScriptMessageHandler: d, name: &*name];
     let v: Id = msg_send![class!(WKWebView), alloc]; let v: Id = msg_send![v, initWithFrame: frame, configuration: cfg]; let _: () = msg_send![cfg, release];
+    let no: Id = msg_send![class!(NSNumber), numberWithBool: false]; let k = NSString::from_str("drawsBackground"); let _: () = msg_send![v, setValue: no, forKey: &*k];
     let _: () = msg_send![v, setNavigationDelegate: d]; let _: () = msg_send![w, setContentView: v]; let _: () = msg_send![v, release]; // the window holds it
     LOADED.set(false); WIN.set((w, v));
-    let html = NSString::from_str(PAGE); let _: Id = msg_send![v, loadHTMLString: &*html, baseURL: NIL];
+    let html = NSString::from_str(&PAGE.replace("%FONT%", &B64.encode(FONT))); let _: Id = msg_send![v, loadHTMLString: &*html, baseURL: NIL];
 }
 /// The window is closing: let the web view and its process go.
 unsafe fn release() {
@@ -110,15 +142,18 @@ fn send(v: Value) {
     let s = NSString::from_str(&script(&v)); unsafe { let _: () = msg_send![view, evaluateJavaScript: &*s, completionHandler: NIL]; }
 }
 /// Send from a background thread, followed by the new state.
-fn reply(v: Value) { on_main(move || { send(v); send(state()) }) }
+fn reply(v: Value) { on_main(move || { send(v); send(state(0)) }) }
 
-fn state() -> Value { unsafe {
+/// `seen`: the version of the list the page has; the list goes along only when there is a newer one. 1 is the empty list.
+fn state(seen: u64) -> Value { unsafe {
     let s = settings::load(); let agy = s["agy"] == true;
     let helper = { let a = *AGY.lock().unwrap(); if agy { "ok" } else if a.is_empty() && helper::agy().is_none() { "missing" } else { a } };
     let login: isize = { let svc: Id = msg_send![class!(SMAppService), mainAppService]; msg_send![svc, status] };
-    json!({"state": {"key": key::get().is_some(), "agy": agy, "agyState": helper, "ax": crate::ffi::AXIsProcessTrusted() != 0, "mic": match mic_status() { 3 => "yes", 0 => "ask", _ => "no" }, "login": login == 1,
-        "settings": s, "rows": settings::rows(), "apps": settings::apps(), "history": history::load(),
-        "defaults": {"browser": settings::system_app("https://example.com"), "mail": settings::system_app("mailto:someone@example.com")}}})
+    let (ax, mic, h) = (crate::ffi::AXIsProcessTrusted() != 0, mic_status(), history::version());
+    let mut v = json!({"state": {"setup": settings::set_up(&s), "h": h, "undo": undo::Record::new(memory::dir()).can().map_or(0, |x| x.0), "learned": memory::learned(), "now": live(), "problem": problem(ax && mic == 3, helper), "key": key::get().is_some(), "agy": agy, "agyState": helper, "ax": ax, "mic": match mic { 3 => "yes", 0 => "ask", _ => "no" }, "login": login == 1,
+        "settings": s, "rows": settings::rows(), "apps": settings::apps(),
+        "defaults": {"browser": settings::system_app("https://example.com"), "mail": settings::system_app("mailto:someone@example.com")}}});
+    if h != seen { v["state"]["history"] = json!(history::load()) } let go = GO.replace(""); if !go.is_empty() { v["go"] = json!(go) } v
 }}
 unsafe fn mic_status() -> isize { let t = NSString::from_str("soun"); msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: &*t] }
 fn visit(url: &str) { if let Ok(mut c) = std::process::Command::new("/usr/bin/open").arg(url).spawn() { std::thread::spawn(move || c.wait()); } }
@@ -139,18 +174,19 @@ fn agy_login() -> bool {
 /// One request from the page. The key is never logged, echoed or put into the state.
 fn action(a: Value) { unsafe {
     match a["do"].as_str().unwrap_or("") {
-        "state" => send(state()),
+        "state" => send(state(a["h"].as_u64().unwrap_or(0))),
         "key" => { let k = a["v"].as_str().unwrap_or("").trim().to_string(); std::thread::spawn(move || {
             let r = if k.is_empty() { Err("Paste your key first.".into()) } else { brain::check_key(&k).and_then(|_| if key::save(&k) { Ok(()) } else { Err("Could not save the key on this Mac.".into()) }) };
-            if r.is_ok() { changed() } reply(json!({"key": r.err().unwrap_or("ok".into())}));
+            if r.is_ok() { *TROUBLE.lock().unwrap() = None; changed() } reply(json!({"key": r.err().unwrap_or("ok".into())}));
         }); }
         "keypage" => visit(KEY_PAGE),
         "agy" => { { let mut s = AGY.lock().unwrap(); if *s == "checking" { return } *s = "checking"; } std::thread::spawn(|| {
             let r = helper::check(); *AGY.lock().unwrap() = r;
-            on_main(move || { let mut s = merge(settings::load(), &Value::Null); s["agy"] = json!(r == "ok"); settings::save(&s); send(json!({"agy": r})); send(state()) });
+            on_main(move || { let mut s = merge(settings::load(), &Value::Null); s["agy"] = json!(r == "ok"); settings::save(&s); send(json!({"agy": r})); send(state(0)) });
         }); }
         "agylogin" => if !agy_login() { send(json!({"note": "The helper is not on this Mac yet. Choose “Get it” first."})) },
         "agypage" => visit(AGY_PAGE),
+        "agylogout" => { std::thread::spawn(|| { let ok = helper::logout(); on_main(move || { if ok { *AGY.lock().unwrap() = "signin"; let mut s = merge(settings::load(), &Value::Null); if s["setup"] != "done" { s["setup"] = json!("done") } s["agy"] = json!(false); settings::save(&s); } send(json!({"note": if ok { "agy is signed out." } else { "agy could not be signed out." }})); send(state(0)) }) }); }
         "ax" => {
             let yes: Id = msg_send![class!(NSNumber), numberWithBool: true];
             let d: Id = msg_send![class!(NSDictionary), dictionaryWithObject: yes, forKey: kAXTrustedCheckOptionPrompt as Id];
@@ -161,14 +197,20 @@ fn action(a: Value) { unsafe {
             3 => {}
             _ => visit(MIC_PANE),
         },
-        "apps" => { let ok = settings::save(&merge(settings::load(), &a["v"])); if ok { changed() } send(json!({"saved": ok})); send(state()) }
+        "set" => { let old = settings::load(); let new = merge(old.clone(), &a["v"]); let ok = new == old || settings::save(&new); if ok && new != old { changed() } send(json!({"saved": ok})); send(state(0)) }
+        // Only when nothing else is going on: the job at work writes into the same record.
+        "undo" => if BUSY.load(SeqCst) { send(json!({"undone": "Not now: something else is being done. Try again when it is over."})) } else if let Some(tx) = crate::TX.get() { let _ = tx.send(Cmd::Undo); },
+        "forget" => { if let (Some(t), Some(i)) = (a["t"].as_u64(), a["i"].as_u64()) { memory::forget(t, i as usize) } send(state(0)) }
+        "forgetall" => { memory::forget_all(); let mut s = merge(settings::load(), &Value::Null); if let Some(m) = s.as_object_mut() { m.remove("phrases"); for r in settings::rows().as_array().into_iter().flatten() { m.remove(r[0].as_str().unwrap_or("")); } } let ok = settings::save(&s); changed(); send(json!({"saved": ok})); send(state(0)) }
+        "usage" => { std::thread::spawn(|| { let u = helper::usage(); on_main(move || send(json!({"usage": match u { Some(l) => json!({"rows": l.iter().map(|(n, p, r)| json!({"name": n, "left": p, "reset": r})).collect::<Vec<_>>()}), None => json!({"rows": [], "error": "agy did not tell its limits. It may not be signed in."}) }}))) }); }
+        "copy" => copy(a["v"].as_str().unwrap_or("")),
         "login" => {
             let svc: Id = msg_send![class!(SMAppService), mainAppService];
             let ok: bool = if a["on"] == true { msg_send![svc, registerAndReturnError: ptr::null_mut::<Id>()] } else { msg_send![svc, unregisterAndReturnError: ptr::null_mut::<Id>()] };
             if !ok { send(json!({"note": "The Mac did not allow that. You can change it in System Settings, under Login Items."})) }
-            send(state())
+            send(state(0))
         }
-        "clear" => { history::clear(); send(state()) }
+        "clear" => { history::clear(); send(state(0)) }
         "close" => on_main(close), // not while the page is still calling us
         "quit" => { let app: Id = msg_send![class!(NSApplication), sharedApplication]; let _: () = msg_send![app, terminate: NIL]; }
         _ => {}

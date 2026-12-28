@@ -15,8 +15,11 @@ const ROWS: [(&str, &str, &str, &str); 8] = [
 pub fn dir() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Application Support/Adaskive") }
 fn file() -> PathBuf { dir().join("settings.json") }
 pub fn save(v: &Value) -> bool { std::fs::create_dir_all(dir()).is_ok() && std::fs::write(file(), serde_json::to_vec_pretty(v).unwrap()).is_ok() }
-/// Both required connections were made: the Gemini key is there and agy has answered once.
-pub fn ready() -> bool { crate::key::get().is_some() && load()["agy"] == true }
+/// The Gemini key is there, and the first start was finished (before it could be skipped, agy had to answer once).
+pub fn ready() -> bool { crate::key::get().is_some() && set_up(&load()) }
+pub fn set_up(v: &Value) -> bool { v["setup"] == "done" || v["agy"] == true }
+/// "Pause music while I talk" is on unless the user has switched it off.
+pub fn quiet() -> bool { load()["quiet"] != "off" }
 /// The rows for the window: key, label, hint.
 pub fn rows() -> Value { ROWS.iter().map(|(k, l, h, _)| json!([k, l, h])).collect() }
 pub fn load() -> Value { std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null) }
@@ -32,7 +35,8 @@ pub fn prompt(v: &Value) -> String {
     let mut s: Vec<String> = ROWS.iter().filter_map(|(k, _, _, m)| v[*k].as_str().map(str::trim).filter(|x| !x.is_empty()).map(|x| format!("for {m}: {x}"))).collect();
     let own: Vec<&str> = v["phrases"].as_str().unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).take(30).collect();
     if !own.is_empty() { s.push(format!("the user's own phrases: {}", own.join("; "))) }
-    if s.is_empty() { String::new() } else { format!("\nThe user's usual choices. Use them without asking, unless the user names something else this time: {}.", s.join(". ")) }
+    let name: String = v["name"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect(); let name = if name.is_empty() { name } else { format!("\nThe user's own name is {name}: sign what you write for them with it, when a signature is usual.") };
+    if s.is_empty() { name } else { format!("{name}\nThe user's usual choices. Use them without asking, unless the user names something else this time: {}.", s.join(". ")) }
 }
 
 pub fn apps() -> Vec<String> {
@@ -49,6 +53,7 @@ pub unsafe fn system_app(link: &str) -> String {
 mod tests { use super::*;
     #[test] fn only_filled_lines_reach_the_model() {
         assert_eq!(prompt(&Value::Null), ""); let p = prompt(&json!({"browser": "Safari", "mail": " ", "phrases": "morning = open mail\n\n"}));
-        assert!(p.contains("any website: Safari") && !p.contains("for mail") && p.contains("morning = open mail"));
+        assert!(p.contains("any website: Safari") && !p.contains("for mail") && p.contains("morning = open mail")); assert!(!p.contains("own name")); assert!(prompt(&json!({"name": " Asha\nRao "})).contains("own name is Asha Rao:"));
+        assert!(set_up(&json!({"agy": true})) && set_up(&json!({"setup": "done"})) && !set_up(&json!({"agy": false})) && !set_up(&Value::Null));
     }
 }

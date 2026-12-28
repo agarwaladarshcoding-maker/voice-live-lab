@@ -105,7 +105,7 @@ pub fn show(u: Ui) { P.with_borrow_mut(|p| unsafe { let Some(p) = p else { retur
             Some(f) => { let pad = 7.0; let (w, h) = (f.size.width + pad * 2.0, f.size.height + pad * 2.0); let _: () = msg_send![p.ring, setFrame: r(f.origin.x - pad, p.screen_h - f.origin.y - f.size.height - pad, w, h), display: true];
                 let v: Id = msg_send![p.ring, contentView]; let l: Id = msg_send![v, layer]; set(l, "borderWidth", num(3.0)); set(l, "borderColor", color(0x4e78ee, 1.0)); set(l, "cornerRadius", num((h / 2.0).min(16.0))); set(l, "backgroundColor", color(0x5eddfb, 0.16)); let _: () = msg_send![p.ring, orderFrontRegardless]; } } return }
     if let Ui::Words(w) = u { p.words = w; let _: () = msg_send![class!(CATransaction), begin]; let _: () = msg_send![class!(CATransaction), setDisableActions: true]; caption(p); let _: () = msg_send![class!(CATransaction), commit]; return }
-    let asking = matches!(u, Ui::Ask(..)); if matches!(u, Ui::Starting) { p.words.clear() } p.plain = matches!(u, Ui::Ready | Ui::Listening | Ui::Working(_) | Ui::Done | Ui::Stopped);
+    let asking = matches!(u, Ui::Ask(..)); if matches!(u, Ui::Starting) { p.words.clear() } p.plain = matches!(u, Ui::Ready | Ui::Listening | Ui::Working(_) | Ui::Done(..) | Ui::Stopped);
     p.gen += 1; p.hits.clear(); p.bars.clear();
     let _: () = msg_send![class!(CATransaction), begin]; let _: () = msg_send![class!(CATransaction), setDisableActions: true];
     set(p.root, "sublayers", std::ptr::null_mut()); p.cap = std::ptr::null_mut();
@@ -117,10 +117,10 @@ pub fn show(u: Ui) { P.with_borrow_mut(|p| unsafe { let Some(p) = p else { retur
         Ui::Listening => { orb(p, "wave", false); pill(p, "Listening", true) }
         Ui::Working(s) => { orb(p, "dots", false); pill(p, &s, true) }
         Ui::Ask(q, c, risky) => { orb(p, if risky { "!" } else { "?" }, false); ask(p, &q, &c, risky) }
-        Ui::Answer(s) => { orb(p, "", false); answer(p, &s); hide = Some(stay(&s)) }
-        Ui::Done => { orb(p, "", false); pill(p, "Done", false); hide = Some(2.5) }
+        Ui::Answer(s) | Ui::Again(s, _) | Ui::Undone(s) => { orb(p, "", false); answer(p, &s); hide = Some(stay(&s)) }
+        Ui::Done(s, _) => { orb(p, "", false); pill(p, if s.is_empty() { "Done" } else { &s }, false); hide = Some(2.5) }
         Ui::Stopped => { orb(p, "", true); pill(p, "Stopped. You have control.", false); hide = Some(2.2) }
-        Ui::Problem(s) => { orb(p, "!", true); pill(p, &s, false); hide = Some(6.0) }
+        Ui::Problem(s, _) => { orb(p, "!", true); pill(p, &s, false); hide = Some(6.0) }
         Ui::Level(_) | Ui::Ring(_) | Ui::Words(_) => {}
     }
     caption(p);

@@ -133,6 +133,10 @@ impl Record {
         let (mut t, mut all) = (0, vec![]); for v in self.text().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
             if let Some(x) = v["job"].as_u64() { t = x } else if let Some(i) = v["undone"].as_u64() { if let Some(x) = all.get_mut(i as usize) { let x: &mut (Change, bool) = x; x.1 = true } } else if let Some(c) = from_json(&v) { all.push((c, false)) } } (t, all)
     }
+    /// Something the app itself can take back is in the record and not taken back yet: the time of that job, and what it was in two short lines.
+    pub fn can(&self) -> Option<(u64, String)> { let (t, all) = self.load(); let open: Vec<&Change> = all.iter().filter(|(c, gone)| !gone && !matches!(c, Wrote(_) | Other(_))).map(|x| &x.0).collect(); if open.is_empty() { None } else { Some((t, what(&open))) } }
+    /// The same, but only when it was the job that runs now.
+    pub fn can_now(&self) -> Option<(u64, String)> { if self.open == Some(self.job) { self.can() } else { None } }
     /// The first change of a new job replaces the record of the job before.
     pub fn note(&mut self, c: Change) {
         if self.open != Some(self.job) || self.file.as_ref().map_or(self.mem.is_empty(), |f| !f.exists()) { self.open = Some(self.job); self.texts.clear(); self.write(json!({"job": now()}), true) }
@@ -171,6 +175,15 @@ impl Record {
         if done.is_empty() && left.is_empty() && stop == 0 && all.iter().any(|x| x.1) { return "That is already undone. Nothing was changed now.".to_string() + &if cannot.is_empty() { String::new() } else { format!(" Cannot be undone: {}.", few(&cannot)) } }
         report(&done, &left, &cannot, stop, now().saturating_sub(t))
     }
+}
+/// "12 files moved", and the folder they went to when it is one.
+fn what(all: &[&Change]) -> String {
+    let n = |is: fn(&Change) -> bool| all.iter().filter(|c| is(c)).count(); let say = |n: usize, one: &str, many: &str, did: &str| if n == 1 { format!("1 {one} {did}") } else { format!("{n} {many} {did}") };
+    let to: Vec<&Path> = all.iter().filter_map(|c| if let Moved { from, to, .. } = c { if from.parent() == to.parent() { None } else { to.parent() } } else { None }).collect();
+    let (m, b, c, f) = (n(|c| matches!(c, Moved { .. })), n(|c| matches!(c, Binned { .. })), n(|c| matches!(c, Copied { .. })), n(|c| matches!(c, Made { .. })));
+    if m > 0 { let place = to.first().filter(|p| to.len() == m && to.iter().all(|q| q == *p)).and_then(|p| p.file_name()).map(|p| format!("\nto {}", p.to_string_lossy())); return say(m, "file", "files", if to.is_empty() { "renamed" } else { "moved" }) + &place.unwrap_or_default() }
+    if b > 0 { return say(b, "file", "files", "in the Bin") } if c > 0 { return say(c, "file", "files", "copied") } if f > 0 { return say(f, "new folder", "new folders", "made") }
+    match all.last() { Some(Dark { now, .. }) => format!("Dark mode is {}", if *now { "on" } else { "off" }), Some(Volume { now, .. }) => format!("Volume is {now}"), _ => "Done".into() }
 }
 fn name(c: &Change) -> String { let f = |p: &Path| format!("“{}”", p.file_name().unwrap_or_default().to_string_lossy().chars().take(40).collect::<String>()); match c { Moved { from, .. } | Binned { from, .. } => f(from), Copied { to, .. } => format!("the copy {}", f(to)), Made { to, .. } => format!("the new folder {}", f(to)), Wrote(a) => format!("the text in {a}"), Dark { .. } => "dark mode".into(), Volume { .. } => "the volume".into(), Other(w) => w.clone() } }
 fn few(v: &[String]) -> String { v.iter().take(3).cloned().collect::<Vec<_>>().join("; ") + &if v.len() > 3 { format!("; and {} more", v.len() - 3) } else { String::new() } }
@@ -212,6 +225,11 @@ mod tests { use super::*; use crate::files::change; use std::fs;
     fn sweep(n: &str, ino: u64) { let b = PathBuf::from(std::env::var("HOME").unwrap()).join(".Trash"); let p = b.join(n); assert_eq!(super::tests::ino(&p), ino); if p.is_dir() { fs::remove_dir_all(&p).unwrap() } else { fs::remove_file(&p).unwrap() } }
     fn ino(p: &Path) -> u64 { fs::symlink_metadata(p).unwrap().ino() }
 
+    #[test] fn what_can_be_undone_is_said_in_short() {
+        let m = |a: &str, b: &str| Moved { from: a.into(), to: b.into(), mark: "".into() }; let w = |v: &[Change]| what(&v.iter().collect::<Vec<_>>());
+        assert_eq!(w(&[Made { to: "/d/S".into(), mark: "".into() }, m("/d/a", "/d/S/a"), m("/d/b", "/d/S/b")]), "2 files moved\nto S"); assert_eq!(w(&[m("/d/a", "/d/S/a"), m("/d/b", "/d/T/b")]), "2 files moved"); assert_eq!(w(&[m("/d/a", "/d/b")]), "1 file renamed"); assert_eq!(w(&[Dark { was: false, now: true }]), "Dark mode is on");
+        let mut r = Record::new(None); r.job(1); assert!(r.can().is_none()); r.note(Other("clicked Send".into())); assert!(r.can().is_none()); r.note(m("/d/a", "/d/S/a")); assert!(r.can_now().is_some_and(|x| x.1 == "1 file moved\nto S")); r.job(2); assert!(r.can_now().is_none() && r.can().is_some());
+    }
     #[test] fn everything_goes_back_in_reverse_order() {
         let mut r = Room::new("all"); let id = std::process::id(); r.put("a.txt", "a"); r.put("b.txt", "b"); let (dir, copy) = (format!("in-{id}"), format!("copy-{id}.txt"));
         r.go("folder", &dir, ""); r.go("move", "a.txt", &dir); r.go("move", &format!("{dir}/a.txt"), &format!("{dir}/c.txt")); r.go("copy", &format!("{dir}/c.txt"), &copy); r.go("trash", "b.txt", ""); assert!(!r.p("b.txt").exists());

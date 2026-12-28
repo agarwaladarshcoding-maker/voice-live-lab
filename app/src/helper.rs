@@ -16,6 +16,15 @@ fn run(args: &[&str], secs: u64) -> Option<String> {
 /// "ok", "missing" (not installed) or "signin".
 pub fn check() -> &'static str { if agy().is_none() { return "missing" } if run(&["models"], 30).is_some_and(|o| o.contains("helium")) { "ok" } else { "signin" } }
 
+/// Forgets the Google sign-in of agy, for every program on this Mac that uses it.
+pub fn logout() -> bool { run(&["logout"], 20).is_some() }
+/// What agy itself says about its limits: name, per cent left, when it is full again. Takes about 8 s.
+pub fn usage() -> Option<Vec<(String, f64, String)>> { limits(&run(&["usage", "--json"], 30)?) }
+fn limits(s: &str) -> Option<Vec<(String, f64, String)>> {
+    let v: Value = serde_json::from_str(s.trim()).ok()?; let all = v["command"]["data"]["groups"].as_array()?;
+    Some(all.iter().flat_map(|g| g["buckets"].as_array().into_iter().flatten()).filter(|b| b["disabled"] != true).filter_map(|b| Some((match b["window"].as_str()? { "weekly" => "Weekly".to_string(), "5h" => "Session".to_string(), w => w.to_string() }, (b["remaining_fraction"].as_f64()? * 100.0).clamp(0.0, 100.0).round(), b["reset_time"].as_str().unwrap_or("").to_string()))).collect())
+}
+
 const ROLE: &str = "You are the thinking partner of a fast agent that operates a Mac for the user by voice. The fast agent sees the front window as a numbered list and decides every step in half a second, but it is shallow. You are slower and smarter: you think ahead for it during the whole job.\n\
 What the agent can do: open any app or any full https address (also a direct page or a search result page); click any numbered item on the screen; type into fields; press any key or shortcut; scroll; wait; run any terminal command and read its output (never rm: it has its own way to the Bin); choose a command of the menu bar by its name; find, read, move, rename and bin the user's files, whole groups at once with a star; run the user's Shortcuts; read a whole page, a web address or a YouTube video as text (look_up), and come back to its place. It already has permission for all of that, so never suggest asking the user whether it may. The app itself asks the user only before paying, authorising, passwords and what is gone forever.\n\
 You will get updates: the user's words, what was really done, what failed, and the screen now. For each one think in this order:\n\
@@ -69,5 +78,6 @@ mod tests { use super::*;
     #[test] fn only_finished_turns_are_answers() {
         assert_eq!(answer(r#"{"event":"result","result":{"status":"SUCCESS","response":"Open X\n"}}"#).as_deref(), Some("Open X")); assert_eq!(answer(r#"{"event":"result","result":{"status":"ERROR","response":""}}"#).as_deref(), Some(""));
         assert!(answer(r#"{"event":"step_update"}"#).is_none()); assert!(answer("noise").is_none()); assert!(plain(" OK.\n")); assert_eq!(short("**P/E** 12 [a.com](https://vertexaisearch.x/abc=) and"), "P/E 12 [a.com] and"); assert!(!plain("OK, but open X"));
+        let u = r#"{"command":{"name":"usage","data":{"groups":[{"buckets":[{"window":"weekly","remaining_fraction":0.5249,"reset_time":"2026-12-29T19:08:58Z"},{"window":"5h","disabled":true,"remaining_fraction":0.5}]}]}}}"#; assert_eq!(limits(u), Some(vec![("Weekly".into(), 52.0, "2026-12-29T19:08:58Z".into())])); assert_eq!(limits("please sign in"), None);
     }
 }
