@@ -280,6 +280,10 @@ pub fn calls(what: &str, target: &str, scr: &Screen) -> bool { matches!(what, "c
 fn call_button(label: &str) -> bool { let l = label.to_lowercase(); let w: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect(); w.len() <= 4 && (w.first() == Some(&"call") || w.last() == Some(&"call")) && !w.iter().any(|x| matches!(*x, "end" | "schedule" | "leave" | "new" | "log" | "history" | "missed" | "decline")) }
 /// Did they ask for a call now, not for one at another time?
 pub fn call_wanted(words: &str) -> bool { let l = words.to_lowercase(); let w: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).collect(); w.iter().any(|x| matches!(*x, "call" | "ring" | "phone" | "dial" | "facetime")) && !w.iter().any(|x| matches!(*x, "schedule" | "scheduled" | "plan" | "remind" | "reminder" | "tomorrow")) }
+/// Do their words ask for anything to go out to people? Words of other languages are not judged here.
+pub fn send_wanted(words: &str) -> bool {
+    let l = words.to_lowercase(); l.chars().any(|c| c.is_alphabetic() && !c.is_ascii()) || l.contains("let ") && l.contains(" know") || l.split(|c: char| !c.is_alphanumeric()).any(|w| ["send", "sent", "messag", "repl", "respond", "tell", "text", "writ", "mail", "email", "say", "ask", "post", "answer", "forward", "shar", "invit", "comment", "publish", "tweet", "thank", "wish", "congrat", "inform", "remind", "submit", "bhej", "likh", "bol", "bata", "dm", "ping", "drop"].iter().any(|k| if k.len() < 4 { w == *k } else { w.starts_with(k) }))
+}
 /// Does this step send or post something to people? To whom, or "" when that is not known.
 pub fn sends(what: &str, target: &str, _text: &str, scr: &Screen) -> Option<String> {
     match what {
@@ -296,6 +300,7 @@ pub fn sends(what: &str, target: &str, _text: &str, scr: &Screen) -> Option<Stri
 
 #[cfg(test)]
 mod tests {
+    #[test] fn nothing_goes_out_unasked() { for t in ["Send Asha hi", "Tell Ravi I am late", "Let Meera know", "Reply yes", "Ravi ko bhejo hello"] { assert!(send_wanted(t), "{t}") } for t in ["schedule a voice call with Ravi for tomorrow", "mute Kabir for 1 hour", "Archive the Cousins chat"] { assert!(!send_wanted(t), "{t}") } }
     #[test] fn a_call_is_never_a_guess() { for l in ["Voice call", "Call", "Call Ravi", "Start video call"] { assert!(call_button(l), "{l}") } for l in ["End call", "Schedule call", "Call history", "Recall the message"] { assert!(!call_button(l), "{l}") } assert!(call_wanted("Call Ravi")); assert!(!call_wanted("schedule a voice call with Ravi for tomorrow")); assert!(!call_wanted("open Ravi's chat")) }
     use super::*; use crate::screen::{Ax, Item};
     fn scr(app: &str, role: &str, label: &str) -> Screen { Screen { app: app.into(), items: vec![item(role, label)], ..Screen::none() } }

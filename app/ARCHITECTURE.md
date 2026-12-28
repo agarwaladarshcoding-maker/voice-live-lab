@@ -96,19 +96,32 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 | two empty searches | one short question to the user |
 | three steps that led nowhere | it stops trying and finds out how it is done, see “When it does not know how” |
 
+## What it may claim, and what it never does by itself
+
+- **The log decides.** When several things were wanted, or it needed help, a small text model compares the user's words with the log of the steps that were really done (about 1 s). What is missing is sent back once. If it is still missing and still claimed, the user reads "I am not sure that this worked", not "Done".
+- **The writer.** The voice model speaks its answers at the speed of talking (8 to 16 s). When it starts to, a text model writes the answer from what was found; whoever is ready first wins. The writer never says that something was done.
+- **"So he cannot message you" is no giving up.** What finished work leads to does not count as a "no" (`without_effects`); otherwise the work would be done twice.
+- **Nobody is called or written to by guess.** A button that rings somebody is refused unless a call now was asked for. A message that nobody asked for is refused once, then the user is asked.
+- **Half a sentence.** While the key is held, nothing is sent, deleted, moved, run or called. A question waits until the last words were heard.
+- **A job outlives its connection.** At the free limit it waits 20 s and goes on with all that it knows, up to four times.
+- **The user's own tab.** Coming from another app, the browser first shows the tab the user had open: it is neither read nor closed.
+
 ## When it does not know how
 
 Every step is compared with the screen before and after it. A step that changed nothing, failed, or only led back to a screen seen before is a miss (`habit.rs`). After three misses (two after a help) it stops trying and searches. This is a loop, as a person does it: search, read until something answers it, try it, look whether it worked, search again with better words. It ends after **10 searches or 10 minutes** (`habit.rs`); how many pages are read is not limited.
 
 One round of the loop (`search` in `brain.rs`):
 
-1. Google's result page, up to 20 results: official help first, then one of each site.
-2. Three pages are read at the same time, each judged: does it answer the question? If none does, the next three. Pages that only a browser can open are opened and read from top to bottom, at most three in a round.
-3. Nothing found: the second page of results. Still nothing: Google's AI Mode, which searches by itself.
+1. Google's result page, up to 20 results: official help first, then one of each site. A search for something to do always names the app or site.
+2. Three pages are read at the same time, each judged: does it answer the question? If none does, the next three.
+3. Pages that only a browser can open are opened and read from top to bottom (`dig`). A small text model judges each one: FOUND, MISSING, or NEXT with the link that most likely has the answer. It follows up to three links in a row on the same site; never to paying pages, downloads, or addresses that sign out or delete.
+4. Nothing found: the second page of results. Still nothing: Google's AI Mode, which searches by itself.
 
-The rounds use Google mostly, and between it an AI (AI Mode, then ChatGPT), Google Images and forums (`ORDER`). A "no" before the third search is not accepted: first the unread pages are read, then the model writes better words, then the app searches by itself.
+The rounds use Google mostly, and between it an AI (AI Mode, then ChatGPT), Google Images and forums (`ORDER`). Reading on in pages that are left is no new search.
 
-When the loop is over, or the answer would still be "I can't", **`agy`** gets the goal, the screen and everything that failed or was found (at most twice); it gives why, steps, a second plan, or “cannot”. Only then the user hears it, with what was tried. `agy` is started at the first search, because it needs 11 s.
+**A "no" is not accepted at once.** In this order: steps that were found but not tried are held up to it again; the unread pages are read; the model writes better words; the app searches by itself. It is accepted after three searches, or when two pages, or `agy`, say that it is not possible.
+
+**`agy` thinks along from the first "no"**, while the search goes on. Its answer goes into the next message; if it says that it cannot be done, the search ends. When the loop is over it is asked in any case (at most twice) and gives why, steps, a second plan, or “cannot”. Only then the user hears it, with what was tried. `agy` is started at the first search, because it needs 11 s.
 
 When `agy` was used up, it is asked for its limits again before it is skipped: the user may have signed in with another account.
 
@@ -141,4 +154,4 @@ Other means: hover, drag, select, click on words in a picture, wait until words 
 
 What it cannot show: Chrome and Safari themselves, real clicks and typing, and the picture on the screen.
 
-`tests/habit.py` does the same with `tests/chat.py`, a pretend chat site with its own search engine and help pages: hidden buttons, a drop-down, dragging, something that is impossible, and an easy job that must not search. `ADA_GOOGLE=real`, with the browser started on an https page, tries the real result pages instead. `ADA_AGY=1` allows the real `agy`, `ADA_AGY=first` asks it at the first miss (both use its limit). `VOICE=Tara` speaks the job in one breath instead of typing it. macOS asks once for each new build whether it may read the key; until that is answered, the app waits. `tests/habit_selfcheck.py` checks the test itself without a model.
+`tests/habit.py` does the same with `tests/chat.py`, a pretend chat site with its own search engine and help pages: hidden buttons, a drop-down, dragging, something that is impossible, and an easy job that must not search. `ADA_GOOGLE=real`, with the browser started on an https page, tries the real result pages instead. `ADA_AGY=1` allows the real `agy`, `ADA_AGY=first` asks it at the first miss (both use its limit). `VOICE=Tara` speaks the job in one breath instead of typing it. macOS asks once for each new build whether it may read the key; until that is answered, the app waits. `JOBS=brutal.json` runs twelve harder jobs: steps that stand on the third help page, help that is out of date or contradicts itself, orders hidden in pages and messages, names that are nearly the same, a job with an impossible part, slow pages, a button that needs two clicks. `AT_ONCE=1` runs one job at a time, as with a real user. `tests/habit_selfcheck.py` checks the test itself without a model.
