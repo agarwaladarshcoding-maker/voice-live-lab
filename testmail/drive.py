@@ -11,10 +11,21 @@ mail = subprocess.Popen([S + "/TestMail", here + "/page.html", slow], stdout=sub
 threading.Thread(target=lambda: [say(l.strip()) for l in mail.stdout], daemon=True).start(); time.sleep(2)
 front = subprocess.run([here + "/../app/target/release/adaskive", "--look", "--show"], capture_output=True, text=True).stdout.split("App: ")[-1].split(".")[0]
 if front != "TestMail": mail.terminate(); sys.exit("SKIPPED: the test window did not come to the front")
-app = subprocess.Popen([here + "/../app/target/release/adaskive", "--only", "TestMail", "--pcm" if job.endswith(".pcm") else "--text", job], stderr=subprocess.PIPE, text=True, env={**os.environ, "ADA_HOT": "1"})
+mic = job.endswith(".wav") # real microphone: hold the real key, wait for Ready, play the sentence through the speaker
+early = os.environ.get("EARLY") # a sound played while it still says "starting"; must be ignored
+env = {**os.environ, "ADA_HOT": "1"}
+if mic: # its own settings folder, so the user's are untouched
+    home = S + "/michome"; d = home + "/Library/Application Support/Adaskive"; os.makedirs(d, exist_ok=True); open(d + "/settings.json", "w").write('{"agy": true}'); env.update(HOME=home, ADA_REAL_HOME=os.environ["HOME"])
+app = subprocess.Popen([here + "/../app/target/release/adaskive", "--only", "TestMail"] + ([] if mic else ["--pcm" if job.endswith(".pcm") else "--text", job]), stderr=subprocess.PIPE, text=True, env=env)
+if mic:
+    time.sleep(1.0); subprocess.run([S + "/poke", "talkdown"])
+    if early: subprocess.Popen(["afplay", early])
+def talk(): subprocess.run(["afplay", job]); time.sleep(0.3); subprocess.run([S + "/poke", "talkup"])
 hot, asked, names = [], 0, None
 for l in app.stderr:
     l = l.strip()
+    if mic and l.endswith("] ready"): threading.Thread(target=talk, daemon=True).start()
+    if mic and re.search(r"\] (done;|stopped)|released before", l): time.sleep(0.5); app.terminate(); break
     if " ASK " in l: names = re.findall(r'"((?:[^"\\]|\\.)*)"', l[l.rindex('["'):])
     if " GATE " in l: names = None
     if l.startswith("HOT"): hot = re.findall(r"([\d.]+),([\d.]+)", l); 

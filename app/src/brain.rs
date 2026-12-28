@@ -316,6 +316,8 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
         let active = b.job || b.awaiting.is_some();
         if let Ok(c) = rx.recv_timeout(Duration::from_millis(if active { 3 } else { 400 })) { b.command(c); while let Ok(c) = rx.try_recv() { b.command(c) } }
         while b.read() {} b.pump();
+        // Answers take about 0.5 s, 2.5 s at worst. A cough or a scrap of a word gets none: don't let it hold up what was said next.
+        if b.awaiting.is_some_and(|t| t.elapsed().as_secs() >= 3) && matches!(b.out.front(), Some(Out::Start)) && b.calls.is_empty() { b.awaiting = None; b.log("no answer; going on with the next words") }
         if b.awaiting.is_some_and(|t| t.elapsed().as_secs() >= 8) { b.awaiting = None; b.log("no answer in 8 s"); if b.job && !b.more_speech() { b.idle_answer() } }
         if !b.job && b.ws.is_some() && b.last_tx.elapsed().as_secs() > 95 { b.send(json!({"realtimeInput": {"audio": {"data": B64.encode([0u8; 640]), "mimeType": "audio/pcm;rate=16000"}}})) } // idle sessions are closed after 120 s
         if !b.job { let now = Instant::now(); if !keep(b.used, now) { if b.ws.is_some() { b.log("not used for a while; disconnecting"); b.close() } } else if b.ws.is_none() && b.retry_at.is_none_or(|t| now > t) { let _ = b.fresh(); } } // silent
