@@ -4,7 +4,7 @@ use ffi::*;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
 
-#[derive(Clone, Debug)] pub enum Cmd { /** With the number of the press. */ TalkDown(u64), TalkUp, /** This press gets no sound, and why. */ NoSound(u64, String), Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Thought(u64, Option<String>), Found(u64, Result<String, String>), Finding(u64, usize, Option<String>), Verdict(u64, Option<String>), /** Take the last job back: the button, not the voice. */ Undo }
+#[derive(Clone, Debug)] pub enum Cmd { /** With the number of the press. */ TalkDown(u64), TalkUp, /** This press gets no sound, and why. */ NoSound(u64, String), Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Written(u64, Option<String>), Thought(u64, Option<String>), Found(u64, Result<String, String>), Finding(u64, usize, Option<String>), Verdict(u64, Option<String>), /** Take the last job back: the button, not the voice. */ Undo }
 #[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), Ask(String, Vec<String>, bool), Answer(String), /** The last answer once more, and how old it is. */ Again(String, String), /** What was done, when that is worth saying, and whether to offer Undo. */ Done(String, bool), Undone(String), Stopped, /** A second line says what to do. */ Problem(String, Fix), Level(f32), /** The last words that were understood. */ Words(String), Ring(Option<CGRect>) }
 
 /// The one button that helps with a problem.
