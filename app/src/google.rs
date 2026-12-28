@@ -81,6 +81,8 @@ fn real(links: &[(String, String)], hidden: bool) -> Vec<Hit> {
 /// The host of a result, also when its address is sealed.
 fn host_of(h: &Hit) -> String { if sealed(&h.url) { named(&h.title).unwrap_or_default().trim_start_matches("www.").to_string() } else { host(&h.url) } }
 fn host(u: &str) -> String { parts(u).map(|p| p.1.trim_start_matches("www.").to_string()).unwrap_or_default() }
+/// "whatsapp" for https://web.whatsapp.com/; nothing for a number.
+pub fn label(url: &str) -> String { let s = site(&host(url)); let l = s.split('.').next().unwrap_or(""); if l.chars().all(|c| c.is_ascii_digit()) { String::new() } else { l.to_string() } }
 /// Two addresses of the same site.
 pub fn same_site(a: &str, b: &str) -> bool { let (a, b) = (site(&host(a)), site(&host(b))); !a.is_empty() && a == b }
 /// The company behind a host: its last two names, three for ones like co.in.
