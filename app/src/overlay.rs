@@ -271,11 +271,11 @@ unsafe fn draw_sign(p: &mut Panel, parent: Id, x: f64, y: f64, kind: &str) {
     p.bars.clear();
     match kind {
         "bars" => {
-            // 4 vertical bars using exact DESIGN.md positions; live mic RMS scales heights.
-            for (i, h) in [5.0f64, 12.0, 8.0, 4.0].iter().enumerate() {
-                let bx = x + 7.0 + i as f64 * 4.66;
-                let by = y + 14.0 - h / 2.0;
-                let b = layer(class!(CALayer), parent, r(bx, by, 2.4, *h), 1.2);
+            // 4 vertical bars in a dedicated 28x28 container so Ui::Level(v) updates stay locked to the sign box.
+            let box_l = layer(class!(CALayer), parent, r(x, y, SIGN_BOX, SIGN_BOX), 0.0);
+            for i in 0..BAR_COUNT {
+                let (bx, by, bw, bh) = bar_rect(0.0, 0.0, i, 0.0);
+                let b = layer(class!(CALayer), box_l, r(bx, by, bw, bh), BAR_W / 2.0);
                 set(b, "backgroundColor", color(OK, 1.0));
                 p.bars.push(b);
             }
@@ -371,6 +371,26 @@ unsafe fn update_caption(p: &mut Panel) {
 }
 
 // ---- pure helpers tested in unit tests ----
+const SIGN_BOX: f64 = 28.0;
+const BAR_COUNT: usize = 4;
+const BAR_W: f64 = 2.4;
+/// Exact DESIGN.md Section 5 resting heights (stroke centers at 7.0..=21.0 in the 28x28 box).
+const BAR_BASE_H: [f64; BAR_COUNT] = [5.0, 12.0, 8.0, 4.0];
+const BAR_PEAK_H: [f64; BAR_COUNT] = [13.0, 20.0, 17.0, 11.0];
+const BAR_CENTERS_X: [f64; BAR_COUNT] = [7.0, 7.0 + 14.0 / 3.0, 7.0 + 28.0 / 3.0, 21.0];
+
+/// Returns `(x, y, w, h)` for audio bar `index` inside a 28x28 sign box at `(sign_x, sign_y)`.
+/// Matches DESIGN.md stroke centers (left edge = center - BAR_W / 2) and stays vertically centered.
+fn bar_rect(sign_x: f64, sign_y: f64, index: usize, level: f32) -> (f64, f64, f64, f64) {
+    let i = index.min(BAR_COUNT - 1);
+    let v = if level.is_nan() { 0.0 } else { (level as f64).clamp(0.0, 1.0) };
+    let base = BAR_BASE_H[i];
+    let h = (base + v * (BAR_PEAK_H[i] - base)).clamp(4.0, 20.0);
+    let bx = sign_x + BAR_CENTERS_X[i] - BAR_W / 2.0;
+    let by = sign_y + SIGN_BOX / 2.0 - h / 2.0;
+    (bx, by, BAR_W, h)
+}
+
 fn stay(s: &str) -> f64 { (1.0 + s.split_whitespace().count() as f64 / 2.9).clamp(5.0, 25.0) }
 
 fn split_two(s: &str) -> (&str, &str) {
@@ -682,12 +702,14 @@ pub fn show(u: Ui) {
     P.with_borrow_mut(|p| unsafe {
         let Some(p) = p else { return };
         if let Ui::Level(v) = u {
-            let hs = [5.0, 12.0, 9.0, 5.0];
+            if p.bars.is_empty() { return }
+            let _: () = msg_send![class!(CATransaction), begin];
+            let _: () = msg_send![class!(CATransaction), setDisableActions: true];
             for (i, b) in p.bars.iter().enumerate() {
-                let h = (4.0 + v as f64 * hs[i.min(3)] * 1.4).min(20.0);
-                let f: NSRect = msg_send![*b, frame];
-                let _: () = msg_send![*b, setFrame: r(f.origin.x, 14.0 - h / 2.0, 2.4, h)];
+                let (bx, by, bw, bh) = bar_rect(0.0, 0.0, i, v);
+                let _: () = msg_send![*b, setFrame: r(bx, by, bw, bh)];
             }
+            let _: () = msg_send![class!(CATransaction), commit];
             return;
         }
         if let Ui::Ring(f) = u {
