@@ -73,7 +73,9 @@ def once(c, exe, S):
     return {"result": "fail" if bad else "ok", "why": bad, **base}
 def main():
     S = os.environ["S"]; out, exe = sys.argv[1], os.path.abspath(sys.argv[2]); times = int(sys.argv[3]) if len(sys.argv) > 3 else 1; ids = set(map(int, sys.argv[4:]))
-    cases = [c for c in json.load(open(here + "/habit.json")) if not ids or c["id"] in ids]; logs = out + ".logs"; os.makedirs(logs, exist_ok=True)
+    jobs = os.environ.get("JOBS", "habit.json")
+    jobs_path = jobs if os.path.isabs(jobs) or os.path.exists(jobs) else os.path.join(here, jobs)
+    cases = [c for c in json.load(open(jobs_path)) if not ids or c["id"] in ids]; logs = out + ".logs"; os.makedirs(logs, exist_ok=True)
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(s, quit)
     rows = []
     def job(c, k):
