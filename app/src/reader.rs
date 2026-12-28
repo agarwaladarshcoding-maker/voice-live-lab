@@ -18,6 +18,8 @@ fn text(v: &Value) -> Result<String, String> {
 }
 pub fn page(url: &str, want: &str) -> Result<String, String> { ask(json!({"contents": [{"parts": [{"text": format!("Read {url} . What is needed from it: {want}. {HOW}")}]}], "tools": [{"url_context": {}}]}), 12) }
 pub fn video(url: &str, want: &str) -> Result<String, String> { ask(json!({"contents": [{"parts": [{"file_data": {"file_uri": url}}, {"text": format!("Watch and listen. What is needed from it: {want}. {HOW}")}]}]}), 30) }
+/// Looks at a picture of the window: for drawings, photos, charts and apps that do not say what is in them.
+pub fn picture(file: &str, want: &str) -> Result<String, String> { use base64::Engine; let d = std::fs::read(file).map_err(|e| e.to_string())?; let _ = std::fs::remove_file(file); ask(json!({"contents": [{"parts": [{"inline_data": {"mime_type": "image/jpeg", "data": base64::engine::general_purpose::STANDARD.encode(d)}}, {"text": format!("This is the window in front on a Mac. What is needed from it: {want}. {HOW}")}]}]}), 15) }
 /// For a web address: everything that is not a plain letter or digit is written as %XX.
 pub fn enc(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else if b == b' ' { "+".into() } else { format!("%{b:02X}") }).collect() }
 pub fn is_video(u: &str) -> bool { ["https://www.youtube.com/watch?v=", "https://youtube.com/watch?v=", "https://m.youtube.com/watch?v=", "https://youtu.be/", "https://www.youtube.com/shorts/"].iter().any(|p| u.starts_with(p)) }

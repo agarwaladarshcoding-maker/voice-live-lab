@@ -7,6 +7,11 @@ unsafe fn post(e: *mut std::ffi::c_void) { if e.is_null() { return } CGEventSetI
 fn ms(n: u64) { sleep(Duration::from_millis(n)) }
 
 fn mouse_click(p: CGPoint) { unsafe { for (t, wait) in [(5, 15), (1, 25), (2, 10)] { if stopped() && t != 2 { return } post(CGEventCreateMouseEvent(ptr::null(), t, p, 0)); ms(wait) } } }
+/// Two quick clicks, or one with the right button.
+fn other_click(p: CGPoint, right: bool) { unsafe {
+    let ev = |t: u32, b: u32, n: i64, wait: u64| { let e = CGEventCreateMouseEvent(ptr::null(), t, p, b); if !e.is_null() { CGEventSetIntegerValueField(e, 1, n) } post(e); ms(wait) };
+    ev(5, 0, 0, 15); if right { ev(3, 1, 1, 25); ev(4, 1, 1, 10) } else { for n in [1, 2] { ev(1, 0, n, 20); ev(2, 0, n, 30) } }
+} }
 fn key(code: u16, flags: u64) { unsafe { for down in [true, false] { let e = CGEventCreateKeyboardEvent(ptr::null(), code, down); if !e.is_null() { CGEventSetFlags(e, flags) } post(e); ms(8) } } }
 fn type_text(s: &str) -> Result<(), String> { unsafe {
     for line in s.split_inclusive('\n') {
@@ -42,6 +47,7 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             let t = target.trim(); if t.is_empty() || t.starts_with('-') { return Err("open needs an app name, a web address or a file".into()) }
             if t.starts_with('/') || t.starts_with('~') { let p = crate::files::openable(t)?; let mut c = Command::new("/usr/bin/open"); let a = text.trim(); if !a.is_empty() && !a.starts_with('-') && !a.contains('/') { c.args(["-a", a]); } return if c.arg(&p).output().is_ok_and(|o| o.status.success()) { Ok(()) } else { Err("it could not be opened".into()) } }
             let web = t.starts_with("https://") || t.starts_with("http://");
+            if t.split_once(':').is_some_and(|(s, r)| !r.is_empty() && ["x-apple.systempreferences", "mailto", "maps", "facetime", "facetime-audio", "sms", "imessage", "music", "spotify"].contains(&s.to_lowercase().as_str())) { return if Command::new("/usr/bin/open").arg(t).output().is_ok_and(|o| o.status.success()) { Ok(()) } else { Err("no app on this Mac opens that address".into()) } }
             if !web && t.contains("://") { return Err("only web addresses and apps can be opened".into()) }
             let named = Some(text.trim().to_string()).filter(|b| !b.is_empty() && !b.starts_with('-') && !b.contains('/')); let by = |b: Option<String>| b.and_then(|b| Command::new("/usr/bin/open").args(["-a", &b, t]).output().ok()).filter(|o| o.status.success());
             let o = if web { match by(named).or_else(|| by(crate::settings::browser())) { Some(o) => Ok(o), None => Command::new("/usr/bin/open").arg(t).output() } } else { Command::new("/usr/bin/open").args(["-a", t]).output() }.map_err(|e| e.to_string())?;
@@ -58,6 +64,11 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             // A real click lands on whatever is there now, so only click if the element has not moved or gone.
             let f = crate::screen::frame(it.el.0).ok_or(gone)?; if (f.origin.y - before.origin.y).abs() > 2.0 || (f.origin.y - it.frame.origin.y).abs() > 400.0 { return Err(gone.into()) }
             mouse_click(CGPoint { x: f.origin.x + f.size.width / 2.0, y: f.origin.y + f.size.height / 2.0 }); Ok(())
+        }
+        "double click" | "right click" => {
+            let it = scr.at(target).ok_or("that number is not on the newest screen; use the newest list")?; same_app(scr)?;
+            let f = crate::screen::frame(it.el.0).ok_or("that element is gone; look at the new screen")?; if (f.origin.y - it.frame.origin.y).abs() > 400.0 { return Err("the screen changed; look at the new screen".into()) }
+            other_click(CGPoint { x: f.origin.x + f.size.width / 2.0, y: f.origin.y + f.size.height / 2.0 }, what == "right click"); Ok(())
         }
         "type" => {
             same_app(scr)?;
@@ -78,7 +89,6 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             if plain { return Err("to write characters use type; press is for special keys and shortcuts".into()) }
             key(c, f); Ok(())
         }
-        "move" | "copy" | "folder" | "trash" => crate::files::change(what, target, text),
         "shortcut" => crate::files::shortcut(target),
         "menu" => { same_app(scr)?; crate::screen::choose(scr.pid, target) }
         "scroll" => { let d = if target.contains("up") { 8 } else { -8 }; for _ in 0..4 { unsafe { post(CGEventCreateScrollWheelEvent2(ptr::null(), 1, 1, d, 0, 0)) } ms(20) } Ok(()) }
@@ -88,25 +98,30 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
 
 const DELETE: &[&str] = &["delete", "trash", "erase", "remove", "discard", "uninstall", "bin"];
 const PAY: &[&str] = &["pay", "buy", "purchase", "checkout", "order", "subscribe", "donate", "transfer"];
-const SEND: &[&str] = &["send", "post", "publish", "submit", "tweet", "share", "forward"];
+const ALLOW: &[&str] = &["authorize", "authorise", "allow", "grant", "approve"];
+fn words_of(l: &str) -> Vec<String> { l.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect() }
+/// Pay, authorise, or gone for good. Everything else the user wants done without a question.
+fn grave(label: &str) -> Option<&'static str> {
+    let w = words_of(label); if w.is_empty() || w.len() > 8 { return None } let any = |l: &[&str]| w.iter().any(|x| l.contains(&x.as_str()));
+    if any(&["forever", "permanently", "immediately"]) && any(DELETE) || any(&["empty"]) && any(&["trash", "bin"]) || any(&["erase"]) || any(&["delete", "close", "deactivate"]) && any(&["account", "repository", "workspace"]) { return Some("forever") }
+    if any(PAY) { return Some("pay") } if any(ALLOW) && !any(&["cookie", "cookies"]) { return Some("authorize") } None
+}
+/// Does this step delete something (into a Bin)? It is not asked about, but it must be settled before the next one.
+pub fn deletes(what: &str, target: &str, scr: &Screen) -> bool { what == "trash" || what == "click" && scr.at(target).is_some_and(|i| !matches!(i.role.as_str(), "row" | "text" | "heading") && words_of(&i.label).iter().any(|w| DELETE.contains(&w.as_str()))) || what == "press" && matches!(parse_key(target), Some((51 | 117, f)) if f & 0x100000 != 0) }
 /// The one fixed safety check. Returns what is about to happen if the user has to say yes first.
 pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen) -> Option<&'static str> {
-    let label = if what == "click" { scr.at(target).map(|i| i.label.to_lowercase()).unwrap_or_default() } else if what == "menu" { target.rsplit('>').next().unwrap_or("").to_lowercase() } else { String::new() };
-    let first: Vec<String> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
-    let row = what == "click" && scr.at(target).is_some_and(|i| matches!(i.role.as_str(), "row" | "text" | "heading" | "field" | "tab"));
-    let has = |ws: &[&str]| !row && first.len() <= 8 && first.iter().any(|w| ws.contains(&w.as_str()));
-    let keys = if what == "press" { parse_key(target) } else { None };
-    let chat = ["Messages", "WhatsApp", "Slack", "Telegram", "Discord", "Teams", "Signal", "Messenger"].iter().any(|a| scr.app.contains(a) || scr.title.contains(a));
-    let terminal = ["Terminal", "iTerm", "Ghostty", "Warp", "kitty", "Alacritty", "WezTerm"].iter().any(|a| scr.app.contains(a));
-    if terminal && (matches!(what, "type" | "fill") && text.contains('\n') || matches!(keys, Some((36, _)))) { return Some("run") }
-    if what == "trash" { return Some("delete") } if what == "shortcut" { return Some("shortcut") }
-    // Return or space outside a text field presses a button we can't be sure of: ask if a dangerous one is on screen.
-    let blind = matches!(keys, Some((36 | 49, _))) && !scr.focused.starts_with("field");
-    let near = |ws: &[&str]| blind && scr.items.iter().filter(|i| i.role == "button").any(|i| i.label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ws.contains(&w)));
-    if near(DELETE) { return Some("delete") } if near(PAY) { return Some("pay") } if near(SEND) { return Some("send") }
-    if declared == "delete" || has(DELETE) || matches!(keys, Some((51 | 117, f)) if f & 0x100000 != 0) { return Some("delete") }
-    if declared == "pay" || has(PAY) { return Some("pay") }
-    if declared == "send" || has(SEND) || matches!(keys, Some((36, f)) if f & 0x100000 != 0 || chat && f & 0x20000 == 0) { return Some("send") }
+    if what == "run" { return crate::shell::heavy(target) }
+    if let Some(k) = ["pay", "authorize", "forever"].into_iter().find(|k| *k == declared) { return Some(k) }
+    let it = scr.at(target); let keys = if what == "press" { parse_key(target) } else { None };
+    if matches!(what, "click" | "double click") && it.is_some_and(|i| !matches!(i.role.as_str(), "row" | "text" | "heading" | "field" | "tab")) { if let Some(k) = grave(&it?.label) { return Some(k) } }
+    if what == "menu" { return grave(target.rsplit('>').next().unwrap_or("")) }
+    if matches!(what, "type" | "fill") {
+        if it.is_some_and(|i| i.value == "(hidden)") || what == "type" && scr.items.iter().any(|i| i.value == "(hidden)" && scr.focused == format!("field \"{}\"", i.label)) { return Some("password") }
+        if ["Terminal", "iTerm", "Ghostty", "Warp", "kitty", "Alacritty", "WezTerm"].iter().any(|a| scr.app.contains(a)) { return crate::shell::heavy(text) }
+    }
+    if matches!(keys, Some((51 | 117, f)) if f & 0x100000 != 0 && f & 0xa0000 != 0) { return Some("forever") } // empties the Bin, or deletes without it
+    // Return or space outside a text field presses a button we can't be sure of: ask if a grave one is on screen.
+    if matches!(keys, Some((36 | 49, _))) && !scr.focused.starts_with("field") { return scr.items.iter().filter(|i| i.role == "button").find_map(|i| grave(&i.label)) }
     None
 }
 
@@ -114,25 +129,17 @@ pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen)
 mod tests {
     use super::*; use crate::screen::{Ax, Item};
     fn scr(app: &str, role: &str, label: &str) -> Screen { Screen { pid: 0, app: app.into(), title: String::new(), focused: String::new(), cut: false, url: String::new(), blank: false, base: 0, items: vec![Item { role: role.into(), label: label.into(), value: String::new(), frame: CGRect::default(), el: Ax(cfstr("x")) }] } }
-    #[test] fn send_delete_pay_always_ask() {
-        assert_eq!(risky("click", "1", "", "none", &scr("Mail", "button", "Send")), Some("send")); assert_eq!(risky("click", "1", "", "none", &scr("Finder", "button", "Move to Trash")), Some("delete"));
-        assert_eq!(risky("click", "1", "", "none", &scr("Safari", "button", "Buy now")), Some("pay")); assert_eq!(risky("press", "cmd+return", "", "none", &scr("Mail", "field", "")), Some("send"));
-        assert_eq!(risky("press", "return", "", "none", &scr("Slack", "field", "")), Some("send")); assert_eq!(risky("press", "cmd+backspace", "", "none", &scr("Finder", "row", "a")), Some("delete"));
-        assert_eq!(risky("menu", "File > Move to Trash", "", "none", &scr("Finder", "row", "a")), Some("delete")); assert_eq!(risky("menu", "File > Export", "", "none", &scr("Finder", "row", "a")), None); assert_eq!(risky("click", "1", "", "send", &scr("Odd app", "button", "Go")), Some("send"));
+    #[test] fn only_grave_steps_ask() {
+        let c = |l: &str| risky("click", "1", "", "none", &scr("Safari", "button", l));
+        assert_eq!(c("Buy now"), Some("pay")); assert_eq!(c("Authorize app"), Some("authorize")); assert_eq!(c("Empty Trash"), Some("forever")); assert_eq!(c("Delete permanently"), Some("forever")); assert_eq!(c("Delete my account"), Some("forever"));
+        for l in ["Send", "Move to Trash", "Delete", "Reply", "Post", "Allow all cookies", "Add to cart"] { assert_eq!(c(l), None, "{l}") }
+        assert_eq!(risky("click", "1", "", "pay", &scr("Odd app", "button", "Go")), Some("pay")); assert_eq!(risky("click", "1", "", "none", &scr("Mail", "row", "Your order has shipped")), None); assert_eq!(risky("press", "return", "", "none", &scr("Slack", "field", "")), None);
+        assert_eq!(risky("press", "cmd+backspace", "", "none", &scr("Finder", "row", "a")), None); assert_eq!(risky("press", "cmd+shift+backspace", "", "none", &scr("Finder", "row", "a")), Some("forever")); assert_eq!(risky("menu", "Finder > Empty Trash…", "", "none", &scr("Finder", "row", "a")), Some("forever")); assert_eq!(risky("trash", "~/Desktop/Screenshot*.png", "", "none", &scr("Finder", "row", "a")), None);
+        assert_eq!(risky("run", "ls", "", "none", &scr("Finder", "row", "a")), None); assert_eq!(risky("run", "sudo ls", "", "none", &scr("Finder", "row", "a")), Some("password")); assert_eq!(risky("type", "", "rm -rf x", "none", &scr("iTerm2", "field", "")), Some("forever"));
     }
-    #[test] fn ordinary_steps_do_not_ask() {
-        assert_eq!(risky("click", "1", "", "none", &scr("Mail", "button", "Reply")), None); assert_eq!(risky("click", "1", "", "none", &scr("Mail", "row", "Your order has shipped")), None);
-        assert_eq!(risky("press", "return", "", "none", &scr("TextEdit", "field", "")), None); assert_eq!(risky("press", "backspace", "", "none", &scr("TextEdit", "field", "")), None);
-        assert_eq!(risky("type", "", "", "none", &scr("Slack", "field", "")), None);
-    }
-    #[test] fn return_on_a_dangerous_dialog_asks() {
-        assert_eq!(risky("press", "return", "", "none", &scr("Finder", "button", "Delete")), Some("delete"));
-        let mut s = scr("Mail", "button", "Send"); s.focused = "field".into(); assert_eq!(risky("press", "return", "", "none", &s), None);
-    }
-    #[test] fn terminal_commands_ask() {
-        assert_eq!(risky("press", "return", "", "none", &scr("Terminal", "field", "")), Some("run")); assert_eq!(risky("type", "", "ls\n", "none", &scr("iTerm2", "field", "")), Some("run"));
-        assert_eq!(risky("type", "", "ls", "none", &scr("Terminal", "field", "")), None);
-    }
+    #[test] fn passwords_ask() { let mut s = scr("Safari", "field", "Password"); s.items[0].value = "(hidden)".into(); assert_eq!(risky("fill", "1", "x", "none", &s), Some("password")); s.focused = "field \"Password\"".into(); assert_eq!(risky("type", "", "x", "none", &s), Some("password")) }
+    #[test] fn return_on_a_grave_dialog_asks() { assert_eq!(risky("press", "return", "", "none", &scr("Safari", "button", "Pay")), Some("pay")); let mut s = scr("Safari", "button", "Pay"); s.focused = "field".into(); assert_eq!(risky("press", "return", "", "none", &s), None) }
+    #[test] fn deleting_is_noticed() { assert!(deletes("click", "1", &scr("Mail", "button", "Delete"))); assert!(!deletes("click", "1", &scr("Mail", "row", "Delete me later"))) }
     #[test] fn old_numbers_are_refused() {
         let mut s = scr("Mail", "button", "Archive"); s.base = 40; assert!(s.at("1").is_none()); assert_eq!(s.at("41").map(|i| i.label.as_str()), Some("Archive")); assert!(s.at("42").is_none());
     }

@@ -23,19 +23,27 @@ fn text(v: CFTypeRef) -> String { unsafe { if !v.is_null() && CFGetTypeID(v) == 
 fn clean(s: &str, n: usize) -> String { let t = s.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'"); if t.chars().count() > n { t.chars().take(n).collect::<String>() + "…" } else { t } }
 
 /// The app that owns the frontmost normal window (not us).
-pub fn front_app() -> Option<(i32, String)> { unsafe {
+pub fn front_app() -> Option<(i32, String)> { front_window().map(|w| (w.0, w.1)) }
+fn front_window() -> Option<(i32, String, i64)> { unsafe {
     let info = CGWindowListCopyWindowInfo(1 | 16, 0); if info.is_null() { return None }
     let get = |d, k: &str| { let k = cfstr(k); let v = CFDictionaryGetValue(d, k); CFRelease(k); v };
     let num = |v: CFTypeRef| { let mut n = 0i64; if !v.is_null() { CFNumberGetValue(v, 4, &mut n as *mut _ as _); } n };
     let me = std::process::id() as i64; let mut out = None;
     for i in 0..CFArrayGetCount(info) {
         let d = CFArrayGetValueAtIndex(info, i); let pid = num(get(d, "kCGWindowOwnerPID"));
-        if num(get(d, "kCGWindowLayer")) == 0 && pid != me { out = Some((pid as i32, text(get(d, "kCGWindowOwnerName")))); break; }
+        if num(get(d, "kCGWindowLayer")) == 0 && pid != me { out = Some((pid as i32, text(get(d, "kCGWindowOwnerName")), num(get(d, "kCGWindowNumber")))); break; }
     }
     // The menu-bar owner wins when it has no window yet (an app that is still opening).
     CFRelease(info); out
 }}
 
+/// Takes a picture of the front window. The first time macOS asks the user for permission.
+pub fn picture() -> Result<String, String> {
+    if !unsafe { CGPreflightScreenCaptureAccess() } { unsafe { CGRequestScreenCaptureAccess(); } return Err("the user has not allowed pictures of the screen yet (System Settings > Privacy & Security > Screen & System Audio Recording > Adaskive)".into()) }
+    let id = front_window().ok_or("no window is open")?.2; let f = std::env::temp_dir().join(format!("adaskive-{}.jpg", std::process::id())).to_string_lossy().into_owned();
+    let ok = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-t", "jpg", &format!("-l{id}"), &f]).status().is_ok_and(|s| s.success()) && std::path::Path::new(&f).is_file(); if !ok { return Err("the picture could not be taken".into()) }
+    let _ = std::process::Command::new("/usr/bin/sips").args(["-Z", "1400", &f]).output(); Ok(f)
+}
 /// Brings an app back to the front.
 pub fn activate(pid: i32) { unsafe { let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.5); let k = cfstr("AXFrontmost"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); } }
 /// Where an element is now; None when it is gone (the page changed since we looked).

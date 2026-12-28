@@ -22,7 +22,7 @@ pub type AqCb = extern "C" fn(*mut c_void, *mut c_void, *mut AqBuffer, *const c_
     pub fn AXUIElementCopyAttributeValue(e: CFTypeRef, a: CFTypeRef, v: *mut CFTypeRef) -> i32; pub fn AXUIElementSetAttributeValue(e: CFTypeRef, a: CFTypeRef, v: CFTypeRef) -> i32;
     pub fn AXUIElementCopyMultipleAttributeValues(e: CFTypeRef, a: CFTypeRef, o: u32, v: *mut CFTypeRef) -> i32; pub fn AXUIElementPerformAction(e: CFTypeRef, a: CFTypeRef) -> i32;
     pub fn AXValueGetValue(v: CFTypeRef, t: u32, o: *mut c_void) -> u8;
-    pub fn CGWindowListCopyWindowInfo(o: u32, w: u32) -> CFTypeRef;
+    pub fn CGWindowListCopyWindowInfo(o: u32, w: u32) -> CFTypeRef; pub fn CGPreflightScreenCaptureAccess() -> bool; pub fn CGRequestScreenCaptureAccess() -> bool;
     pub fn CGEventTapCreate(t: u32, p: u32, o: u32, m: u64, cb: TapCb, i: *mut c_void) -> CFTypeRef; pub fn CGEventTapEnable(t: CFTypeRef, on: bool);
     pub fn CGEventGetIntegerValueField(e: *mut c_void, f: u32) -> i64; pub fn CGEventSetIntegerValueField(e: *mut c_void, f: u32, v: i64); pub fn CGEventGetFlags(e: *mut c_void) -> u64; pub fn CGEventSetFlags(e: *mut c_void, f: u64); pub fn CGEventGetLocation(e: *mut c_void) -> CGPoint;
     pub fn CGEventCreateKeyboardEvent(s: CFTypeRef, k: u16, down: bool) -> *mut c_void; pub fn CGEventCreateMouseEvent(s: CFTypeRef, t: u32, p: CGPoint, b: u32) -> *mut c_void; pub fn CGEventCreateScrollWheelEvent2(s: CFTypeRef, u: u32, n: u32, a: i32, b: i32, c: i32) -> *mut c_void;

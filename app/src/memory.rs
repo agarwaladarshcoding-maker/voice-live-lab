@@ -7,8 +7,8 @@ fn dir() -> Option<PathBuf> { match std::env::var_os("ADA_MEMORY") { Some(d) => 
 fn write(name: &str, body: &str) { let Some(d) = dir() else { return }; let _ = std::fs::create_dir_all(&d); if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(d.join(name)) { let _ = f.write_all(body.as_bytes()); } }
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 fn load() -> Vec<Value> { dir().and_then(|d| std::fs::read_to_string(d.join("memory.jsonl")).ok()).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() }
-/// What the user typed or dictated into a page is not kept, only that something was written.
-fn plain(s: &str) -> String { if s.starts_with("typed ") { "wrote the text".into() } else { s.chars().take(140).collect() } }
+/// What the user typed or dictated into a page is not kept, only that something was written. What a command printed is not kept either: tomorrow it is wrong.
+fn plain(s: &str) -> String { if s.starts_with("typed ") { "wrote the text".into() } else { s.split(" (it printed").next().unwrap_or("").chars().take(140).collect() } }
 pub struct Job<'a> { pub words: &'a str, pub how: &'a str, pub did: &'a [String], pub failed: &'a [String], pub learned: &'a [String], pub place: String }
 pub fn add(j: &Job) {
     let list = |v: &[String], n: usize| v.iter().rev().take(n).rev().map(|s| plain(s)).collect::<Vec<_>>();

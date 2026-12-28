@@ -15,6 +15,7 @@
 	<key>LSMinimumSystemVersion</key><string>13.0</string>
 	<key>LSMultipleInstancesProhibited</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSAppleEventsUsageDescription</key><string>Adaskive uses this app to do what you ask, for example to add a reminder.</string>
 	<key>NSMicrophoneUsageDescription</key><string>Adaskive listens only while you hold the right Option key.</string>
 </dict>
 </plist>
