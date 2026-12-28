@@ -66,23 +66,26 @@ fn real(links: &[(String, String)], hidden: bool) -> Vec<Hit> {
 fn host(u: &str) -> String { parts(u).map(|p| p.1.trim_start_matches("www.").to_string()).unwrap_or_default() }
 /// The company behind a host: its last two names, three for ones like co.in.
 fn site(h: &str) -> String { let l: Vec<&str> = h.split('.').collect(); let n = if l.len() > 2 && l[l.len() - 2].len() <= 3 && l[l.len() - 1].len() == 2 { 3 } else { 2 }; l[l.len().saturating_sub(n)..].join(".") }
-/// The two worth reading: official help first, another site for the second if there is one, never a video page.
-pub fn pick(hits: &[Hit]) -> Vec<&Hit> {
+/// The `n` worth reading: official help first, then one of each other site, then the rest; never a video page.
+pub fn pick(hits: &[Hit], n: usize) -> Vec<&Hit> {
     let mut all: Vec<&Hit> = hits.iter().filter(|h| { let h = host(&h.url); h != "youtu.be" && site(&h) != "youtube.com" }).collect();
     all.sort_by_key(|h| !["support.", "help.", "faq.", "docs.", "developer.", "learn."].iter().any(|p| host(&h.url).starts_with(p)));
-    if all.len() > 2 { let first = site(&host(&all[0].url)); let second = all.iter().skip(1).position(|h| site(&host(&h.url)) != first).map_or(1, |i| i + 1); all = vec![all[0], all[second]] }
-    all
+    let mut seen = std::collections::HashSet::new(); let (mut one, more): (Vec<&Hit>, Vec<&Hit>) = all.into_iter().partition(|h| seen.insert(site(&host(&h.url)))); one.extend(more); one.truncate(n);
+    one
 }
 type Page = fn(&str, &str) -> Result<String, String>;
-/// Reads the best two at the same time without opening them and returns the steps they give, with the site of each.
+/// How many pages are read for one question.
+pub const PAGES: usize = 5;
+/// Reads the best ones at the same time without opening them and returns the steps they give, with the site of each.
 pub fn read(hits: &[Hit], want: &str) -> Result<String, String> { both(hits, want, reader::page, Duration::from_secs(14)) }
 fn both(hits: &[Hit], want: &str, page: Page, limit: Duration) -> Result<String, String> {
-    let (picked, end, (tx, rx)) = (pick(hits), Instant::now() + limit, std::sync::mpsc::channel());
+    let (picked, end, (tx, rx)) = (pick(hits, PAGES), Instant::now() + limit, std::sync::mpsc::channel());
     if picked.is_empty() { return Err("there was no page to read".into()) }
     let want = format!("{want} (as numbered steps with the exact names of the buttons)");
     for (i, h) in picked.iter().enumerate() { let (tx, u, w) = (tx.clone(), h.url.clone(), want.clone()); std::thread::spawn(move || { let _ = tx.send((i, page(&u, &w))); }); }
     drop(tx); let mut got: Vec<Option<Result<String, String>>> = vec![None; picked.len()];
-    while let Ok((i, r)) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) { got[i] = Some(r) }
+    let mut end = end; // three answers are enough to stop waiting long for the slowest
+    loop { if crate::stopped() || Instant::now() >= end { break } match rx.recv_timeout(Duration::from_millis(50)) { Ok((i, r)) => { got[i] = Some(r); if got.iter().filter(|g| matches!(g, Some(Ok(_)))).count() == 3 { end = end.min(Instant::now() + Duration::from_millis(2500)) } } Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break, Err(_) => {} } }
     let (mut read, mut why) = (vec![], vec![]);
     for (h, r) in picked.iter().zip(got) { match r { Some(Ok(t)) => read.push(format!("From {} ({}):\n{t}", h.title, host(&h.url))), Some(Err(e)) => why.push(format!("{}: {e}", host(&h.url))), None => why.push(format!("{}: it took too long", host(&h.url))) } }
     if read.is_empty() { Err(format!("no page could be read ({})", why.join("; "))) } else { Ok(read.join("\n\n")) }
@@ -165,7 +168,7 @@ mod tests { use super::*;
     }
     fn h(u: &str) -> Hit { Hit { title: "T".into(), url: u.into() } }
     #[test] fn the_best_two() {
-        let p = |u: &[&str]| pick(&u.iter().map(|u| h(u)).collect::<Vec<_>>()).iter().map(|h| h.url.clone()).collect::<Vec<_>>();
+        let p = |u: &[&str]| pick(&u.iter().map(|u| h(u)).collect::<Vec<_>>(), 2).iter().map(|h| h.url.clone()).collect::<Vec<_>>();
         assert_eq!(p(&["https://a.com/1", "https://www.youtube.com/watch?v=1", "https://a.com/2", "https://help.b.com/x", "https://docs.b.com/y"]), ["https://help.b.com/x", "https://a.com/1"]);
         assert_eq!(p(&["https://a.co.in/1", "https://a.co.in/2", "https://b.co.in/3"]), ["https://a.co.in/1", "https://b.co.in/3"]);
         assert_eq!(p(&["https://a.com/1", "https://a.com/2", "https://a.com/3"]), ["https://a.com/1", "https://a.com/2"]); assert!(p(&["https://youtu.be/x"]).is_empty());

@@ -44,8 +44,10 @@ impl Habit {
     /// For the user: what was tried besides the steps.
     pub fn tried(&self) -> &'static str { match self.helped { 0 => "", 1 => "Google", 2 => "Google and Google Images", 3 => "Google, Google Images and an AI", _ => "Google, Google Images, an AI and the helper" } }
 }
+/// Without what stands in quotes: a message that is read out may say "there is no milk".
+fn unquoted(s: &str) -> String { let mut inside = false; s.chars().filter(|c| { let q = matches!(c, '"' | '“' | '”'); if q { inside = !inside } !inside && !q }).collect() }
 /// It says that it cannot do it. Then it must have looked up how first.
-pub fn gives_up(answer: &str) -> bool { let l = format!(" {} ", answer.split("<ctrl").next().unwrap_or("").to_lowercase().replace('’', "'")); ["couldn't", "could not", "can't ", "cannot", "unable to", "not able to", "not possible", "don't know how", "no way to", "wasn't able", "was not able", "doesn't support", "does not support"].iter().any(|k| l.contains(k)) }
+pub fn gives_up(answer: &str) -> bool { let l = format!(" {} ", unquoted(answer.split("<ctrl").next().unwrap_or("")).to_lowercase().replace('’', "'")); ["couldn't", "could not", "can't ", "cannot", "unable to", "not able to", "not possible", "don't know how", "no way to", "wasn't able", "was not able", "doesn't support", "does not support", "there are no ", "there is no ", "there isn't", "there aren't", "not available", "isn't available", "aren't available", "unavailable", "require a subscription", "requires a subscription", "needs a subscription", "need a subscription", "could find no", "did not find", "didn't find", "did not work", "didn't work", "no results", "failed to", "no visible"].iter().any(|k| l.contains(k)) }
 
 #[cfg(test)]
 mod tests { use super::*;
@@ -61,5 +63,5 @@ mod tests { use super::*;
     #[test] fn work_that_goes_on_is_not_disturbed() { let mut h = Habit::default(); for i in 0..60 { assert!(!h.step(i % 6 == 0, false, false, i)) } }
     #[test] fn some_steps_work_without_a_sign() { assert!(shows("click", "3")); assert!(shows("press", "Return")); for (w, t) in [("press", "cmd+s"), ("menu", "File > Save"), ("run", "ls"), ("type", ""), ("scroll", "down")] { assert!(!shows(w, t), "{w}") } }
     #[test] fn the_same_search_ends() { let mut h = Habit::default(); assert!(h.may_ask("Ai") && h.may_ask("Ai") && !h.may_ask("Ai")); assert!(h.may_ask("Web")); assert!(!h.hopeless()); for _ in 0..7 { h.may_ask("Ai"); } assert!(h.hopeless() && !h.may_ask("Images")) }
-    #[test] fn giving_up_is_noticed() { for t in ["I couldn’t find the delete button.", "It is not possible to edit it.", "I can't do that."] { assert!(gives_up(t), "{t}") } for t in ["The message is deleted.", "Ravi wrote: see you at 5."] { assert!(!gives_up(t), "{t}") } }
+    #[test] fn giving_up_is_noticed() { for t in ["I couldn’t find the delete button.", "It is not possible to edit it.", "I can't do that.", "There are no official platforms offering the latest One Piece episodes for free."] { assert!(gives_up(t), "{t}") } for t in ["The message is deleted.", "Ravi wrote: see you at 5.", "Ravi wrote “there is no milk”."] { assert!(!gives_up(t), "{t}") } }
 }

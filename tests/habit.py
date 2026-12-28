@@ -6,6 +6,9 @@ here = os.path.dirname(os.path.abspath(__file__))
 def port():
     with socket.socket() as s: s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
 running, lock = set(), threading.Lock()
+def spoken(words): # VOICE=Rishi says it aloud (to the app only) instead of typing it, in one breath
+    if not (v := os.environ.get("VOICE")): return ["--text", words]
+    f = tempfile.mktemp(suffix=".pcm", dir=os.environ["S"]); sp.run(["sh", here + "/../voice.sh", f, v, re.sub(r"[.,:?!]", "", words)], stdout=sp.DEVNULL, check=True); return ["--pcm", f]
 def start(args, **k): # each in its own group, so that whatever it starts itself dies with it
     p = sp.Popen(args, start_new_session=True, **k)
     with lock: running.add(p)
@@ -38,7 +41,7 @@ def once(c, exe, S):
             except OSError: time.sleep(0.05)
         w = start([S + "/hidden", f"http://127.0.0.1:{n}{c.get('start', '/')}", f], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True); mine.append(w); w.stdout.readline()
         threading.Thread(target=lambda: [raw.append(l.strip()) for l in w.stdout], daemon=True).start(); time.sleep(0.5); T = time.time(); limit_s = c["seconds"]
-        p = start([exe, "--page", f"{w.pid}:{f}", "--text", c["say"]], stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True, errors="replace", env={**os.environ, "ADA_MAX": str(limit_s), "ADA_GOOGLE": f"http://127.0.0.1:{n}"}); mine.append(p)
+        p = start([exe, "--page", f"{w.pid}:{f}", *spoken(c["say"])], stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True, errors="replace", env={**os.environ, "ADA_MAX": str(limit_s), "ADA_GOOGLE": f"http://127.0.0.1:{n}"}); mine.append(p)
         kill = threading.Timer(limit_s + 8, stop, [p]); kill.start()
         def ended(): # what the app started may hold its log open after it is gone
             p.wait(); time.sleep(0.5)

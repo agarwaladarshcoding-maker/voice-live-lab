@@ -5,15 +5,22 @@
 use std::collections::VecDeque;
 const PAUSE: u32 = 10; // 200 ms of quiet ends a piece (20 ms frames)
 const START: u32 = 2; // a click is not speech
-#[derive(Default)] pub struct Pauses { last: VecDeque<f32>, pub speaking: bool, quiet: u32, loud: u32, heard: u32, rise: u32 }
+#[derive(Default)] pub struct Pauses { last: VecDeque<f32>, pub speaking: bool, quiet: u32, loud: u32, heard: u32, rise: u32,
+    /// Long speech without a pause is cut too, in the short dip between two words, so that work starts while the user talks on. Whether the last end was such a cut.
+    eager: bool, pub torn: bool, long: u32, voice: f32, dip: u32 }
 #[derive(PartialEq, Debug)] pub enum Now { Same, Starts, Ends }
 impl Pauses {
+    pub fn eager() -> Pauses { Pauses { eager: true, ..Pauses::default() } }
     pub fn floor(&self) -> f32 { if self.last.len() < 7 { return 250.0 } (0..self.last.len() - 2).map(|i| (self.last[i] + self.last[i + 1] + self.last[i + 2]) / 3.0).fold(f32::MAX, f32::min).min(if self.last.len() < 150 { 250.0 } else { f32::MAX }) }
     pub fn hear(&mut self, rms: f32) -> Now {
         self.heard += 1; if self.heard <= 25 && rms < 30.0 { self.last.clear(); self.rise = 3 } else if self.rise > 0 { self.rise -= 1 } else { self.last.push_back(rms) } if self.last.len() > 150 { self.last.pop_front(); }
         let loud = rms > (self.floor() * 2.5).max(100.0); if loud { self.quiet = 0 } else { self.quiet += 1 }
-        if !self.speaking { self.loud = if loud { self.loud + 1 } else { 0 }; if self.loud >= START { self.speaking = true; return Now::Starts } }
-        else if self.quiet >= PAUSE { self.speaking = false; self.loud = 0; return Now::Ends }
+        if !self.speaking { self.loud = if loud { self.loud + 1 } else { 0 }; if self.loud >= START { self.speaking = true; self.long = 0; self.dip = 0; if self.voice == 0.0 { self.voice = rms } return Now::Starts } }
+        else if self.quiet >= PAUSE { self.speaking = false; self.torn = false; self.loud = 0; return Now::Ends }
+        else if self.eager {
+            self.long += 1; if rms < self.voice * 0.35 { self.dip += 1 } else { self.dip = 0; self.voice += (rms - self.voice) * 0.05 }
+            if self.long >= 60 && self.dip >= match self.long { 0..=89 => 4, 90..=139 => 3, _ => 2 } { self.speaking = false; self.torn = true; self.loud = 0; return Now::Ends }
+        }
         Now::Same
     }
     /// Nothing was clearly speech, but there was more than the room: soft words, or words without any gap to compare them with.
@@ -27,6 +34,12 @@ mod tests { use super::*;
     #[rustfmt::skip] const TWO: [u16; 284] = [209,216,203,212,214,206,177,204,160,199,172,183,208,226,182,258,252,252,223,223,207,215,217,220,170,185,163,208,179,207,204,192,185,216,200,195,205,278,206,166,195,164,210,218,161,224,215,207,194,232,195,205,943,1539,2909,2626,2527,2942,3253,2721,2484,3402,2994,2779,2913,2564,1105,359,299,352,1247,2674,2477,3083,2269,1194,2589,3035,2939,3501,3111,2612,1568,679,489,507,460,684,2422,2742,3090,3114,2310,1494,1198,1137,1554,2948,3013,2504,1909,2276,2257,2369,1881,1070,986,1764,2020,1678,2714,2552,2052,1989,1711,1360,1075,842,624,473,290,317,236,167,204,255,213,228,214,212,233,209,251,264,270,313,220,301,279,226,195,194,184,220,1548,2384,2549,2348,2579,2526,2120,2259,3066,2731,2587,2546,2004,2384,2264,2216,2544,2333,2633,2915,2242,1885,1171,763,541,1798,2410,1913,2007,2298,2546,2807,3407,2867,2714,2373,1363,1265,893,551,2548,2920,3233,2987,3206,2990,2820,1688,994,476,410,719,2317,2876,2562,2878,2824,2715,2398,2299,2176,2181,1949,1763,1379,1260,941,673,531,479,310,238,173,182,199,175,185,189,225,206,149,164,176,153,150,181,161,157,223,161,188,197,189,182,202,201,210,202,251,210,185,192,173,182,190,177,161,211,191,223,166,195,178,206,201,192,256,233,219,201,252,224,232,213,207,215,187,178,202,200,179,211,161,227,197,223,249,215,219,227];
     fn pieces(x: &[u16], gain: f32) -> usize { let mut p = Pauses::default(); x.iter().filter(|v| p.hear(**v as f32 * gain) == Now::Starts).count() }
     fn all(x: &[u16]) -> Pauses { let mut p = Pauses::default(); for v in x { p.hear(*v as f32); } p }
+    #[test] fn long_speech_is_cut_between_words() {
+        let word = |n: usize, gap: usize| [vec![2000u16; n], vec![300; gap]].concat(); let x: Vec<u16> = [vec![200; 20], word(20, 4).repeat(12)].concat();
+        let ends = |eager: bool| { let mut p = Pauses { eager, ..Pauses::default() }; x.iter().enumerate().filter(|(_, v)| p.hear(**v as f32) == Now::Ends).map(|(i, _)| i).collect::<Vec<_>>() };
+        assert!(ends(false).is_empty()); let e = ends(true); assert!(e.len() >= 3 && e[0] > 80 && e[0] < 100, "{e:?}"); // the first cut comes after 1.2 s of speech, never sooner
+        let mut p = Pauses { eager: true, ..Pauses::default() }; assert!([2000; 140].iter().all(|v| p.hear(*v as f32) != Now::Ends)); // never inside a word
+    }
     #[test] fn words_said_at_once_count() {
         let x: Vec<u16> = [2000; 30].into_iter().chain([200; 20]).chain([2000; 30]).chain([200; 20]).collect(); assert_eq!(pieces(&x, 1.0), 2);
         assert_eq!((pieces(&THREE[56..], 1.0), pieces(&TWO[52..], 1.0)), (3, 2)); // talking from the first moment
