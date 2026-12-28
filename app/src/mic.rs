@@ -5,8 +5,10 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// Sound really arrives. / Sound may be used: false while starting, so words said too early are thrown away.
 pub static ALIVE: AtomicBool = AtomicBool::new(false); pub static OPEN: AtomicBool = AtomicBool::new(false);
 pub struct Mic(*mut c_void);
+/// Every buffer shows the microphone works; its sound is passed on only once `open`.
+fn gate(alive: &AtomicBool, open: &AtomicBool, s: &[i16]) -> Option<Vec<i16>> { alive.store(true, Relaxed); open.load(Relaxed).then(|| s.to_vec()) }
 extern "C" fn cb(u: *mut c_void, q: *mut c_void, b: *mut AqBuffer, _: *const c_void, _: u32, _: *const c_void) { unsafe {
-    if ON.load(Relaxed) { let s = std::slice::from_raw_parts((*b).data, (*b).size as usize / 2).to_vec(); ALIVE.store(true, Relaxed); if OPEN.load(Relaxed) { let _ = (*(u as *const Sender<crate::Cmd>)).send(crate::Cmd::Audio(s)); } AudioQueueEnqueueBuffer(q, b, 0, ptr::null()); }
+    if ON.load(Relaxed) { let s = std::slice::from_raw_parts((*b).data, (*b).size as usize / 2); if let Some(s) = gate(&ALIVE, &OPEN, s) { let _ = (*(u as *const Sender<crate::Cmd>)).send(crate::Cmd::Audio(s)); } AudioQueueEnqueueBuffer(q, b, 0, ptr::null()); }
 }}
 impl Mic {
     pub fn start(tx: Sender<crate::Cmd>) -> Result<Mic, String> { unsafe {
@@ -19,4 +21,12 @@ impl Mic {
         Ok(Mic(q))
     }}
     pub fn stop(self) { ON.store(false, Relaxed); unsafe { AudioQueueDispose(self.0, 1); } }
+}
+#[cfg(test)]
+mod tests { use super::*;
+    #[test] fn sound_before_ready_is_dropped() {
+        let (alive, open) = (AtomicBool::new(false), AtomicBool::new(false));
+        assert_eq!(gate(&alive, &open, &[1, 2]), None); assert!(alive.load(Relaxed));
+        open.store(true, Relaxed); assert_eq!(gate(&alive, &open, &[3]), Some(vec![3]));
+    }
 }
