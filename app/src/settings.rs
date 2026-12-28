@@ -21,6 +21,12 @@ pub fn ready() -> bool { crate::key::get().is_some() && load()["agy"] == true }
 pub fn rows() -> Value { ROWS.iter().map(|(k, l, h, _)| json!([k, l, h])).collect() }
 pub fn load() -> Value { std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null) }
 pub fn browser() -> Option<String> { load()["browser"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.starts_with('-') && !s.contains("://")) }
+/// Where the user lives, from the Mac's settings, so "Amazon" means the shop of their own country.
+pub fn place() -> String {
+    let c: String = unsafe { let l: Id = msg_send![class!(NSLocale), currentLocale]; let r: Option<Retained<NSString>> = msg_send![l, regionCode]; r.map(|r| r.to_string()).unwrap_or_default() };
+    let z = std::fs::read_link("/etc/localtime").ok().and_then(|p| p.to_string_lossy().split("zoneinfo/").nth(1).map(String::from)).unwrap_or_default();
+    format!("\nThe user's region is {c}, time zone {z}. For shops, services, news, prices and laws use the site of that region (for example its own web address), unless the user says otherwise.")
+}
 /// What the model is told. Empty when nothing is set.
 pub fn prompt(v: &Value) -> String {
     let mut s: Vec<String> = ROWS.iter().filter_map(|(k, _, _, m)| v[*k].as_str().map(str::trim).filter(|x| !x.is_empty()).map(|x| format!("for {m}: {x}"))).collect();

@@ -112,7 +112,8 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
             let value = if secret { "(hidden)".into() } else if matches!(kind, "field") { clean(&raw, 200) } else { String::new() };
             let label = clean(&label, 90);
             let is_focus = focused_el.as_ref().is_some_and(|x| CFEqual(x.0, e.0) != 0);
-            if !label.is_empty() || kind == "field" {
+            let twin = kind == "link" && items.last().is_some_and(|p: &Item| p.role == "link" && p.label == label);
+            if twin { child_covered = true } else if !label.is_empty() || kind == "field" {
                 child_covered = matches!(kind, "row" | "link" | "button" | "heading") || covered;
                 items.push(Item { role: kind.into(), label, value, frame: f, el: Ax(CFRetain(e.0)) });
                 if is_focus { focused = format!("{} \"{}\"", kind, items.last().map_or("", |i| i.label.as_str())) }

@@ -48,9 +48,6 @@ fn answer(line: &str) -> Option<String> { let v: Value = serde_json::from_str(li
 /// Nothing to add.
 pub fn plain(a: &str) -> bool { let a = a.trim().trim_end_matches('.'); a.is_empty() || a.eq_ignore_ascii_case("ok") }
 
-/// One question to a new agy, for when the open one is gone.
-pub fn advise(facts: &str) -> Option<String> { run(&["-p", &format!("{ROLE}\n\n{facts}"), "--print-timeout", "60s", FLAGS[0], FLAGS[1], FLAGS[2], FLAGS[3], FLAGS[4]], 62).map(|s| s.trim().chars().take(900).collect::<String>()).filter(|s| !plain(s)) }
-
 #[cfg(test)]
 mod tests { use super::*;
     #[test] fn only_finished_turns_are_answers() {

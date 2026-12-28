@@ -63,8 +63,13 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             // If the model names the field, select it ourselves: that saves a step and never types into the wrong one.
             if scr.at(target).is_some_and(|i| i.role == "field") { run("click", target, "", scr)? }
             // Letters typed outside a text field are shortcuts in many apps (in Gmail "#" deletes), so refuse.
-            for _ in 0..6 { if crate::screen::focus(scr.pid) == "field" { return type_text(text) } ms(70) }
+            // Some pages (suggestion lists) report something else as focused, so also ask the fields themselves.
+            for _ in 0..6 { if crate::screen::focus(scr.pid) == "field" || scr.items.iter().any(|i| i.role == "field" && crate::screen::attr(i.el.0, "AXFocused").is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 })) { return type_text(text) } ms(70) }
             Err("no text field has the keyboard; click the field first".into())
+        }
+        "fill" => { // the whole content of one field, whatever was in it
+            let it = scr.at(target).filter(|i| i.role == "field").ok_or("fill needs the number of a field on the newest screen")?; let had = !it.value.is_empty();
+            run("click", target, "", scr)?; ms(60); if had { key(0, 0x100000); ms(40) } run("type", target, text, scr)
         }
         "press" => {
             let (c, f) = parse_key(target).ok_or(format!("unknown key {target}"))?; same_app(scr)?;
@@ -89,7 +94,7 @@ pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen)
     let keys = if what == "press" { parse_key(target) } else { None };
     let chat = ["Messages", "WhatsApp", "Slack", "Telegram", "Discord", "Teams", "Signal", "Messenger"].iter().any(|a| scr.app.contains(a) || scr.title.contains(a));
     let terminal = ["Terminal", "iTerm", "Ghostty", "Warp", "kitty", "Alacritty", "WezTerm"].iter().any(|a| scr.app.contains(a));
-    if terminal && (what == "type" && text.contains('\n') || matches!(keys, Some((36, _)))) { return Some("run") }
+    if terminal && (matches!(what, "type" | "fill") && text.contains('\n') || matches!(keys, Some((36, _)))) { return Some("run") }
     // Return or space outside a text field presses a button we can't be sure of: ask if a dangerous one is on screen.
     let blind = matches!(keys, Some((36 | 49, _))) && !scr.focused.starts_with("field");
     let near = |ws: &[&str]| blind && scr.items.iter().filter(|i| i.role == "button").any(|i| i.label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ws.contains(&w)));
