@@ -98,10 +98,13 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 
 ## What it may claim, and what it never does by itself
 
-- **The log decides.** When several things were wanted, or it needed help, a small text model compares the user's words with the log of the steps that were really done (about 1 s). What is missing is sent back once. If it is still missing and still claimed, the user reads "I am not sure that this worked", not "Done".
+- **The log decides, not an opinion.** When several things were wanted, a small text model compares the user's words with the log of the steps and with what came up on the screen after them (`proof`: a small “Pinned” sign, a text that is gone). Plain code then corrects it (`still_missing`): a part whose command stands in the log is done, whatever the model says. What is really missing is sent back once; if no step follows, it is looked up once; then the user reads "I am not sure that this worked", not "Done".
+- **Nothing is deleted twice.** After one deletion a second one is refused, and then needs the user's yes, unless their words ask for several (`several`). In one batch the steps after a deletion wait for the new screen. A menu command that was clicked already is held back once.
+- **It never says "impossible" when a page says how.** If it knew the steps and still failed, it says so and gives the user the steps (`reader::failed`).
 - **The writer.** The voice model speaks its answers at the speed of talking (8 to 16 s). When it starts to, a text model writes the answer from what was found; whoever is ready first wins. The writer never says that something was done.
 - **"So he cannot message you" is no giving up.** What finished work leads to does not count as a "no" (`without_effects`); otherwise the work would be done twice.
 - **Nobody is called or written to by guess.** A button that rings somebody is refused unless a call now was asked for. A message that nobody asked for is refused once, then the user is asked.
+- **Questions about the world are looked up first** (`needs_source`), not answered from memory. Words about the user's own things, quoted names, mail addresses and long numbers are never sent by this.
 - **Half an answer is not shown as the end.** When the voice stops in the middle of a sentence, the writer's text is used (`complete`). A question that the user's own words may answer is sent back once before the user is asked.
 - **Half a sentence.** While the key is held, nothing is sent, deleted, moved, run or called. A question waits until the last words were heard.
 - **A job outlives its connection.** At the free limit it waits 20 s and goes on with all that it knows, up to four times.
@@ -134,11 +137,15 @@ After each help the connection starts clean, with only the goal, what is done, w
 
 Google hides where a result leads (`/url?q=CAES…`); `google.rs` asks Google for the address, without cookies, for the three pages that are read next. When Google does not tell, the browser opens the link, like a click.
 
-Other means: hover, drag, select, click on words in a picture, wait until words appear. `see.rs` takes pictures (screen, window or a part) and reads the words on this Mac. A window with more than 90 things shows its start and its end, with a note about the gap: in a chat the newest message is at the end. Before a message is sent there are 3 s to stop it, and the same message is never sent twice.
+Other means: hover, drag, select, click on words in a picture, wait until words appear. `see.rs` takes pictures (screen, window or a part) and reads the words on this Mac. A window with more than 90 things shows its start and its end, with a note about the gap: in a chat the newest message is at the end. Only texts are left out in the middle, never buttons and fields (`controls`): the menu button of a long chat stands there. Small pictures with a name (up to 28 points: pinned, muted) are listed as signs. Before a message is sent there are 3 s to stop it, and the same message is never sent twice.
 
 ## Files
 
 `brain.rs` connection, work loop, big jobs. `habit.rs` counts misses and says which help is next. `google.rs` search addresses, results, search words. `see.rs` pictures and their words. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `talk.rs` the talk key. `words.rs`, `bundle/words.swift` the words on the screen while talking (a small helper program). `undo.rs` the record of changes and the way back. `history.rs` prompts and answers. `screen.rs` reading the window. `shop.rs` prices, account, buttons that bind, the notepad. `hidden.rs` only for tests. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
+
+## The small text models
+
+`reader.rs` asks `gemini-3.5-flash-lite` to read pages, judge them, write answers and check the log. The free key allows it 500 questions **a day**. When it is used up or busy, `gemini-3.1-flash-lite` answers (500 more), then `gemini-2.5-flash-lite` (20). Google's own waiting time is kept to. When all are used up the app goes on without judges: pages are opened in the browser and read by the live model (10 of 11 test jobs still passed, `ADA_NO_READER=1`).
 
 ## Known limits
 
