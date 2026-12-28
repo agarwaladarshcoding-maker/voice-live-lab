@@ -61,7 +61,7 @@ fn connect(key: &str, before: &str) -> Result<Ws, String> {
     if let MaybeTlsStream::NativeTls(s) = ws.get_ref() { s.get_ref().set_read_timeout(Some(Duration::from_secs(8))).ok(); }
     ws.send(Message::Text(setup(before).to_string())).map_err(|e| hide(e.to_string()))?;
     loop { match ws.read() {
-        Ok(Message::Close(c)) => { let r = c.map(|c| c.reason.to_string()).unwrap_or_default(); return Err(if r.contains("quota") { "Free limit reached. Wait a minute.".into() } else { hide(r) }) }
+        Ok(Message::Close(c)) => { let r = c.map(|c| c.reason.to_string()).unwrap_or_default(); return Err(if r.contains("quota") { "Free limit reached. Wait a minute.".into() } else if r.contains("API key") { "Google does not accept this key. Copy it again.".into() } else { hide(r) }) }
         Ok(m) if m.is_text() || m.is_binary() => if String::from_utf8_lossy(&m.into_data()).contains("setupComplete") { break },
         Ok(_) => {} Err(e) => return Err(hide(e.to_string())) } }
     if let MaybeTlsStream::NativeTls(s) = ws.get_ref() { s.get_ref().set_read_timeout(Some(Duration::from_millis(1))).ok(); }
