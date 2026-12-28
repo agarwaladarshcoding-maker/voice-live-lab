@@ -1,141 +1,926 @@
-//! The small glass panel at the top centre, and the ring around what is being clicked. Main thread only.
-use crate::{ffi, Cmd, Ui};
-use objc2::{class, define_class, msg_send, rc::Retained, runtime::AnyObject, MainThreadOnly, MainThreadMarker};
+//! The floating Plum panel at the top centre of the screen, and the ring around what is being clicked. Main thread only.
+//! All colours, sizes, signs and button rules come from app/DESIGN.md.
+use crate::{ffi, window, Cmd, Fix, Ui};
+use objc2::{class, define_class, msg_send, rc::Retained, runtime::AnyObject, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSEvent, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use std::{cell::RefCell, sync::{mpsc::Sender, Mutex}};
+use std::{cell::RefCell, ffi::c_void, ptr, sync::{mpsc::Sender, Mutex}, time::Duration};
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPathCreateMutable() -> *mut c_void;
+    fn CGPathMoveToPoint(p: *mut c_void, m: *const c_void, x: f64, y: f64);
+    fn CGPathAddLineToPoint(p: *mut c_void, m: *const c_void, x: f64, y: f64);
+    fn CGPathAddCurveToPoint(p: *mut c_void, m: *const c_void, c1x: f64, c1y: f64, c2x: f64, c2y: f64, x: f64, y: f64);
+    fn CGPathCloseSubpath(p: *mut c_void);
+    fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: *const c_void) -> *mut c_void;
+    fn CGFontCreateWithDataProvider(provider: *mut c_void) -> *mut c_void;
+}
+#[link(name = "CoreText", kind = "framework")]
+extern "C" {
+    fn CTFontCreateWithGraphicsFont(font: *mut c_void, size: f64, matrix: *const c_void, attrs: *const c_void) -> *mut c_void;
+    fn CTFontManagerCreateFontDescriptorFromData(data: *const c_void) -> *mut c_void;
+    fn CTFontCreateWithFontDescriptor(desc: *mut c_void, size: f64, matrix: *const c_void) -> *mut c_void;
+}
 
 type Id = *mut AnyObject;
-/// Screen areas (top-left origin) where a click is an answer to us, not a "stop".
+const NIL: Id = ptr::null_mut();
+
+/// Plum design tokens (app/DESIGN.md Section 2).
+const SIDEBAR: u32 = 0x191219;
+const RAISED: u32 = 0x333038;
+const HAIRLINE: u32 = 0x332d39;
+const TEXT: u32 = 0xe2e1e5;
+const MUTED: u32 = 0x9a97a0;
+const ACCENT: u32 = 0x7e4fc4;
+const ON_ACCENT: u32 = 0xffffff;
+const LINK: u32 = 0x4aa49e;
+const WORKING: u32 = 0x7da0e0;
+const OK: u32 = 0x4fb58a;
+const WARN: u32 = 0xd9a45b;
+const BAD: u32 = 0xe5736b;
+const EDGE: u32 = 0x5a5461;
+
+/// Screen areas (top-left origin) where a click is for the panel, not a "stop".
 pub static HOT: Mutex<Vec<ffi::CGRect>> = Mutex::new(vec![]);
-const W: f64 = 380.0; const H: f64 = 420.0;
-struct Panel { win: Id, root: Id, ring: Id, bars: Vec<Id>, hits: Vec<(NSRect, Cmd)>, tx: Sender<Cmd>, x: f64, top: f64, scale: f64, screen_h: f64, gen: u64, words: String, cap: Id, plain: bool }
+
+const CANVAS_W: f64 = 380.0;
+const CANVAS_H: f64 = 480.0;
+const TOP_GAP: f64 = 8.0;
+const SMALL_W: f64 = 280.0;
+const SMALL_MAX_W: f64 = 300.0;
+const WIDE_W: f64 = 360.0;
+const BAR_H: f64 = 44.0;
+const TWO_ROW_H: f64 = 56.0;
+
+#[derive(Clone)]
+enum Act {
+    Send(Cmd),
+    Hide(u64),
+    Copy(String),
+    Open(&'static str),
+}
+
+struct Panel {
+    win: Id,
+    ring: Id,
+    shell: Id,
+    content: Id,
+    bars: Vec<Id>,
+    hits: Vec<(NSRect, Act)>,
+    tx: Sender<Cmd>,
+    x: f64,
+    top: f64,
+    scale: f64,
+    screen_h: f64,
+    gen: u64,
+    mode: Mode,
+    words: String,
+    cap_layer: Id,
+    cap_rect: NSRect,
+    countdown_layer: Id,
+    font_desc: *mut c_void,
+    cg_font: *mut c_void,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode { None, Listening, Working, Passive }
+
 thread_local!(static P: RefCell<Option<Panel>> = const { RefCell::new(None) });
 
 define_class!(#[unsafe(super(NSView))] #[thread_kind = MainThreadOnly] #[name = "AdaView"] struct View;
     impl View {
         #[unsafe(method(acceptsFirstMouse:))] fn first(&self, _: Option<&NSEvent>) -> bool { true }
         #[unsafe(method(mouseDown:))] fn down(&self, e: &NSEvent) {
-            let p: NSPoint = unsafe { msg_send![e, locationInWindow] }; let p = NSPoint::new(p.x, H - p.y);
-            P.with_borrow(|s| if let Some(s) = s { if let Some((_, c)) = s.hits.iter().find(|(r, _)| p.x >= r.origin.x && p.x <= r.origin.x + r.size.width && p.y >= r.origin.y && p.y <= r.origin.y + r.size.height) { let _ = s.tx.send(c.clone()); } });
+            let p: NSPoint = unsafe { msg_send![e, locationInWindow] };
+            let p = NSPoint::new(p.x, CANVAS_H - p.y);
+            let act = P.with_borrow(|s| {
+                s.as_ref().and_then(|s| {
+                    s.hits.iter().find(|(r, _)| p.x >= r.origin.x && p.x <= r.origin.x + r.size.width && p.y >= r.origin.y && p.y <= r.origin.y + r.size.height).map(|(_, a)| (a.clone(), s.tx.clone()))
+                })
+            });
+            if let Some((a, tx)) = act {
+                match a {
+                    Act::Send(c) => { let _ = tx.send(c); }
+                    Act::Hide(g) => hide_if(g),
+                    Act::Copy(t) => window::copy(&t),
+                    Act::Open(place) => { hide(); window::show_at(place); }
+                }
+            }
         }
     });
 
-#[repr(C)] struct CgColor { _p: [u8; 0] } // debug builds check the return type of CGColor
-unsafe impl objc2::encode::RefEncode for CgColor { const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGColor", &[])); }
+#[repr(C)] struct CgColor { _p: [u8; 0] }
+unsafe impl objc2::encode::RefEncode for CgColor {
+    const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGColor", &[]));
+}
+#[repr(C)] struct CgPath { _p: [u8; 0] }
+unsafe impl objc2::encode::RefEncode for CgPath {
+    const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGPath", &[]));
+}
+
 fn r(x: f64, y: f64, w: f64, h: f64) -> NSRect { NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)) }
-unsafe fn color(hex: u32, a: f64) -> Id { let f = |s: u32| ((hex >> s) & 255) as f64 / 255.0; let c: Id = msg_send![class!(NSColor), colorWithSRGBRed: f(16), green: f(8), blue: f(0), alpha: a]; let c: *const CgColor = msg_send![c, CGColor]; c as Id }
+unsafe fn color(hex: u32, a: f64) -> Id {
+    let f = |s: u32| ((hex >> s) & 255) as f64 / 255.0;
+    let c: Id = msg_send![class!(NSColor), colorWithSRGBRed: f(16), green: f(8), blue: f(0), alpha: a];
+    let c: *const CgColor = msg_send![c, CGColor];
+    c as Id
+}
 unsafe fn set(o: Id, k: &str, v: Id) { let k = NSString::from_str(k); let _: () = msg_send![o, setValue: v, forKey: &*k]; }
 unsafe fn num(v: f64) -> Id { msg_send![class!(NSNumber), numberWithDouble: v] }
-unsafe fn layer(cls: &objc2::runtime::AnyClass, parent: Id, f: NSRect, radius: f64) -> Id { let l: Id = msg_send![cls, layer]; let _: () = msg_send![l, setFrame: f]; set(l, "cornerRadius", num(radius)); let _: () = msg_send![parent, addSublayer: l]; l }
-unsafe fn font(size: f64, bold: bool) -> Id { msg_send![class!(NSFont), systemFontOfSize: size, weight: if bold { 0.3f64 } else { 0.0 }] }
-unsafe fn width(s: &str, f: Id) -> f64 { let k = NSString::from_str("NSFont"); let d: Id = msg_send![class!(NSDictionary), dictionaryWithObject: f, forKey: &*k]; let s = NSString::from_str(s); let z: NSSize = msg_send![&*s, sizeWithAttributes: d]; z.width.ceil() + 4.0 }
-unsafe fn text(p: &Panel, parent: Id, s: &str, f: NSRect, size: f64, bold: bool, hex: u32, center: bool, wrap: bool) -> Id {
-    let l = layer(class!(CATextLayer), parent, f, 0.0); let n = NSString::from_str(s); let ft = font(size, bold);
-    let _: () = msg_send![l, setString: &*n]; set(l, "font", ft); set(l, "fontSize", num(size)); set(l, "foregroundColor", color(hex, 1.0)); set(l, "contentsScale", num(p.scale)); set(l, "wrapped", msg_send![class!(NSNumber), numberWithBool: wrap]);
-    let m = NSString::from_str(if center { "center" } else { "left" }); let _: () = msg_send![l, setAlignmentMode: &*m]; let t = NSString::from_str("end"); let _: () = msg_send![l, setTruncationMode: &*t]; l
+unsafe fn bool_obj(v: bool) -> Id { msg_send![class!(NSNumber), numberWithBool: v] }
+unsafe fn reduce_motion() -> bool {
+    let ws: Id = msg_send![class!(NSWorkspace), sharedWorkspace];
+    msg_send![ws, accessibilityDisplayShouldReduceMotion]
 }
-unsafe fn shadow(l: Id, radius: f64, op: f64) { set(l, "shadowColor", color(0x192850, 1.0)); set(l, "shadowOpacity", num(op)); set(l, "shadowRadius", num(radius)); let _: () = msg_send![l, setShadowOffset: NSSize::new(0.0, 4.0)]; }
-unsafe fn glass(p: Id, f: NSRect, radius: f64, warm: bool) -> Id { let l = layer(class!(CALayer), p, f, radius); set(l, "backgroundColor", color(0x1b3252, 0.93)); set(l, "borderWidth", num(1.0)); set(l, "borderColor", if warm { color(0xffb45c, 1.0) } else { color(0xd6eaff, 0.5) }); shadow(l, 12.0, 0.35); l }
+unsafe fn layer(cls: &objc2::runtime::AnyClass, parent: Id, f: NSRect, radius: f64) -> Id {
+    let l: Id = msg_send![cls, layer];
+    let _: () = msg_send![l, setFrame: f];
+    set(l, "cornerRadius", num(radius));
+    let _: () = msg_send![parent, addSublayer: l];
+    l
+}
 
-/// The glowing mark. `sym` is "wave", "dots", "?" or "!".
-unsafe fn orb(p: &mut Panel, sym: &str, grey: bool) {
-    let (x, y, d) = (W / 2.0 - 26.0, 8.0, 52.0);
-    let o = layer(class!(CAGradientLayer), p.root, r(x, y, d, d), 26.0);
-    let cs: Vec<Id> = if grey { vec![color(0xf2f5f7, 1.0), color(0xc3ccd4, 1.0), color(0x8d99a6, 1.0)] } else { vec![color(0xb8f4ff, 1.0), color(0x5eddfb, 1.0), color(0x4e78ee, 1.0)] };
-    let arr: Id = msg_send![class!(NSArray), arrayWithObjects: cs.as_ptr(), count: 3usize]; let _: () = msg_send![o, setColors: arr];
-    let kind = NSString::from_str("radial"); let _: () = msg_send![o, setType: &*kind]; let _: () = msg_send![o, setStartPoint: NSPoint::new(0.58, 0.34)]; let _: () = msg_send![o, setEndPoint: NSPoint::new(1.15, 0.95)];
-    set(o, "borderWidth", num(2.5)); set(o, "borderColor", color(0xf4ffff, 0.95)); shadow(o, 9.0, 0.4);
+/// Loads DM Sans from the embedded bytes. Returns (CTFontDescriptorRef, CGFontRef).
+unsafe fn load_font_data() -> (*mut c_void, *mut c_void) {
+    let bytes = window::FONT;
+    let data: Id = msg_send![class!(NSData), dataWithBytesNoCopy: bytes.as_ptr() as *mut c_void, length: bytes.len(), freeWhenDone: false];
+    let desc = if !data.is_null() { CTFontManagerCreateFontDescriptorFromData(data as *const c_void) } else { ptr::null_mut() };
+    let prov = CGDataProviderCreateWithData(ptr::null_mut(), bytes.as_ptr() as *const c_void, bytes.len(), ptr::null());
+    let cg = if !prov.is_null() { let f = CGFontCreateWithDataProvider(prov); ffi::CFRelease(prov); f } else { ptr::null_mut() };
+    (desc, cg)
+}
+
+unsafe fn font(p: &Panel, size: f64, weight: u32) -> Id {
+    // Variable font axis 'wght' = 0x77676874 when DM Sans descriptor is available.
+    if !p.font_desc.is_null() {
+        let w_key = NSString::from_str("NSFontVariationAttribute");
+        let w_tag: Id = msg_send![class!(NSNumber), numberWithUnsignedInt: 0x77676874u32];
+        let w_val: Id = msg_send![class!(NSNumber), numberWithDouble: weight as f64];
+        let var: Id = msg_send![class!(NSDictionary), dictionaryWithObject: w_val, forKey: w_tag];
+        let base_desc = p.font_desc as Id;
+        let attrs: Id = msg_send![class!(NSDictionary), dictionaryWithObject: var, forKey: &*w_key];
+        let sized_desc: Id = msg_send![base_desc, fontDescriptorByAddingAttributes: attrs];
+        let target = if !sized_desc.is_null() { sized_desc as *mut c_void } else { p.font_desc };
+        let ct = CTFontCreateWithFontDescriptor(target, size, ptr::null());
+        if !ct.is_null() { let _: Id = msg_send![ct as Id, autorelease]; return ct as Id }
+    }
+    if !p.cg_font.is_null() {
+        let ct = CTFontCreateWithGraphicsFont(p.cg_font, size, ptr::null(), ptr::null());
+        if !ct.is_null() { let _: Id = msg_send![ct as Id, autorelease]; return ct as Id }
+    }
+    let w = match weight { 700 => 0.4, 600 => 0.3, 500 => 0.23, _ => 0.0 };
+    msg_send![class!(NSFont), systemFontOfSize: size, weight: w]
+}
+
+unsafe fn width(s: &str, f: Id) -> f64 {
+    let k = NSString::from_str("NSFont");
+    let d: Id = msg_send![class!(NSDictionary), dictionaryWithObject: f, forKey: &*k];
+    let s = NSString::from_str(s);
+    let z: NSSize = msg_send![&*s, sizeWithAttributes: d];
+    z.width.ceil()
+}
+
+unsafe fn lines_height(s: &str, f: Id, max_w: f64, line_h: f64, max_lines: usize) -> f64 {
+    let mut total = 0usize;
+    for raw in s.lines() {
+        if raw.trim().is_empty() { total += 1; continue }
+        let mut cur = String::new();
+        let mut row = 1usize;
+        for word in raw.split_whitespace() {
+            let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if !cur.is_empty() && width(&next, f) > max_w {
+                row += 1;
+                cur = word.to_string();
+            } else {
+                cur = next;
+            }
+        }
+        total += row;
+    }
+    total.clamp(1, max_lines) as f64 * line_h
+}
+
+unsafe fn text(p: &Panel, parent: Id, s: &str, f: NSRect, size: f64, weight: u32, hex: u32, center: bool, wrap: bool) -> Id {
+    let l = layer(class!(CATextLayer), parent, f, 0.0);
+    let n = NSString::from_str(s);
+    let ft = font(p, size, weight);
+    let _: () = msg_send![l, setString: &*n];
+    set(l, "font", ft);
+    set(l, "fontSize", num(size));
+    set(l, "foregroundColor", color(hex, 1.0));
+    set(l, "contentsScale", num(p.scale));
+    set(l, "wrapped", bool_obj(wrap));
+    let m = NSString::from_str(if center { "center" } else { "left" });
+    let _: () = msg_send![l, setAlignmentMode: &*m];
+    let t = NSString::from_str("end");
+    let _: () = msg_send![l, setTruncationMode: &*t];
+    l
+}
+
+// ---- minimal SVG path parser (M, L, C, Z) for exact DESIGN.md vector signs ----
+#[derive(Debug, PartialEq)]
+enum PathOp { M(f64, f64), L(f64, f64), C(f64, f64, f64, f64, f64, f64), Z }
+
+fn parse_path(d: &str) -> Vec<PathOp> {
+    let toks: Vec<&str> = d.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).collect();
+    let (mut ops, mut i) = (vec![], 0usize);
+    let num = |toks: &[&str], idx: &mut usize| -> Option<f64> { let v = toks.get(*idx)?.parse().ok()?; *idx += 1; Some(v) };
+    while i < toks.len() {
+        let cmd = toks[i]; i += 1;
+        match cmd {
+            "M" => if let (Some(x), Some(y)) = (num(&toks, &mut i), num(&toks, &mut i)) { ops.push(PathOp::M(x, y)) },
+            "L" => if let (Some(x), Some(y)) = (num(&toks, &mut i), num(&toks, &mut i)) { ops.push(PathOp::L(x, y)) },
+            "C" => if let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) = (num(&toks, &mut i), num(&toks, &mut i), num(&toks, &mut i), num(&toks, &mut i), num(&toks, &mut i), num(&toks, &mut i)) { ops.push(PathOp::C(x1, y1, x2, y2, x, y)) },
+            "Z" | "z" => ops.push(PathOp::Z),
+            _ => {}
+        }
+    }
+    ops
+}
+
+unsafe fn shape(parent: Id, ox: f64, oy: f64, tx: f64, ty: f64, d: &str, stroke: Option<(u32, f64)>, fill: Option<u32>) -> Id {
+    let path = CGPathCreateMutable();
+    for op in parse_path(d) {
+        match op {
+            PathOp::M(x, y) => CGPathMoveToPoint(path, ptr::null(), tx + x, ty + y),
+            PathOp::L(x, y) => CGPathAddLineToPoint(path, ptr::null(), tx + x, ty + y),
+            PathOp::C(x1, y1, x2, y2, x, y) => CGPathAddCurveToPoint(path, ptr::null(), tx + x1, ty + y1, tx + x2, ty + y2, tx + x, ty + y),
+            PathOp::Z => CGPathCloseSubpath(path),
+        }
+    }
+    let l = layer(class!(CAShapeLayer), parent, r(ox, oy, 28.0, 28.0), 0.0);
+    let _: () = msg_send![l, setPath: path as *const CgPath];
+    ffi::CFRelease(path);
+    match fill { Some(c) => set(l, "fillColor", color(c, 1.0)), None => set(l, "fillColor", NIL) }
+    match stroke {
+        Some((c, w)) => {
+            set(l, "strokeColor", color(c, 1.0));
+            set(l, "lineWidth", num(w));
+            let cap = NSString::from_str("round");
+            let _: () = msg_send![l, setLineCap: &*cap];
+            let _: () = msg_send![l, setLineJoin: &*cap];
+        }
+        None => set(l, "strokeColor", NIL),
+    }
+    l
+}
+
+/// 28x28 vector sign at (x, y) from app/DESIGN.md Section 5.
+unsafe fn draw_sign(p: &mut Panel, parent: Id, x: f64, y: f64, kind: &str) {
     p.bars.clear();
-    match sym {
-        "wave" | "dots" => for i in 0..4 { if sym == "dots" && i == 3 { break } let n = if sym == "dots" { 3.0 } else { 4.0 }; let b = layer(class!(CALayer), o, r(26.0 - (n * 7.0 - 3.0) / 2.0 + i as f64 * 7.0, 23.0, 4.0, 6.0), 2.0); set(b, "backgroundColor", color(0x00305f, 1.0)); p.bars.push(b) },
-        "" => {} , s => { text(p, o, s, r(0.0, 10.0, 52.0, 34.0), 27.0, true, 0x00305f, true, false); } }
-    if !grey && sym == "dots" { let k = NSString::from_str("transform.scale"); let a: Id = msg_send![class!(CABasicAnimation), animationWithKeyPath: &*k]; let _: () = msg_send![a, setFromValue: num(1.0)]; let _: () = msg_send![a, setToValue: num(1.07)]; set(a, "duration", num(0.6)); set(a, "autoreverses", msg_send![class!(NSNumber), numberWithBool: true]); set(a, "repeatCount", num(1e6)); let k = NSString::from_str("pulse"); let _: () = msg_send![o, addAnimation: a, forKey: &*k]; }
-}
-unsafe fn pill(p: &mut Panel, s: &str, stop: bool) {
-    let w = (width(s, font(14.0, true)) + if stop { 50.0 } else { 30.0 }).min(W - 20.0); let x = (W - w) / 2.0;
-    let g = glass(p.root, r(x, 52.0, w, 34.0), 17.0, false); text(p, g, s, r(15.0, 8.0, w - if stop { 48.0 } else { 26.0 }, 20.0), 14.0, true, 0xffffff, false, false);
-    if stop { let c = layer(class!(CALayer), g, r(w - 28.0, 6.0, 22.0, 22.0), 11.0); set(c, "backgroundColor", color(0xffffff, 1.0)); let q = layer(class!(CALayer), c, r(7.0, 7.0, 8.0, 8.0), 2.0); set(q, "backgroundColor", color(0x304f71, 1.0)); p.hits.push((r(x + w - 32.0, 50.0, 34.0, 38.0), Cmd::Stop)); }
-}
-unsafe fn ask(p: &mut Panel, q: &str, choices: &[String], risky: bool) {
-    let lines = q.lines().map(|l| (width(l, font(15.0, true)) / 270.0).ceil().max(1.0)).sum::<f64>().clamp(1.0, 12.0); let qh = lines * 19.0 + 2.0; let n = choices.len() as f64;
-    let g = glass(p.root, r(35.0, 54.0, 310.0, 34.0 + qh + if risky { 38.0 } else { n * 43.0 - 7.0 } + 10.0), 20.0, risky);
-    text(p, g, q, r(16.0, 18.0, 278.0, qh), 15.0, true, 0xffffff, true, true);
-    for (i, c) in choices.iter().enumerate() {
-        let f = if risky { r(14.0 + i as f64 * 145.0, 26.0 + qh, 137.0, 36.0) } else { r(14.0, 26.0 + qh + i as f64 * 43.0, 282.0, 36.0) };
-        let b = layer(class!(CALayer), g, f, 11.0); let main = risky && i == 1; set(b, "backgroundColor", if main { color(0xffb45c, 1.0) } else { color(0xffffff, 0.17) });
-        text(p, b, c, r(12.0, 9.0, f.size.width - 24.0, 20.0), 14.0, true, if main { 0x3a2000 } else { 0xffffff }, risky, false);
-        p.hits.push((r(35.0 + f.origin.x, 54.0 + f.origin.y, f.size.width, f.size.height), Cmd::Answer(i)));
+    match kind {
+        "bars" => {
+            // 4 vertical bars using exact DESIGN.md positions; live mic RMS scales heights.
+            for (i, h) in [5.0f64, 12.0, 8.0, 4.0].iter().enumerate() {
+                let bx = x + 7.0 + i as f64 * 4.66;
+                let by = y + 14.0 - h / 2.0;
+                let b = layer(class!(CALayer), parent, r(bx, by, 2.4, *h), 1.2);
+                set(b, "backgroundColor", color(OK, 1.0));
+                p.bars.push(b);
+            }
+        }
+        "dots" => {
+            const DOT: &str = "M 4.40 2.19 C 4.40 3.41 3.41 4.40 2.20 4.40 C 0.98 4.40 0 3.41 0 2.19 C 0 0.98 0.98 0 2.20 0 C 3.41 0 4.40 0.98 4.40 2.19 Z";
+            for dx in [5.3, 11.8, 18.3] { shape(parent, x, y, dx, 11.8, DOT, None, Some(MUTED)); }
+        }
+        "search-0" | "search-1" | "search-2" | "search-3" => {
+            let filled = kind.bytes().last().map_or(0, |b| (b - b'0') as usize);
+            let arcs = [
+                (15.9, 3.2, "M 0 0 C 1.58 0.27 3.08 0.90 4.39 1.82 C 5.71 2.74 6.81 3.93 7.61 5.32 C 8.41 6.72 8.90 8.27 9.04 9.86 C 9.18 11.46 8.97 13.08 8.43 14.59"),
+                (5.6, 21.1, "M 16.86 0 C 15.82 1.23 14.53 2.22 13.08 2.90 C 11.62 3.58 10.03 3.93 8.43 3.93 C 6.82 3.93 5.23 3.58 3.77 2.90 C 2.32 2.22 1.03 1.23 0 0"),
+                (3.0, 3.2, "M 0.66 14.59 C 0.11 13.08 -0.09 11.46 0.04 9.86 C 0.18 8.27 0.67 6.72 1.47 5.32 C 2.27 3.93 3.37 2.74 4.69 1.82 C 6.00 0.90 7.50 0.27 9.09 0"),
+            ];
+            for (i, (tx, ty, d)) in arcs.iter().enumerate() {
+                shape(parent, x, y, *tx, *ty, d, Some((if i < filled { WORKING } else { EDGE }, 2.5)), None);
+            }
+            shape(parent, x, y, 9.5, 9.5, "M 6.10 6.10 L 9.00 9 M 3.50 0 C 4.43 0 5.32 0.37 5.97 1.02 C 6.63 1.68 7.00 2.57 6.99 3.50 C 6.99 4.43 6.63 5.31 5.97 5.97 C 5.31 6.63 4.42 6.99 3.50 6.99 C 2.57 6.99 1.68 6.63 1.02 5.97 C 0.36 5.31 0 4.43 0 3.50 C 0 2.57 0.36 1.68 1.02 1.02 C 1.67 0.37 2.56 0 3.49 0 L 3.50 0 Z", Some((TEXT, 1.8)), None);
+        }
+        "pointer" => { shape(parent, x, y, 9.0, 6.0, "M 0 0 L 12 9.50 L 6.60 10.20 L 9.39 15.60 L 6.60 17 L 3.89 11.60 L 0 15 L 0 0 Z", None, Some(ACCENT)); }
+        "question" => {
+            shape(parent, x, y, 4.5, 4.5, "M 6.70 6.89 C 6.70 3.09 12.30 3.10 12.30 6.80 C 12.30 9.10 9.50 9.20 9.50 11.50 M 9.50 0 C 12.02 0 14.43 1.00 16.22 2.78 C 18.00 4.56 19.00 6.98 18.99 9.50 C 18.99 12.02 17.99 14.43 16.21 16.21 C 14.43 17.99 12.01 18.99 9.50 18.99 C 6.98 18.99 4.56 17.99 2.78 16.21 C 1.00 14.43 0 12.02 0 9.50 C 0 6.98 0.99 4.56 2.77 2.78 C 4.56 1.00 6.97 0 9.49 0 L 9.50 0 Z", Some((ACCENT, 1.8)), None);
+            shape(parent, x, y, 12.7, 18.0, "M 2.60 1.29 C 2.60 2.01 2.01 2.60 1.30 2.60 C 0.58 2.60 0 2.01 0 1.29 C 0 0.58 0.58 0 1.30 0 C 2.01 0 2.60 0.58 2.60 1.29 Z", None, Some(ACCENT));
+        }
+        "risk" => {
+            shape(parent, x, y, 4.0, 5.5, "M 10 6 L 10 11 M 10 0 L 20 17 L 0 17 L 10 0 Z", Some((WARN, 2.0)), None);
+            shape(parent, x, y, 12.8, 18.4, "M 2.39 1.20 C 2.39 1.86 1.86 2.39 1.19 2.39 C 0.53 2.39 0 1.86 0 1.20 C 0 0.53 0.53 0 1.19 0 C 1.86 0 2.39 0.53 2.39 1.20 Z", None, Some(WARN));
+        }
+        "check" => { shape(parent, x, y, 7.0, 9.0, "M 0 5.50 L 5 10.50 L 14.50 0", Some((OK, 2.6)), None); }
+        "undo" => { shape(parent, x, y, 7.0, 7.0, "M 4 0 L 0 4 M 0 4 L 4 8 M 0 4 L 10 4 C 11.39 4 12.72 4.55 13.71 5.53 C 14.69 6.52 15.24 7.85 15.25 9.25 C 15.24 10.64 14.69 11.97 13.71 12.96 C 12.72 13.94 11.39 14.49 10 14.50 L 5 14.50", Some((TEXT, 2.0)), None); }
+        "lines" => { shape(parent, x, y, 7.0, 9.0, "M 0 0 L 14 0 M 0 5 L 14 5 M 0 10 L 9 10", Some((MUTED, 2.0)), None); }
+        "stopped" => { shape(parent, x, y, 8.5, 8.5, "M 2.50 0 L 8.50 0 C 9.88 0 11 1.11 11 2.50 L 11 8.50 C 11 9.88 9.88 11 8.50 11 L 2.50 11 C 1.11 11 0 9.88 0 8.50 L 0 2.50 C 0 1.11 1.11 0 2.50 0 Z", None, Some(MUTED)); }
+        "lock" => {
+            shape(parent, x, y, 10.0, 6.5, "M 0 6.50 L 0 4 C 0 2.93 0.42 1.92 1.17 1.17 C 1.92 0.42 2.93 0 4 0 C 5.06 0 6.07 0.42 6.82 1.17 C 7.57 1.92 8.00 2.93 8 4 L 8 6.50", Some((TEXT, 2.0)), None);
+            shape(parent, x, y, 7.5, 12.5, "M 2.50 0 L 10.50 0 C 11.88 0 13 1.11 13 2.50 L 13 7.50 C 13 8.88 11.88 10 10.50 10 L 2.50 10 C 1.11 10 0 8.88 0 7.50 L 0 2.50 C 0 1.11 1.11 0 2.50 0 Z", None, Some(TEXT));
+        }
+        "problem" => {
+            shape(parent, x, y, 4.5, 4.5, "M 9.50 5 L 9.50 10.50 M 9.50 0 C 12.02 0 14.43 1.00 16.22 2.78 C 18.00 4.56 19.00 6.98 18.99 9.50 C 18.99 12.02 17.99 14.43 16.21 16.21 C 14.43 17.99 12.01 18.99 9.50 18.99 C 6.98 18.99 4.56 17.99 2.78 16.21 C 1.00 14.43 0 12.02 0 9.50 C 0 6.98 0.99 4.56 2.77 2.78 C 4.56 1.00 6.97 0 9.49 0 L 9.50 0 Z", Some((BAD, 2.0)), None);
+            shape(parent, x, y, 12.6, 17.4, "M 2.79 1.39 C 2.79 2.17 2.17 2.80 1.39 2.80 C 0.62 2.80 0 2.17 0 1.39 C 0 0.62 0.62 0 1.39 0 C 2.17 0 2.79 0.62 2.79 1.39 Z", None, Some(BAD));
+        }
+        _ => {}
     }
 }
 
-/// The last words that were understood, under the pill.
-unsafe fn caption(p: &mut Panel) {
-    if !p.cap.is_null() { let _: () = msg_send![p.cap, removeFromSuperlayer]; p.cap = std::ptr::null_mut() } if !p.plain || p.words.is_empty() { return }
-    let s = format!("“{}”", p.words); let w = (width(&s, font(15.0, true)) + 28.0).min(W - 20.0); let g = glass(p.root, r((W - w) / 2.0, 92.0, w, 32.0), 16.0, false); text(p, g, &s, r(14.0, 6.5, w - 24.0, 20.0), 15.0, true, 0xffffff, false, false); p.cap = g;
+/// 26x26 Stop button (raised circle + 12x12 X).
+unsafe fn stop_button(p: &mut Panel, shell_x: f64, shell_y: f64, x: f64, y: f64, act: Act) {
+    let b = layer(class!(CALayer), p.content, r(x, y, 26.0, 26.0), 13.0);
+    set(b, "backgroundColor", color(RAISED, 1.0));
+    shape(b, 0.0, 0.0, 10.0, 10.0, "M 0 0 L 6 6 M 6 0 L 0 6", Some((TEXT, 2.0)), None);
+    p.hits.push((r(shell_x + x - 3.0, shell_y + y - 3.0, 32.0, 32.0), act));
 }
-/// Seconds an answer stays: 5 for a short one, longer ones as long as slow reading takes (175 words a minute).
+
+unsafe fn pill_button(p: &mut Panel, shell_x: f64, shell_y: f64, x: f64, y: f64, w: f64, h: f64, radius: f64, label: &str, size: f64, weight: u32, fill: Option<u32>, border: Option<(u32, f64)>, fg: u32, center: bool, act: Act) -> Id {
+    let b = layer(class!(CALayer), p.content, r(x, y, w, h), radius);
+    if let Some(bg) = fill { set(b, "backgroundColor", color(bg, 1.0)); }
+    if let Some((bc, bw)) = border { set(b, "borderColor", color(bc, 1.0)); set(b, "borderWidth", num(bw)); }
+    let ty = ((h - (size + 4.0)) / 2.0).max(0.0);
+    let pad = if center { 6.0 } else { 12.0 };
+    let tl = text(p, b, label, r(pad, ty, w - pad * 2.0, size + 5.0), size, weight, fg, center, false);
+    p.hits.push((r(shell_x + x, shell_y + y, w, h), act));
+    tl
+}
+
+/// Applies the card shell geometry, border and Plum shadow.
+unsafe fn set_shell(p: &Panel, w: f64, h: f64, border_hex: u32, border_w: f64) -> (f64, f64) {
+    let sx = ((CANVAS_W - w) / 2.0).round();
+    let sy = TOP_GAP;
+    let _: () = msg_send![p.shell, setFrame: r(sx, sy, w, h)];
+    let _: () = msg_send![p.content, setFrame: r(0.0, 0.0, w, h)];
+    set(p.shell, "backgroundColor", color(SIDEBAR, 1.0));
+    set(p.shell, "cornerRadius", num(22.0));
+    set(p.shell, "borderColor", color(border_hex, 1.0));
+    set(p.shell, "borderWidth", num(border_w));
+    set(p.shell, "shadowColor", color(0x000000, 1.0));
+    set(p.shell, "shadowOpacity", num(0.22));
+    set(p.shell, "shadowRadius", num(8.0));
+    let _: () = msg_send![p.shell, setShadowOffset: NSSize::new(0.0, 2.0)];
+    (sx, sy)
+}
+
+unsafe fn update_caption(p: &mut Panel) {
+    if !p.cap_layer.is_null() {
+        let _: () = msg_send![p.cap_layer, removeFromSuperlayer];
+        p.cap_layer = NIL;
+    }
+    if p.words.is_empty() || matches!(p.mode, Mode::None | Mode::Passive) { return }
+    let shown = if p.mode == Mode::Listening { format!("…{}", p.words) } else { format!("“{}”", p.words) };
+    let size = if p.mode == Mode::Listening { 13.0 } else { 11.5 };
+    let weight = if p.mode == Mode::Listening { 500 } else { 400 };
+    let col = if p.mode == Mode::Listening { TEXT } else { MUTED };
+    p.cap_layer = text(p, p.content, &shown, p.cap_rect, size, weight, col, false, false);
+}
+
+// ---- pure helpers tested in unit tests ----
 fn stay(s: &str) -> f64 { (1.0 + s.split_whitespace().count() as f64 / 2.9).clamp(5.0, 25.0) }
-/// An answer to read. It goes by itself; a click closes it, the pointer on it keeps it.
-unsafe fn answer(p: &mut Panel, s: &str) {
-    let lines = s.lines().map(|l| (width(l, font(14.0, false)) * 1.06 / 300.0).ceil().max(1.0)).sum::<f64>().clamp(1.0, 14.0); let h = lines * 18.0 + 2.0;
-    let g = glass(p.root, r(20.0, 54.0, 340.0, h + 34.0), 20.0, false); text(p, g, s, r(18.0, 17.0, 304.0, h), 14.0, false, 0xffffff, false, true);
-    p.hits.push((r(20.0, 54.0, 340.0, h + 34.0), Cmd::Answer(0)));
+
+fn split_two(s: &str) -> (&str, &str) {
+    match s.split_once('\n') { Some((a, b)) => (a.trim(), b.trim()), None => (s.trim(), "") }
 }
 
-unsafe fn panel(f: NSRect) -> Id {
-    let w: Id = msg_send![class!(NSPanel), alloc]; let w: Id = msg_send![w, initWithContentRect: f, styleMask: 128usize, backing: 2usize, defer: false]; // borderless, never takes focus
-    let clear: Id = msg_send![class!(NSColor), clearColor]; let _: () = msg_send![w, setBackgroundColor: clear]; let _: () = msg_send![w, setOpaque: false]; let _: () = msg_send![w, setHasShadow: false]; let _: () = msg_send![w, setLevel: 25isize];
-    let _: () = msg_send![w, setCollectionBehavior: 1usize | 16 | 256]; let _: () = msg_send![w, setHidesOnDeactivate: false]; let _: () = msg_send![w, setIgnoresMouseEvents: true]; let _: () = msg_send![w, setReleasedWhenClosed: false]; w
-}
-pub fn setup(tx: Sender<Cmd>) { unsafe {
-    let mt = MainThreadMarker::new().unwrap(); let s: Id = msg_send![class!(NSScreen), mainScreen]; let f: NSRect = msg_send![s, frame]; let v: NSRect = msg_send![s, visibleFrame]; let scale: f64 = msg_send![s, backingScaleFactor];
-    let (x, top) = (f.origin.x + (f.size.width - W) / 2.0, v.origin.y + v.size.height);
-    let win = panel(r(x, top - H, W, H)); let view: Retained<View> = msg_send![View::alloc(mt), initWithFrame: r(0.0, 0.0, W, H)];
-    let base: Id = msg_send![class!(CALayer), layer]; let _: () = msg_send![&*view, setLayer: base]; // AppKit resets the flip on this layer, so ours sits inside it
-    let root = layer(class!(CALayer), base, r(0.0, 0.0, W, H), 0.0); let _: () = msg_send![root, setGeometryFlipped: true]; let _: () = msg_send![&*view, setWantsLayer: true]; let _: () = msg_send![win, setContentView: &*view];
-    let ring = panel(r(0.0, 0.0, 10.0, 10.0)); let rv: Id = msg_send![ring, contentView]; let _: () = msg_send![rv, setWantsLayer: true];
-    P.set(Some(Panel { win, root, ring, bars: vec![], hits: vec![], tx, x, top, scale, screen_h: f.origin.y + f.size.height, gen: 0, words: String::new(), cap: std::ptr::null_mut(), plain: false }));
-}}
-
-pub fn show(u: Ui) { P.with_borrow_mut(|p| unsafe { let Some(p) = p else { return };
-    if let Ui::Level(v) = u { for (i, b) in p.bars.iter().enumerate() { let h = (6.0 + v as f64 * [14.0, 26.0, 20.0, 12.0][i.min(3)]).min(30.0); let f: NSRect = msg_send![*b, frame]; let _: () = msg_send![*b, setFrame: r(f.origin.x, 26.0 - h / 2.0, 4.0, h)]; } return }
-    if let Ui::Ring(f) = u {
-        match f { None => { let _: () = msg_send![p.ring, orderOut: std::ptr::null_mut::<AnyObject>()]; }
-            Some(f) => { let pad = 7.0; let (w, h) = (f.size.width + pad * 2.0, f.size.height + pad * 2.0); let _: () = msg_send![p.ring, setFrame: r(f.origin.x - pad, p.screen_h - f.origin.y - f.size.height - pad, w, h), display: true];
-                let v: Id = msg_send![p.ring, contentView]; let l: Id = msg_send![v, layer]; set(l, "borderWidth", num(3.0)); set(l, "borderColor", color(0x4e78ee, 1.0)); set(l, "cornerRadius", num((h / 2.0).min(16.0))); set(l, "backgroundColor", color(0x5eddfb, 0.16)); let _: () = msg_send![p.ring, orderFrontRegardless]; } } return }
-    if let Ui::Words(w) = u { p.words = w; let _: () = msg_send![class!(CATransaction), begin]; let _: () = msg_send![class!(CATransaction), setDisableActions: true]; caption(p); let _: () = msg_send![class!(CATransaction), commit]; return }
-    let asking = matches!(u, Ui::Ask(..)); if matches!(u, Ui::Starting) { p.words.clear() } p.plain = matches!(u, Ui::Ready | Ui::Listening | Ui::Working(_) | Ui::Done(..) | Ui::Stopped);
-    p.gen += 1; p.hits.clear(); p.bars.clear();
-    let _: () = msg_send![class!(CATransaction), begin]; let _: () = msg_send![class!(CATransaction), setDisableActions: true];
-    set(p.root, "sublayers", std::ptr::null_mut()); p.cap = std::ptr::null_mut();
-    let mut hide = None;
-    match u {
-        Ui::Starting => { orb(p, "dots", false); pill(p, "Okay, starting", false) }
-        Ui::Hint(s) => { orb(p, "", false); pill(p, &s, false); hide = Some(4.0) }
-        Ui::Ready => { orb(p, "wave", false); pill(p, "Ready", true) }
-        Ui::Listening => { orb(p, "wave", false); pill(p, "Listening", true) }
-        Ui::Working(s) => { orb(p, "dots", false); pill(p, &s, true) }
-        Ui::Ask(q, c, risky) => { orb(p, if risky { "!" } else { "?" }, false); ask(p, &q, &c, risky) }
-        Ui::Answer(s) | Ui::Again(s, _) | Ui::Undone(s) => { orb(p, "", false); answer(p, &s); hide = Some(stay(&s)) }
-        Ui::Done(s, _) => { orb(p, "", false); pill(p, if s.is_empty() { "Done" } else { &s }, false); hide = Some(2.5) }
-        Ui::Stopped => { orb(p, "", true); pill(p, "Stopped. You have control.", false); hide = Some(2.2) }
-        Ui::Problem(s, _) => { orb(p, "!", true); pill(p, &s, false); hide = Some(6.0) }
-        Ui::Level(_) | Ui::Ring(_) | Ui::Words(_) => {}
+/// Parses `"Researching, 2 of 4 done"` -> `search-2` (0..3).
+fn search_sign(s: &str) -> Option<&'static str> {
+    let l = s.to_lowercase();
+    if l.contains("making up my mind") || l.contains("deciding") { return Some("search-3") }
+    if !l.contains("researching") && !l.contains("searching") { return None }
+    let nums: Vec<usize> = l.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+    if nums.len() >= 2 && nums[1] > 0 {
+        let ratio = nums[0] as f64 / nums[1] as f64;
+        return Some(if ratio >= 1.0 { "search-3" } else if ratio >= 0.66 { "search-2" } else if ratio >= 0.33 { "search-1" } else { "search-0" });
     }
-    caption(p);
-    let _: () = msg_send![class!(CATransaction), commit];
-    let _: () = msg_send![p.win, setIgnoresMouseEvents: p.hits.is_empty()]; let _: () = msg_send![p.win, orderFrontRegardless];
-    *HOT.lock().unwrap() = p.hits.iter().map(|(h, _)| ffi::CGRect { origin: ffi::CGPoint { x: p.x + h.origin.x, y: p.screen_h - p.top + h.origin.y }, size: ffi::CGSize { width: h.size.width, height: h.size.height } }).collect();
-    if std::env::var_os("ADA_HOT").is_some() { eprintln!("HOT {} {}", if asking { "ask" } else { "" }, HOT.lock().unwrap().iter().map(|r| format!("{},{}", r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0)).collect::<Vec<_>>().join(" ")) } // for tests: where the buttons are
-    if let Some(s) = hide { let g = p.gen; std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs_f64(s)); crate::on_main(move || fade(g)) }); }
-}) }
+    Some("search-1")
+}
+
+#[derive(Debug, PartialEq)]
+struct MoneyCard {
+    booking: bool,
+    rows: Vec<(String, String)>,
+    warnings: Vec<String>,
+    total: String,
+    unknown: Vec<String>,
+}
+
+/// Extracts structured fields from brain/shop.rs money questions without EVER dropping an unknown line.
+fn parse_money_card(q: &str) -> Option<MoneyCard> {
+    let mut rows = vec![];
+    let mut warnings = vec![];
+    let mut unknown = vec![];
+    let mut total = String::new();
+    let mut seen_key = false;
+    let booking = q.to_lowercase().contains("book") || q.to_lowercase().contains("reserv");
+    for raw in q.lines() {
+        let l = raw.trim();
+        if l.is_empty() || l.eq_ignore_ascii_case("Go ahead?") || l.contains("this may spend money or bind you") { continue }
+        if let Some(v) = l.strip_prefix("Item:") { seen_key = true; rows.push(("Item".into(), v.trim().into())); }
+        else if let Some(v) = l.strip_prefix("Date:") { seen_key = true; rows.push(("Date".into(), v.trim().into())); }
+        else if let Some(v) = l.strip_prefix("Account:") { seen_key = true; rows.push(("Account".into(), v.trim().into())); }
+        else if let Some(v) = l.strip_prefix("Total:") { seen_key = true; total = v.trim().into(); }
+        else if let Some(v) = l.strip_prefix("Careful:") { seen_key = true; warnings.push(v.trim().into()); }
+        else { unknown.push(l.to_string()); }
+    }
+    if !seen_key { return None }
+    Some(MoneyCard { booking, rows, warnings, total, unknown })
+}
+
+fn short_total(total: &str) -> String {
+    let first = total.split_whitespace().next().unwrap_or("");
+    if first.starts_with(['₹', '$', '€', '£']) && first.len() <= 16 { first.to_string() } else { String::new() }
+}
+
+fn is_sign_in_card(q: &str, risky: bool) -> bool { !risky && q.to_lowercase().contains("not signed in") }
+fn is_short_answer(s: &str) -> bool { !s.contains('\n') && s.chars().count() <= 34 }
+
+// ---- window creation ----
+unsafe fn make_panel(f: NSRect) -> Id {
+    let w: Id = msg_send![class!(NSPanel), alloc];
+    let w: Id = msg_send![w, initWithContentRect: f, styleMask: 128usize, backing: 2usize, defer: false];
+    let clear: Id = msg_send![class!(NSColor), clearColor];
+    let _: () = msg_send![w, setBackgroundColor: clear];
+    let _: () = msg_send![w, setOpaque: false];
+    let _: () = msg_send![w, setHasShadow: false];
+    let _: () = msg_send![w, setLevel: 25isize];
+    let _: () = msg_send![w, setCollectionBehavior: 1usize | 16 | 256];
+    let _: () = msg_send![w, setHidesOnDeactivate: false];
+    let _: () = msg_send![w, setIgnoresMouseEvents: true];
+    let _: () = msg_send![w, setReleasedWhenClosed: false];
+    w
+}
+
+pub fn setup(tx: Sender<Cmd>) {
+    unsafe {
+        let mt = MainThreadMarker::new().unwrap();
+        let s: Id = msg_send![class!(NSScreen), mainScreen];
+        let f: NSRect = msg_send![s, frame];
+        let v: NSRect = msg_send![s, visibleFrame];
+        let scale: f64 = msg_send![s, backingScaleFactor];
+        let (x, top) = (f.origin.x + (f.size.width - CANVAS_W) / 2.0, v.origin.y + v.size.height);
+        let win = make_panel(r(x, top - CANVAS_H, CANVAS_W, CANVAS_H));
+        let view: Retained<View> = msg_send![View::alloc(mt), initWithFrame: r(0.0, 0.0, CANVAS_W, CANVAS_H)];
+        let base: Id = msg_send![class!(CALayer), layer];
+        let _: () = msg_send![&*view, setLayer: base];
+        let root = layer(class!(CALayer), base, r(0.0, 0.0, CANVAS_W, CANVAS_H), 0.0);
+        let _: () = msg_send![root, setGeometryFlipped: true];
+        let _: () = msg_send![&*view, setWantsLayer: true];
+        let _: () = msg_send![win, setContentView: &*view];
+        let shell = layer(class!(CALayer), root, r((CANVAS_W - SMALL_W) / 2.0, TOP_GAP, SMALL_W, BAR_H), 22.0);
+        let content = layer(class!(CALayer), shell, r(0.0, 0.0, SMALL_W, BAR_H), 22.0);
+        let ring = make_panel(r(0.0, 0.0, 10.0, 10.0));
+        let rv: Id = msg_send![ring, contentView];
+        let _: () = msg_send![rv, setWantsLayer: true];
+        let (font_desc, cg_font) = load_font_data();
+        P.set(Some(Panel { win, ring, shell, content, bars: vec![], hits: vec![], tx, x, top, scale, screen_h: f.origin.y + f.size.height, gen: 0, mode: Mode::None, words: String::new(), cap_layer: NIL, cap_rect: r(0.0, 0.0, 0.0, 0.0), countdown_layer: NIL, font_desc, cg_font }));
+    }
+}
+
+unsafe fn draw_pill(p: &mut Panel, sign: &str, title: &str, sub: &str, width_hint: Option<f64>, border: (u32, f64), right_btn: Option<(&str, f64, u32, Act)>, stop: Option<Act>) -> (f64, f64) {
+    let two = !sub.is_empty();
+    let h = if two { TWO_ROW_H } else { BAR_H };
+    let ft1 = font(p, 13.0, if two { 600 } else { 500 });
+    let ft2 = font(p, 11.5, 400);
+    let tw = width(title, ft1).max(if two { width(sub, ft2) } else { 0.0 });
+    let right_w = right_btn.as_ref().map_or(0.0, |b| b.1 + 8.0) + stop.as_ref().map_or(0.0, |_| 30.0);
+    let right_pad = if right_btn.is_some() || stop.is_some() { 9.0 } else { 18.0 };
+    let w = width_hint.unwrap_or_else(|| (9.0 + 28.0 + 8.0 + tw + right_w + right_pad).ceil().clamp(96.0, SMALL_MAX_W));
+    let (sx, sy) = set_shell(p, w, h, border.0, border.1);
+    draw_sign(p, p.content, 9.0, (h - 28.0) / 2.0, sign);
+    let text_x = 9.0 + 28.0 + 7.0;
+    let text_w = (w - text_x - right_w - right_pad).max(40.0);
+    if two {
+        text(p, p.content, title, r(text_x, 10.0, text_w, 18.0), 13.0, 600, TEXT, false, false);
+        p.cap_rect = r(text_x, 29.0, text_w, 16.0);
+        p.cap_layer = text(p, p.content, sub, p.cap_rect, 11.5, 400, MUTED, false, false);
+    } else {
+        p.cap_rect = r(text_x, 13.0, text_w, 19.0);
+        let l = text(p, p.content, title, p.cap_rect, 13.0, 500, TEXT, false, false);
+        if p.mode == Mode::Listening { p.cap_layer = l; }
+    }
+    let mut rx = w - 9.0;
+    if let Some(act) = stop { rx -= 26.0; stop_button(p, sx, sy, rx, (h - 26.0) / 2.0, act); rx -= 6.0; }
+    if let Some((label, bw, bg, act)) = right_btn {
+        rx -= bw;
+        let tl = pill_button(p, sx, sy, rx, (h - 30.0) / 2.0, bw, 30.0, 15.0, label, 12.5, 600, Some(bg), None, if bg == RAISED { TEXT } else { ON_ACCENT }, true, act);
+        if label.starts_with("Undo, ") { p.countdown_layer = tl; }
+    }
+    (w, h)
+}
+
+unsafe fn draw_answer_card(p: &mut Panel, body: &str, caption: Option<&str>, g: u64) {
+    let w = WIDE_W;
+    let fb = font(p, 13.0, 400);
+    let cap_h = if caption.is_some() { 18.0 } else { 0.0 };
+    let bh = lines_height(body, fb, 272.0, 19.0, 14);
+    let h = 10.0 + cap_h + bh + 10.0 + 28.0 + 10.0;
+    let (sx, sy) = set_shell(p, w, h, EDGE, 1.0);
+    draw_sign(p, p.content, 9.0, 10.0, "lines");
+    let tx = 44.0;
+    if let Some(cap) = caption {
+        text(p, p.content, cap, r(tx, 10.0, 272.0, 16.0), 11.5, 400, MUTED, false, false);
+    }
+    text(p, p.content, body, r(tx, 10.0 + cap_h, 272.0, bh + 2.0), 13.0, 400, TEXT, false, true);
+    stop_button(p, sx, sy, w - 35.0, 10.0, Act::Hide(g));
+    let fy = h - 38.0;
+    pill_button(p, sx, sy, tx - 10.0, fy, 132.0, 28.0, 14.0, "Open in Adaskive", 12.5, 600, None, None, LINK, false, Act::Open("answer"));
+    pill_button(p, sx, sy, w - 9.0 - 56.0, fy, 56.0, 28.0, 14.0, "Copy", 12.5, 600, Some(RAISED), None, TEXT, true, Act::Copy(body.to_string()));
+}
+
+unsafe fn draw_ask_card(p: &mut Panel, q: &str, choices: &[String], risky: bool) {
+    let w = WIDE_W;
+    let inner_w = 326.0;
+    let pad_x = 17.0;
+
+    if risky {
+        if let Some(mc) = parse_money_card(q) {
+            let title = if mc.booking { "Before I book this" } else { "Before I order this" };
+            let fv = font(p, 13.0, 500);
+            let fw = font(p, 12.5, 600);
+            let fu = font(p, 12.0, 400);
+            let mut y = 10.0 + 28.0 + 10.0;
+            let row_hs: Vec<f64> = mc.rows.iter().map(|(_, v)| lines_height(v, fv, 251.0, 18.0, 4).max(18.0)).collect();
+            let unk_hs: Vec<f64> = mc.unknown.iter().map(|u| lines_height(u, fu, inner_w, 16.0, 4)).collect();
+            let warn_hs: Vec<f64> = mc.warnings.iter().map(|t| (lines_height(t, fw, inner_w - 30.0, 16.0, 4) + 14.0).max(30.0)).collect();
+            for rh in &row_hs { y += rh + 8.0; }
+            for uh in &unk_hs { y += uh + 6.0; }
+            for wh in &warn_hs { y += wh + 6.0; }
+            let h = y + 1.0 + 10.0 + 26.0 + 14.0 + 36.0 + 8.0 + 16.0 + 14.0;
+            let (sx, sy) = set_shell(p, w, h, WARN, 1.5);
+            draw_sign(p, p.content, 9.0, 10.0, "risk");
+            text(p, p.content, title, r(44.0, 14.0, 272.0, 20.0), 14.0, 600, TEXT, false, false);
+            stop_button(p, sx, sy, w - 35.0, 10.0, Act::Send(Cmd::Stop));
+            let mut cy = 48.0;
+            for ((k, v), rh) in mc.rows.iter().zip(row_hs) {
+                text(p, p.content, k, r(pad_x, cy + 1.0, 62.0, 16.0), 12.0, 400, MUTED, false, false);
+                text(p, p.content, v, r(pad_x + 74.0, cy, 251.0, rh + 2.0), 13.0, 500, TEXT, false, true);
+                cy += rh + 8.0;
+            }
+            for (u, uh) in mc.unknown.iter().zip(unk_hs) {
+                text(p, p.content, u, r(pad_x, cy, inner_w, uh + 2.0), 12.0, 400, TEXT, false, true);
+                cy += uh + 6.0;
+            }
+            for (wtxt, wh) in mc.warnings.iter().zip(warn_hs) {
+                let bx = layer(class!(CALayer), p.content, r(pad_x, cy, inner_w, wh), 6.0);
+                set(bx, "backgroundColor", color(RAISED, 1.0));
+                let bar = layer(class!(CALayer), bx, r(10.0, (wh - 16.0) / 2.0, 3.0, 16.0), 1.5);
+                set(bar, "backgroundColor", color(WARN, 1.0));
+                text(p, bx, &format!("Careful: {wtxt}"), r(21.0, 7.0, inner_w - 31.0, wh - 10.0), 12.5, 600, WARN, false, true);
+                cy += wh + 6.0;
+            }
+            let div = layer(class!(CALayer), p.content, r(pad_x, cy, inner_w, 1.0), 0.0);
+            set(div, "backgroundColor", color(HAIRLINE, 1.0));
+            cy += 11.0;
+            let amt = if mc.total.is_empty() { "Not shown".into() } else { mc.total.clone() };
+            text(p, p.content, "Total", r(pad_x, cy + 4.0, 80.0, 18.0), 13.0, 600, TEXT, false, false);
+            text(p, p.content, &amt, r(pad_x + 80.0, cy, inner_w - 80.0, 26.0), if amt.chars().count() > 14 { 13.5 } else { 20.0 }, 600, TEXT, false, false);
+            cy += 40.0;
+            let short = short_total(&mc.total);
+            let safe_l = if mc.booking { "Don’t book" } else { "Don’t order" };
+            let go_l = match (mc.booking, short.is_empty()) {
+                (true, false) => format!("Book for {short}"),
+                (true, true) => "Book".into(),
+                (false, false) => format!("Order for {short}"),
+                (false, true) => "Order".into(),
+            };
+            // Choice 0 (safe) is ALWAYS the bright accent button.
+            pill_button(p, sx, sy, pad_x, cy, 159.0, 36.0, 18.0, safe_l, 12.5, 600, Some(ACCENT), None, ON_ACCENT, true, Act::Send(Cmd::Answer(0)));
+            pill_button(p, sx, sy, pad_x + 167.0, cy, 159.0, 36.0, 18.0, &go_l, 12.5, 600, None, Some((WARN, 1.5)), TEXT, true, Act::Send(Cmd::Answer(1)));
+            let foot = if mc.booking { "Return and Escape never book." } else { "Return and Escape never order." };
+            text(p, p.content, foot, r(pad_x, cy + 44.0, inner_w, 16.0), 11.5, 400, MUTED, true, false);
+            return;
+        }
+        // Non-money risky confirmation (e.g., Delete / Authorize / Password).
+        let (title, sub) = split_two(q);
+        let ft = font(p, 14.0, 600);
+        let fs = font(p, 12.0, 400);
+        let th = lines_height(title, ft, 272.0, 18.0, 4);
+        let sh = if sub.is_empty() { 0.0 } else { lines_height(sub, fs, 272.0, 16.0, 4) + 2.0 };
+        let by = (10.0 + th + sh + 12.0).max(58.0);
+        let h = by + 34.0 + 14.0;
+        let (sx, sy) = set_shell(p, w, h, WARN, 1.5);
+        draw_sign(p, p.content, 9.0, 10.0, "risk");
+        text(p, p.content, title, r(44.0, 12.0, 272.0, th + 2.0), 14.0, 600, TEXT, false, true);
+        if !sub.is_empty() { text(p, p.content, sub, r(44.0, 14.0 + th, 272.0, sh), 12.0, 400, MUTED, false, true); }
+        stop_button(p, sx, sy, w - 35.0, 10.0, Act::Send(Cmd::Stop));
+        let c0 = choices.first().map(String::as_str).unwrap_or("Don’t");
+        let c1 = choices.get(1).map(String::as_str).unwrap_or("Go ahead");
+        pill_button(p, sx, sy, pad_x, by, 159.0, 34.0, 17.0, c0, 12.5, 600, Some(ACCENT), None, ON_ACCENT, true, Act::Send(Cmd::Answer(0)));
+        pill_button(p, sx, sy, pad_x + 167.0, by, 159.0, 34.0, 17.0, c1, 12.5, 600, None, Some((BAD, 1.5)), BAD, true, Act::Send(Cmd::Answer(1)));
+        return;
+    }
+
+    if is_sign_in_card(q, risky) {
+        let (title, _) = split_two(q);
+        let sub = "Please sign in there yourself.\nI never type passwords.";
+        let ft = font(p, 14.0, 600);
+        let th = lines_height(title, ft, 272.0, 18.0, 3);
+        let btns_y = 12.0 + th + 4.0 + 32.0 + 12.0;
+        let btns_h = choices.len().min(3) as f64 * 40.0;
+        let h = btns_y + btns_h + 6.0;
+        let (sx, sy) = set_shell(p, w, h, EDGE, 1.0);
+        draw_sign(p, p.content, 9.0, 10.0, "lock");
+        text(p, p.content, title, r(44.0, 12.0, 272.0, th + 2.0), 14.0, 600, TEXT, false, true);
+        text(p, p.content, sub, r(44.0, 14.0 + th, 272.0, 34.0), 12.0, 400, MUTED, false, true);
+        stop_button(p, sx, sy, w - 35.0, 10.0, Act::Send(Cmd::Stop));
+        let mut cy = btns_y;
+        for (i, c) in choices.iter().take(4).enumerate() {
+            let (fill, fg, ch) = match i { 0 => (Some(ACCENT), ON_ACCENT, 34.0), 1 => (Some(RAISED), TEXT, 34.0), _ => (None, MUTED, 28.0) };
+            pill_button(p, sx, sy, pad_x, cy, inner_w, ch, ch / 2.0, c, 12.5, 600, fill, None, fg, true, Act::Send(Cmd::Answer(i)));
+            cy += ch + 6.0;
+        }
+        return;
+    }
+
+    // Standard "Which one?" question card.
+    let ft = font(p, 14.0, 600);
+    let qh = lines_height(q, ft, 272.0, 18.0, 5);
+    let row_hs: Vec<f64> = choices.iter().map(|c| if c.contains(": ") || c.contains('\n') { 51.0 } else { 38.0 }).collect();
+    let list_h: f64 = row_hs.iter().sum::<f64>() + row_hs.len().saturating_sub(1) as f64 * 6.0;
+    let h = (12.0 + qh + 10.0).max(48.0) + list_h + 8.0 + 16.0 + 12.0;
+    let (sx, sy) = set_shell(p, w, h, EDGE, 1.0);
+    draw_sign(p, p.content, 9.0, 10.0, "question");
+    text(p, p.content, q, r(44.0, 12.0, 272.0, qh + 2.0), 14.0, 600, TEXT, false, true);
+    stop_button(p, sx, sy, w - 35.0, 10.0, Act::Send(Cmd::Stop));
+    let mut cy = (12.0 + qh + 10.0).max(48.0);
+    for (i, (c, rh)) in choices.iter().zip(row_hs).enumerate() {
+        let row = layer(class!(CALayer), p.content, r(pad_x, cy, inner_w, rh), 12.0);
+        set(row, "backgroundColor", color(RAISED, 1.0));
+        if let Some((a, b)) = c.split_once(": ").or_else(|| c.split_once('\n')) {
+            text(p, row, a.trim(), r(12.0, 8.0, inner_w - 24.0, 18.0), 13.0, 600, TEXT, false, false);
+            text(p, row, b.trim(), r(12.0, 27.0, inner_w - 24.0, 16.0), 11.5, 400, MUTED, false, false);
+        } else {
+            text(p, row, c, r(12.0, 10.0, inner_w - 24.0, 18.0), 13.0, 600, TEXT, false, false);
+        }
+        p.hits.push((r(sx + pad_x, sy + cy, inner_w, rh), Act::Send(Cmd::Answer(i))));
+        cy += rh + 6.0;
+    }
+    text(p, p.content, "Click one, or hold the key and say it", r(pad_x, cy + 2.0, inner_w, 16.0), 11.5, 400, MUTED, false, false);
+}
+
+fn spawn_countdown(gen: u64, secs: u64, is_undo: bool) {
+    if secs == 0 { return }
+    std::thread::spawn(move || {
+        for left in (1..secs).rev() {
+            std::thread::sleep(Duration::from_secs(1));
+            crate::on_main(move || update_countdown(gen, left, is_undo));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        crate::on_main(move || fade(gen));
+    });
+}
+
+fn update_countdown(g: u64, left: u64, is_undo: bool) {
+    P.with_borrow_mut(|p| unsafe {
+        let Some(p) = p else { return };
+        if p.gen != g || p.countdown_layer.is_null() { return }
+        let label = if is_undo { format!("Undo, {left} s") } else { format!("Say it again in {left} s") };
+        let _: () = msg_send![class!(CATransaction), begin];
+        let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+        let ns = NSString::from_str(&label);
+        let _: () = msg_send![p.countdown_layer, setString: &*ns];
+        let _: () = msg_send![class!(CATransaction), commit];
+    });
+}
+
+pub fn show(u: Ui) {
+    P.with_borrow_mut(|p| unsafe {
+        let Some(p) = p else { return };
+        if let Ui::Level(v) = u {
+            let hs = [5.0, 12.0, 9.0, 5.0];
+            for (i, b) in p.bars.iter().enumerate() {
+                let h = (4.0 + v as f64 * hs[i.min(3)] * 1.4).min(20.0);
+                let f: NSRect = msg_send![*b, frame];
+                let _: () = msg_send![*b, setFrame: r(f.origin.x, 14.0 - h / 2.0, 2.4, h)];
+            }
+            return;
+        }
+        if let Ui::Ring(f) = u {
+            match f {
+                None => { let _: () = msg_send![p.ring, orderOut: NIL]; }
+                Some(f) => {
+                    let pad = 6.0;
+                    let (w, h) = (f.size.width + pad * 2.0, f.size.height + pad * 2.0);
+                    let _: () = msg_send![p.ring, setFrame: r(f.origin.x - pad, p.screen_h - f.origin.y - f.size.height - pad, w, h), display: true];
+                    let v: Id = msg_send![p.ring, contentView];
+                    let l: Id = msg_send![v, layer];
+                    set(l, "borderWidth", num(3.0));
+                    set(l, "borderColor", color(ACCENT, 1.0));
+                    set(l, "cornerRadius", num((h / 2.0).min(14.0)));
+                    set(l, "backgroundColor", color(ACCENT, 0.14));
+                    let _: () = msg_send![p.ring, orderFrontRegardless];
+                }
+            }
+            return;
+        }
+        if let Ui::Words(w) = u {
+            p.words = w;
+            let _: () = msg_send![class!(CATransaction), begin];
+            let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+            update_caption(p);
+            let _: () = msg_send![class!(CATransaction), commit];
+            return;
+        }
+
+        let asking = matches!(u, Ui::Ask(..));
+        if matches!(u, Ui::Starting) { p.words.clear(); }
+        p.mode = match &u {
+            Ui::Ready | Ui::Listening => Mode::Listening,
+            Ui::Working(_) => Mode::Working,
+            _ => Mode::Passive,
+        };
+        p.gen += 1;
+        let g = p.gen;
+        p.hits.clear();
+        p.bars.clear();
+        p.cap_layer = NIL;
+        p.countdown_layer = NIL;
+
+        let reduced = reduce_motion();
+        let _: () = msg_send![class!(CATransaction), begin];
+        let _: () = msg_send![class!(CATransaction), setAnimationDuration: num(if reduced { 0.15 } else { 0.22 })];
+        set(p.content, "sublayers", NIL);
+
+        let mut hide: Option<f64> = None;
+        let mut countdown: Option<(u64, bool)> = None;
+        let stop = Act::Send(Cmd::Stop);
+        let dismiss = Act::Hide(g);
+
+        match u {
+            Ui::Starting => { draw_pill(p, "dots", "Okay, starting", "", Some(SMALL_W), (EDGE, 1.0), None, Some(stop)); }
+            Ui::Ready | Ui::Listening => {
+                let title = if p.words.is_empty() { "Speak now".to_string() } else { format!("…{}", p.words) };
+                draw_pill(p, "bars", &title, "", Some(SMALL_W), (EDGE, 1.0), None, Some(stop));
+            }
+            Ui::Hint(s) => {
+                let l = s.to_lowercase();
+                if l.contains("heard nothing") || l.contains("didn't catch") {
+                    draw_pill(p, "problem", "I heard nothing", "Hold right Option and say it again", Some(SMALL_W), (EDGE, 1.0), None, Some(dismiss));
+                } else {
+                    draw_pill(p, "dots", &s, "", None, (EDGE, 1.0), None, Some(dismiss));
+                }
+                hide = Some(4.0);
+            }
+            Ui::Working(s) => {
+                let l = s.to_lowercase();
+                if l == "understood" {
+                    let sub = if p.words.is_empty() { "Working on it" } else { &p.words.clone() };
+                    draw_pill(p, "dots", "Understood", sub, Some(SMALL_W), (EDGE, 1.0), None, Some(stop));
+                } else if l.starts_with("waiting for") {
+                    draw_pill(p, "dots", &s, "", Some(SMALL_W), (ACCENT, 2.0), None, Some(stop));
+                } else if let Some(sign) = search_sign(&s) {
+                    draw_pill(p, sign, &s, "You can go on using your Mac", Some(SMALL_W), (EDGE, 1.0), None, Some(stop));
+                } else if l == "undoing" {
+                    draw_pill(p, "dots", "Undoing", "", None, (EDGE, 1.0), None, Some(stop));
+                } else {
+                    let sub = if p.words.is_empty() { String::new() } else { format!("“{}”", p.words) };
+                    draw_pill(p, "pointer", &s, &sub, Some(SMALL_W), (ACCENT, 2.0), None, Some(stop));
+                }
+            }
+            Ui::Ask(q, c, risky) => { draw_ask_card(p, &q, &c, risky); }
+            Ui::Done(what, can_undo) => {
+                let (l1, l2) = split_two(&what);
+                if can_undo {
+                    let title = if l1.is_empty() { "Done" } else { l1 };
+                    let sub = if l2.is_empty() { "Ready to undo" } else { l2 };
+                    draw_pill(p, "check", title, sub, Some(SMALL_W), (EDGE, 1.0), Some(("Undo, 10 s", 85.0, RAISED, Act::Send(Cmd::Undo))), Some(dismiss));
+                    countdown = Some((10, true));
+                } else if l1.is_empty() {
+                    draw_pill(p, "check", "Done", "", None, (EDGE, 1.0), None, None);
+                    hide = Some(2.5);
+                } else {
+                    draw_pill(p, "check", l1, l2, None, (EDGE, 1.0), None, None);
+                    hide = Some(2.5);
+                }
+            }
+            Ui::Undone(s) => {
+                let cant = s.to_lowercase().contains("nothing was undone") || s.to_lowercase().contains("cannot be undone");
+                if cant {
+                    draw_pill(p, "problem", "This cannot be undone", &s, None, (EDGE, 1.0), None, Some(dismiss));
+                    hide = Some(4.0);
+                } else {
+                    draw_pill(p, "undo", &s, "", None, (EDGE, 1.0), None, None);
+                    hide = Some(2.5);
+                }
+            }
+            Ui::Stopped => {
+                draw_pill(p, "stopped", "Stopped", "You have control", None, (EDGE, 1.0), None, None);
+                hide = Some(2.0);
+            }
+            Ui::Answer(s) => {
+                if is_short_answer(&s) {
+                    draw_pill(p, "lines", &s, "", None, (EDGE, 1.0), None, Some(dismiss));
+                } else {
+                    draw_answer_card(p, &s, None, g);
+                }
+                hide = Some(stay(&s));
+            }
+            Ui::Again(s, ago) => {
+                let cap = if ago.is_empty() { "Your last answer".to_string() } else { format!("Your last answer, {ago}") };
+                draw_answer_card(p, &s, Some(&cap), g);
+                hide = Some(stay(&s));
+            }
+            Ui::Problem(s, fix) => {
+                let (l1, l2) = split_two(&s);
+                match fix {
+                    Fix::Wait(secs) => {
+                        let sub = format!("Say it again in {secs} s");
+                        draw_pill(p, "dots", if l1.is_empty() { "Free limit reached" } else { l1 }, &sub, Some(SMALL_W), (EDGE, 1.0), None, Some(dismiss));
+                        p.countdown_layer = p.cap_layer;
+                        countdown = Some((secs, false));
+                    }
+                    Fix::Key => {
+                        draw_pill(p, "problem", "Wrong Gemini key", if l2.is_empty() { "Paste a new one to go on" } else { l2 }, Some(WIDE_W), (EDGE, 1.0), Some(("Change key", 95.0, ACCENT, Act::Open("key"))), Some(dismiss));
+                        hide = Some(6.0);
+                    }
+                    Fix::Helper => {
+                        draw_pill(p, "problem", "The helper is missing", if l2.is_empty() { "Big questions take longer without it" } else { l2 }, Some(WIDE_W), (EDGE, 1.0), Some(("Set it up", 75.0, ACCENT, Act::Open("helper"))), Some(dismiss));
+                        hide = Some(6.0);
+                    }
+                    Fix::Access => {
+                        draw_pill(p, "problem", "Adaskive cannot work yet", if l2.is_empty() { "Accessibility is off" } else { l2 }, Some(WIDE_W), (EDGE, 1.0), Some(("Turn it on", 81.0, ACCENT, Act::Open("access"))), Some(dismiss));
+                        hide = Some(6.0);
+                    }
+                    Fix::No => {
+                        draw_pill(p, "problem", l1, l2, None, (EDGE, 1.0), None, Some(dismiss));
+                        hide = Some(6.0);
+                    }
+                }
+            }
+            Ui::Level(_) | Ui::Ring(_) | Ui::Words(_) => {}
+        }
+        let _: () = msg_send![class!(CATransaction), commit];
+        let _: () = msg_send![p.win, setIgnoresMouseEvents: p.hits.is_empty()];
+        let _: () = msg_send![p.win, orderFrontRegardless];
+        *HOT.lock().unwrap() = p.hits.iter().map(|(h, _)| ffi::CGRect {
+            origin: ffi::CGPoint { x: p.x + h.origin.x, y: p.screen_h - p.top + h.origin.y },
+            size: ffi::CGSize { width: h.size.width, height: h.size.height },
+        }).collect();
+        if std::env::var_os("ADA_HOT").is_some() {
+            eprintln!("HOT {} {}", if asking { "ask" } else { "" }, HOT.lock().unwrap().iter().map(|r| format!("{},{}", r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0)).collect::<Vec<_>>().join(" "));
+        }
+        if let Some((secs, is_undo)) = countdown { spawn_countdown(g, secs, is_undo); }
+        else if let Some(s) = hide { std::thread::spawn(move || { std::thread::sleep(Duration::from_secs_f64(s)); crate::on_main(move || fade(g)) }); }
+    });
+}
+
 /// Time is up. While the pointer is on it, it stays.
 fn fade(g: u64) {
-    let on = P.with_borrow(|p| p.as_ref().is_some_and(|p| p.gen == g && { let m: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] }; let (x, y) = (m.x - p.x, p.top - m.y); p.hits.iter().any(|(h, _)| x >= h.origin.x && x <= h.origin.x + h.size.width && y >= h.origin.y && y <= h.origin.y + h.size.height) }));
-    if on { std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(700)); crate::on_main(move || fade(g)) }); } else { hide_if(g) }
+    let on = P.with_borrow(|p| p.as_ref().is_some_and(|p| {
+        p.gen == g && {
+            let m: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+            let (x, y) = (m.x - p.x, p.top - m.y);
+            p.hits.iter().any(|(h, _)| x >= h.origin.x && x <= h.origin.x + h.size.width && y >= h.origin.y && y <= h.origin.y + h.size.height)
+        }
+    }));
+    if on {
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(700)); crate::on_main(move || fade(g)) });
+    } else {
+        hide_if(g);
+    }
 }
-pub fn hide() { hide_if(P.with_borrow(|p| p.as_ref().map_or(0, |p| p.gen))) }
-fn hide_if(g: u64) { P.with_borrow(|p| if let Some(p) = p { if p.gen == g { unsafe { let _: () = msg_send![p.win, orderOut: std::ptr::null_mut::<AnyObject>()]; } } }) }
+
+pub fn hide() { hide_if(P.with_borrow(|p| p.as_ref().map_or(0, |p| p.gen))); }
+fn hide_if(g: u64) {
+    P.with_borrow(|p| {
+        if let Some(p) = p {
+            if p.gen == g {
+                unsafe { let _: () = msg_send![p.win, orderOut: NIL]; }
+                HOT.lock().unwrap().clear();
+            }
+        }
+    });
+}
+
 #[cfg(test)]
-mod tests { use super::*; #[test] fn long_answers_stay_longer() { assert_eq!(stay("You have 40 GB."), 5.0); assert!((stay(&"word ".repeat(40)) - 14.8).abs() < 0.1); assert_eq!(stay(&"word ".repeat(200)), 25.0) } }
+mod tests {
+    use super::*;
+    #[test]
+    fn long_answers_stay_longer() {
+        assert_eq!(stay("You have 40 GB."), 5.0);
+        assert!((stay(&"word ".repeat(40)) - 14.8).abs() < 0.1);
+        assert_eq!(stay(&"word ".repeat(200)), 25.0);
+    }
+    #[test]
+    fn money_card_keeps_every_line_and_handles_booking() {
+        let q = "“Place order”: this may spend money or bind you.\nItem: Kora shoes, size 9\nTotal: ₹1,839\nAccount: Asha Rao\nCareful: more than your 1,500\nExtra note: gift wrap\nGo ahead?";
+        let mc = parse_money_card(q).unwrap();
+        assert!(!mc.booking);
+        assert_eq!(mc.total, "₹1,839");
+        assert_eq!(short_total(&mc.total), "₹1,839");
+        assert_eq!(mc.rows, vec![("Item".into(), "Kora shoes, size 9".into()), ("Account".into(), "Asha Rao".into())]);
+        assert_eq!(mc.warnings, vec!["more than your 1,500"]);
+        assert_eq!(mc.unknown, vec!["Extra note: gift wrap"]);
+
+        let b = parse_money_card("“Confirm booking”: this may spend money or bind you.\nItem: Pune bus\nDate: 5 January\nTotal: ₹980\nAccount: Asha Rao\nGo ahead?").unwrap();
+        assert!(b.booking);
+        assert_eq!(short_total(&b.total), "₹980");
+        assert_eq!(b.rows.len(), 3);
+        assert!(parse_money_card("Delete Weekly Digest?").is_none());
+    }
+    #[test]
+    fn path_and_search_helpers() {
+        assert_eq!(parse_path("M 0 0 L 10 20 Z"), vec![PathOp::M(0.0, 0.0), PathOp::L(10.0, 20.0), PathOp::Z]);
+        assert_eq!(search_sign("Researching, 0 of 3 done"), Some("search-0"));
+        assert_eq!(search_sign("Researching, 1 of 3 done"), Some("search-1"));
+        assert_eq!(search_sign("Researching, 2 of 3 done"), Some("search-2"));
+        assert_eq!(search_sign("Researching, 3 of 3 done"), Some("search-3"));
+        assert_eq!(search_sign("Making up my mind"), Some("search-3"));
+        assert_eq!(search_sign("Opening Mail"), None);
+    }
+}
