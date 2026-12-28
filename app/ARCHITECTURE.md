@@ -102,6 +102,7 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 - **The writer.** The voice model speaks its answers at the speed of talking (8 to 16 s). When it starts to, a text model writes the answer from what was found; whoever is ready first wins. The writer never says that something was done.
 - **"So he cannot message you" is no giving up.** What finished work leads to does not count as a "no" (`without_effects`); otherwise the work would be done twice.
 - **Nobody is called or written to by guess.** A button that rings somebody is refused unless a call now was asked for. A message that nobody asked for is refused once, then the user is asked.
+- **Half an answer is not shown as the end.** When the voice stops in the middle of a sentence, the writer's text is used (`complete`). A question that the user's own words may answer is sent back once before the user is asked.
 - **Half a sentence.** While the key is held, nothing is sent, deleted, moved, run or called. A question waits until the last words were heard.
 - **A job outlives its connection.** At the free limit it waits 20 s and goes on with all that it knows, up to four times.
 - **The user's own tab.** Coming from another app, the browser first shows the tab the user had open: it is neither read nor closed.
@@ -116,6 +117,10 @@ One round of the loop (`search` in `brain.rs`):
 2. Three pages are read at the same time, each judged: does it answer the question? If none does, the next three.
 3. Pages that only a browser can open are opened and read from top to bottom (`dig`). A small text model judges each one: FOUND, MISSING, or NEXT with the link that most likely has the answer. It follows up to three links in a row on the same site; never to paying pages, downloads, or addresses that sign out or delete.
 4. Nothing found: the second page of results. Still nothing: Google's AI Mode, which searches by itself.
+
+**From the page to the button (`guide` in `reader.rs`).** Help pages say "the icon after the search button"; the list of the window says "Panel". A small text model holds the steps, the log and the list next to each other and names the next thing to click. It costs about 1 s and runs only while found steps have not worked yet.
+
+**Only what is open is looked up.** Of several things wanted, the log says which are done (`open_part`); the search and the guide get only the rest, so finished work is not done twice. When the log check finds a part missing and no step follows, that part is looked up, once. Reading the same window again without any change counts as a miss.
 
 The rounds use Google mostly, and between it an AI (AI Mode, then ChatGPT), Google Images and forums (`ORDER`). Reading on in pages that are left is no new search.
 

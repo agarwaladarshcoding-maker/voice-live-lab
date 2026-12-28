@@ -89,6 +89,12 @@ unsafe fn window(ax: CFTypeRef) -> Option<Ax> { attr(ax, "AXFocusedWindow").or_e
 const PAGE_KEEPS: usize = 60;
 /// How many of the overlay's and of the page's items are kept.
 fn shares(over: usize, page: usize) -> (usize, usize) { let o = over.min((MAX_ITEMS - page.min(MAX_ITEMS)).max(MAX_ITEMS - PAGE_KEEPS)); (o, page.min(MAX_ITEMS - o)) }
+/// Between the start and the end of a long window only texts are left out, never what can be clicked: the menu button of a long chat stands there. The same name (a button in every row) at most twice.
+fn controls<'a>(items: impl Iterator<Item = (&'a str, &'a str)>, from: usize, to: usize) -> Vec<usize> {
+    let mut seen: Vec<&str> = vec![]; let mut out = vec![];
+    for (i, (role, label)) in items.enumerate() { if i >= from && i < to && matches!(role, "button" | "field" | "checkbox" | "tab" | "slider" | "sign") && seen.iter().filter(|l| **l == label).count() < 2 && out.len() < 20 { seen.push(label); out.push(i) } }
+    out
+}
 /// Of `n` things with room for `room`, how many are kept from the start and from the end.
 fn ends(n: usize, room: usize) -> (usize, usize) { if n <= room { (n, 0) } else { (room - room / 2, room / 2) } }
 /// Is this an open menu or dialog? An ordinary list never is: a whole page can be one.
@@ -219,9 +225,11 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
             continue }
         let kind = match role.as_str() {
             "AXButton" | "AXMenuButton" | "AXPopUpButton" | "AXDisclosureTriangle" => "button", "AXLink" => "link", "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField" => "field",
-            "AXCheckBox" | "AXSwitch" => "checkbox", "AXRadioButton" | "AXTab" => "tab", "AXSlider" => "slider", "AXRow" | "AXCell" => "row", "AXMenuItem" => "menu item", "AXStaticText" => "text", "AXHeading" => "heading", _ => "" };
+            "AXCheckBox" | "AXSwitch" => "checkbox", "AXRadioButton" | "AXTab" => "tab", "AXSlider" => "slider", "AXRow" | "AXCell" => "row", "AXMenuItem" => "menu item", "AXStaticText" => "text", "AXHeading" => "heading",
+            // A small picture with a name is a sign: pinned, muted, read. It is the only proof that some steps worked.
+            "AXImage" if framed && f.size.width <= 28.0 && f.size.height <= 28.0 => "sign", _ => "" };
         let mut child_covered = covered;
-        if !kind.is_empty() && framed && f.size.width > 3.0 && f.size.height > 3.0 && !(covered && matches!(kind, "text" | "row" | "menu item" | "heading")) {
+        if !kind.is_empty() && framed && f.size.width > 3.0 && f.size.height > 3.0 && !(covered && matches!(kind, "text" | "row" | "menu item" | "heading" | "sign")) {
             let raw = text(at(3)); let secret = sub == "AXSecureTextField";
             let mut label = [text(at(1)), text(at(2)), text(at(7))].into_iter().find(|s| !s.trim().is_empty()).unwrap_or_default();
             if label.is_empty() && matches!(kind, "text" | "heading") { label = raw.clone() }
@@ -246,7 +254,7 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
     }
     }
     for n in names { CFRelease(n) } CFRelease(attrs);
-    let (o, p) = shares(items.len(), page_items.len()); cut |= o < items.len() || p < page_items.len(); items.truncate(o); let n = page_items.len(); let (head, tail) = ends(n, p); let gap = (n > head + tail).then(|| (items.len() + head, n - head - tail)); items.extend(page_items.into_iter().enumerate().filter(|(i, _)| *i < head || *i >= n - tail).map(|x| x.1));
+    let (o, p) = shares(items.len(), page_items.len()); cut |= o < items.len() || p < page_items.len(); items.truncate(o); let n = page_items.len(); let (head, tail) = ends(n, p); let mid = controls(page_items.iter().map(|i| (i.role.as_str(), i.label.as_str())), head, n - tail); let gap = (n > head + tail + mid.len()).then(|| (items.len() + head, n - head - tail - mid.len())); items.extend(page_items.into_iter().enumerate().filter(|(i, _)| *i < head || *i >= n - tail || mid.contains(i)).map(|x| x.1));
     let within = |w: &CGRect, i: &Item| { let (x, y) = (i.frame.origin.x + i.frame.size.width / 2.0, i.frame.origin.y + i.frame.size.height / 2.0); x > w.origin.x && x < w.origin.x + w.size.width && y > w.origin.y && y < w.origin.y + w.size.height }; let inside = |w: &CGRect| items.iter().filter(|i| within(w, i)).count();
     let thin = !cut && !url.is_empty() && web.as_ref().is_some_and(|w| { let p: Vec<&Item> = items.iter().filter(|i| within(w, i)).collect(); p.len() < 15 && !p.iter().any(|i| i.role == "heading" || i.role == "text" && i.label.chars().count() > 24) });
     let blank = items.is_empty() || !cut && !url.is_empty() && web.as_ref().is_none_or(|w| inside(w) == 0);
@@ -359,6 +367,10 @@ mod tests { use super::*;
     #[test] fn an_old_page_under_a_new_address() { assert!(elsewhere("https://a.com/list?x=1", "https://a.com/p/7")); assert!(!elsewhere("https://www.a.com/p/", "https://a.com/p")); assert!(!elsewhere("", "https://a.com")) }
     #[test] fn tabs_are_found_by_window_title() { assert!(same_title("Inbox (2) - me - Google Chrome", "Inbox (2) - me")); assert!(!same_title("Inbox - Google Chrome", "YouTube")); assert!(!same_title("Inbox", "")) }
     #[test] fn menu_commands_by_name() { let n = ["File > Export…", "File > Share > Mail", "Edit > Copy", "View > Copy"]; assert_eq!(pick(&n, "file > export"), Ok(0)); assert_eq!(pick(&n, "Mail"), Ok(1)); assert!(pick(&n, "Copy").is_err()); assert!(pick(&n, "Nope").is_err()) }
+    #[test] fn a_button_is_never_in_the_gap() {
+        let l = [("text", "a"), ("button", "Voice call"), ("button", "Search"), ("button", "Panel"), ("text", "b"), ("button", "More"), ("button", "More"), ("button", "More"), ("text", "c")];
+        assert_eq!(controls(l.into_iter(), 2, 8), vec![2, 3, 5, 6]); assert!(controls(l.into_iter(), 4, 4).is_empty());
+    }
     #[test] fn open_menus_never_crowd_out_the_page() {
         assert_eq!(shares(0, 90), (0, 90)); assert_eq!(shares(0, 7), (0, 7)); assert_eq!(shares(12, 90), (12, 78)); assert_eq!(shares(90, 90), (30, 60)); assert_eq!(shares(80, 10), (80, 10)); assert_eq!(shares(90, 0), (90, 0)); assert_eq!(shares(50, 45), (45, 45));
         assert_eq!(ends(90, 90), (90, 0)); assert_eq!(ends(99, 90), (45, 45)); assert_eq!(ends(300, 61), (31, 30)); assert_eq!(ends(5, 0), (0, 0));
