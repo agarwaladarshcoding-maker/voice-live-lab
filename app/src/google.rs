@@ -81,6 +81,8 @@ fn real(links: &[(String, String)], hidden: bool) -> Vec<Hit> {
 /// The host of a result, also when its address is sealed.
 fn host_of(h: &Hit) -> String { if sealed(&h.url) { named(&h.title).unwrap_or_default().trim_start_matches("www.").to_string() } else { host(&h.url) } }
 fn host(u: &str) -> String { parts(u).map(|p| p.1.trim_start_matches("www.").to_string()).unwrap_or_default() }
+/// Two addresses of the same site.
+pub fn same_site(a: &str, b: &str) -> bool { let (a, b) = (site(&host(a)), site(&host(b))); !a.is_empty() && a == b }
 /// The company behind a host: its last two names, three for ones like co.in.
 fn site(h: &str) -> String { let l: Vec<&str> = h.split('.').collect(); let n = if l.len() > 2 && l[l.len() - 2].len() <= 3 && l[l.len() - 1].len() == 2 { 3 } else { 2 }; l[l.len().saturating_sub(n)..].join(".") }
 /// The order for reading: official help first, then one of each other site, then the rest; never a video page.
@@ -106,6 +108,11 @@ fn all(hits: &[Hit], want: &str, page: Page, limit: Duration) -> Vec<Said> {
     got
 }
 fn said(t: &str) -> (bool, String) { let t = t.trim().trim_start_matches('*'); let clean = |r: &str| r.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string(); if let Some(r) = t.strip_prefix("MISSING") { (false, clean(r)) } else { (true, clean(t.strip_prefix("FOUND").unwrap_or(t))) } }
+/// Links of a page that may lead on to the answer: the same site, no paying, no downloads, not seen yet.
+pub fn further_in(links: &[(String, String)], page: &str, seen: &[String]) -> Vec<(String, String)> {
+    let home = site(&host(page)); let bare = |u: &str| u.split('#').next().unwrap_or("").trim_end_matches('/').to_string(); let seen: Vec<String> = seen.iter().map(|u| bare(u)).collect(); let mut had = std::collections::HashSet::new();
+    links.iter().filter(|(_, u)| { let b = bare(u); let file = b.split('?').next().unwrap_or("").to_lowercase(); parts(u).is_some_and(|p| p.0 == "https" || crate::hidden::on() && p.1 == "127.0.0.1") && !home.is_empty() && site(&host(u)) == home && !google_host(&host(u)) && !seen.contains(&b) && !advert(u) && !shop::paying_address(u) && !["logout", "signout", "sign-out", "delete", "unsubscribe"].iter().any(|k| file.contains(k)) && ![".dmg", ".pkg", ".zip", ".exe", ".app", ".pdf"].iter().any(|e| file.ends_with(e)) && had.insert(b) }).take(40).cloned().collect()
+}
 /// The site of a page, for the user to see what is being read.
 pub fn place(h: &Hit) -> String { host_of(h) }
 
@@ -175,6 +182,7 @@ mod tests { use super::*;
         assert_eq!(urls(opened(h, |_| Some("https://www.google.com/aclk?x".into()), false)), ["https://a.example/x"]);
         assert_eq!(named("Watch One Piece | Hulu www.hulu.com › one-piece"), Some("www.hulu.com".into())); assert_eq!(named("Learn Node.js in a day, says Mr. Smith"), None);
     }
+    #[test] fn only_links_that_lead_on() { let l = |u: &str| ("Next part".to_string(), u.to_string()); let r = further_in(&[l("https://help.a.com/2"), l("https://help.a.com/1#x"), l("https://b.com/3"), l("https://a.com/logout"), l("https://a.com/checkout"), l("https://help.a.com/2/"), l("https://a.com/f.zip")], "https://help.a.com/1", &["https://help.a.com/1".into()]); assert_eq!(r, [l("https://help.a.com/2")]) }
     #[test] fn search_addresses() {
         assert_eq!(at(Kind::Web, "a b&c", None), "https://www.google.com/search?q=a+b%26c"); assert!(at(Kind::Images, "x", None).ends_with("q=x&udm=2")); assert!(at(Kind::Forums, "x", None).ends_with("&udm=18")); assert!(at(Kind::Ai, "x", None).ends_with("&udm=50")); assert_eq!(at(Kind::ChatGpt, "x", None), "https://chatgpt.com/?q=x");
         assert_eq!(at(Kind::Ai, "x", Some("http://127.0.0.1:81/")), "http://127.0.0.1:81/search?q=x&kind=ai");

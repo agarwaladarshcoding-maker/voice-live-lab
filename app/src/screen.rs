@@ -277,7 +277,7 @@ unsafe fn web(pid: i32) -> Option<Ax> { let mut w = None; each(window(app(pid).0
 pub fn whole(pid: i32) -> (Vec<String>, Vec<(String, String)>) { unsafe {
     let (mut lines, mut links): (Vec<String>, Vec<(String, String)>) = (vec![], vec![]); let Some(w) = web(pid).or_else(|| window(app(pid).0)) else { return (lines, links) };
     each(w, 2500, &mut |n| {
-        if n.role == "AXLink" && n.url.starts_with("http") { let mut l = clean(&n.name, 120); if l.is_empty() { let mut o = vec![]; child_text(n.el, 0, &mut o); l = clean(&o.join(" "), 120) } if l.chars().count() > 11 && !links.iter().any(|x| x.1 == n.url) { links.push((l, n.url.clone())) } }
+        if n.role == "AXLink" && n.url.starts_with("http") { let mut l = clean(&n.name, 120); if l.is_empty() { let mut o = vec![]; child_text(n.el, 0, &mut o); l = clean(&o.join(" "), 120) } if l.chars().count() > 3 && !links.iter().any(|x| x.1 == n.url) { links.push((l, n.url.clone())) } }
         if n.role == "AXStaticText" { let t = clean(&n.value, 1500); if !t.is_empty() && lines.last() != Some(&t) { lines.push(t) } return Go::Over }
         if n.role == "AXTextArea" && n.sub != "AXSecureTextField" { let t = clean(&n.value, 8000); if !t.is_empty() { lines.push(t) } return Go::Over }
         if lines.len() > 3000 { Go::Stop } else { Go::In }

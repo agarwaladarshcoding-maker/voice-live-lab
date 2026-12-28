@@ -82,7 +82,7 @@ pub fn basket_wanted(said: &str) -> bool { only_basket(said) && words(said).iter
 /// Does the user want it bought or booked, not only put aside?
 pub fn wants_all(said: &str) -> bool { let w = words(said); w.iter().any(|x| matches!(x.as_str(), "buy" | "book" | "order" | "reserve" | "purchase")) && !["don t", "do not", "stop before", "only put"].iter().any(|p| has_words(&w, p)) }
 /// Steps that belong to one person: their basket, their orders, an order, a booking.
-pub fn personal(role: &str, label: &str) -> bool { let w = words(label); adds(label) || binds(role, label) || w.len() <= 5 && w.iter().any(|x| x == "checkout") || w.len() <= 5 && w[0] == "add" && w.iter().any(|x| x == "wishlist") || w.len() <= 4 && w.iter().any(|x| matches!(x.as_str(), "my" | "your")) && w.iter().any(|x| matches!(x.as_str(), "orders" | "bookings" | "trips" | "basket" | "cart" | "bag" | "wishlist" | "tickets")) }
+pub fn personal(role: &str, label: &str) -> bool { let w = words(label); adds(label) || binds(role, label) || w.len() <= 5 && w.iter().any(|x| x == "checkout") || w.len() <= 5 && w.first().is_some_and(|f| f == "add") && w.iter().any(|x| x == "wishlist") || w.len() <= 4 && w.iter().any(|x| matches!(x.as_str(), "my" | "your")) && w.iter().any(|x| matches!(x.as_str(), "orders" | "bookings" | "trips" | "basket" | "cart" | "bag" | "wishlist" | "tickets")) }
 
 // ---- money and dates ----
 /// Amounts with a currency, in hundredths, and how they are written: "₹1,29,999", "Rs. 499", "1200 rupees".

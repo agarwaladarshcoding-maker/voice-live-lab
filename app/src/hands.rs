@@ -275,6 +275,11 @@ fn script_sends(command: &str) -> Option<String> {
     if !bare.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "send") { return None }
     Some(["address:", "buddy ", "participant ", "recipient ", "chat "].iter().find_map(|k| { let rest = &s[l.find(k)? + k.len()..]; let rest = &rest[..rest.find('\n').unwrap_or(rest.len())]; let q = rest.find('"')?; if q > 12 { return None } rest[q + 1..].split('"').next().filter(|x| !x.is_empty()).map(String::from) }).unwrap_or_default())
 }
+/// Does this click ring somebody right now?
+pub fn calls(what: &str, target: &str, scr: &Screen) -> bool { matches!(what, "click" | "double click") && scr.at(target).is_some_and(|i| i.role != "field" && call_button(&i.label)) }
+fn call_button(label: &str) -> bool { let l = label.to_lowercase(); let w: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect(); w.len() <= 4 && (w.first() == Some(&"call") || w.last() == Some(&"call")) && !w.iter().any(|x| matches!(*x, "end" | "schedule" | "leave" | "new" | "log" | "history" | "missed" | "decline")) }
+/// Did they ask for a call now, not for one at another time?
+pub fn call_wanted(words: &str) -> bool { let l = words.to_lowercase(); let w: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).collect(); w.iter().any(|x| matches!(*x, "call" | "ring" | "phone" | "dial" | "facetime")) && !w.iter().any(|x| matches!(*x, "schedule" | "scheduled" | "plan" | "remind" | "reminder" | "tomorrow")) }
 /// Does this step send or post something to people? To whom, or "" when that is not known.
 pub fn sends(what: &str, target: &str, _text: &str, scr: &Screen) -> Option<String> {
     match what {
@@ -291,6 +296,7 @@ pub fn sends(what: &str, target: &str, _text: &str, scr: &Screen) -> Option<Stri
 
 #[cfg(test)]
 mod tests {
+    #[test] fn a_call_is_never_a_guess() { for l in ["Voice call", "Call", "Call Ravi", "Start video call"] { assert!(call_button(l), "{l}") } for l in ["End call", "Schedule call", "Call history", "Recall the message"] { assert!(!call_button(l), "{l}") } assert!(call_wanted("Call Ravi")); assert!(!call_wanted("schedule a voice call with Ravi for tomorrow")); assert!(!call_wanted("open Ravi's chat")) }
     use super::*; use crate::screen::{Ax, Item};
     fn scr(app: &str, role: &str, label: &str) -> Screen { Screen { app: app.into(), items: vec![item(role, label)], ..Screen::none() } }
     fn item(role: &str, label: &str) -> Item { Item { role: role.into(), label: label.into(), value: String::new(), frame: CGRect::default(), el: Ax(cfstr("x")), on: false, off: false } }

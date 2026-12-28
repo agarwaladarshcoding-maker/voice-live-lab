@@ -7,11 +7,12 @@ pub fn agy() -> Option<PathBuf> {
 }
 /// agy works in an empty folder, so it has nothing of the user's to look at.
 fn empty_dir() -> Option<PathBuf> { let d = std::env::temp_dir().join("adaskive-helper"); std::fs::create_dir_all(&d).ok()?; Some(d) }
-fn run(args: &[&str], secs: u64) -> Option<String> {
+fn run(args: &[&str], secs: u64) -> Option<String> { run_until(args, secs, || false) }
+fn run_until(args: &[&str], secs: u64, off: fn() -> bool) -> Option<String> {
     let dir = empty_dir()?;
     let mut c = Command::new(agy()?); if let Ok(h) = std::env::var("ADA_REAL_HOME") { c.env("HOME", h); }
     let mut p = c.args(args).current_dir(dir).env_remove("GEMINI_API_KEY").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?; let t = Instant::now();
-    loop { match p.try_wait().ok()? { Some(s) => { let mut o = String::new(); std::io::Read::read_to_string(p.stdout.as_mut()?, &mut o).ok()?; return s.success().then_some(o) } None if t.elapsed().as_secs() > secs => { let _ = p.kill(); let _ = p.wait(); return None } None => std::thread::sleep(Duration::from_millis(50)) } }
+    loop { match p.try_wait().ok()? { Some(s) => { let mut o = String::new(); std::io::Read::read_to_string(p.stdout.as_mut()?, &mut o).ok()?; return s.success().then_some(o) } None if t.elapsed().as_secs() > secs || off() => { let _ = p.kill(); let _ = p.wait(); return None } None => std::thread::sleep(Duration::from_millis(50)) } }
 }
 /// "ok", "missing" (not installed) or "signin".
 pub fn check() -> &'static str { if agy().is_none() { return "missing" } if run(&["models"], 30).is_some_and(|o| o.contains("helium")) { "ok" } else { "signin" } }
@@ -19,12 +20,12 @@ pub fn check() -> &'static str { if agy().is_none() { return "missing" } if run(
 /// Forgets the Google sign-in of agy, for every program on this Mac that uses it.
 pub fn logout() -> bool { let out = run(&["logout"], 20).is_some(); if out { EMPTY.store(0, SeqCst) } out } // another account has its own limit
 /// What agy itself says about its limits: name, per cent left, when it is full again. Takes about 8 s.
-pub fn usage() -> Option<Vec<(String, f64, String)>> { asked(30) }
-fn asked(secs: u64) -> Option<Vec<(String, f64, String)>> { let l = limits(&run(&["usage", "--json"], secs)?)?; if !l.is_empty() && l.iter().all(|x| x.1 >= 1.0) { EMPTY.store(0, SeqCst) } Some(l) }
+pub fn usage() -> Option<Vec<(String, f64, String)>> { asked(30, || false) }
+fn asked(secs: u64, off: fn() -> bool) -> Option<Vec<(String, f64, String)>> { let l = limits(&run_until(&["usage", "--json"], secs, off)?)?; if !l.is_empty() && l.iter().all(|x| x.1 >= 1.0) { EMPTY.store(0, SeqCst) } Some(l) }
 /// It was used up. Is it still? The user may have signed in with another account meanwhile, so agy itself is asked.
-pub fn still_empty() -> bool { empty().is_some() && { let _ = asked(15); empty().is_some() } }
+pub fn still_empty() -> bool { empty().is_some() && { let _ = asked(15, crate::stopped); empty().is_some() } }
 fn limits(s: &str) -> Option<Vec<(String, f64, String)>> {
-    let v: Value = serde_json::from_str(s.trim()).ok()?; let all = v["command"]["data"]["groups"].as_array()?; if let Some(t) = spent(all) { until(t) }
+    let v: Value = serde_json::from_str(s.trim()).ok()?; let all = v["command"]["data"]["groups"].as_array()?; match spent(all) { Some(t) => until(t), None if all.iter().any(|g| !other(g) && g["buckets"].as_array().is_some_and(|b| b.iter().any(|b| b["disabled"] != true))) => EMPTY.store(0, SeqCst), None => {} } // only the Gemini limits count: another account may be full while its Claude limit is empty
     Some(all.iter().flat_map(|g| g["buckets"].as_array().into_iter().flatten()).filter(|b| b["disabled"] != true).filter_map(|b| Some((match b["window"].as_str()? { "weekly" => "Weekly".to_string(), "5h" => "Session".to_string(), w => w.to_string() }, (b["remaining_fraction"].as_f64()? * 100.0).clamp(0.0, 100.0).round(), b["reset_time"].as_str().unwrap_or("").to_string()))).collect())
 }
 
@@ -102,9 +103,10 @@ fn trouble(v: &Value) -> Option<String> {
     let said: String = [&r["error"], &r["error_message"], &r["message"], &v["error"], &v["message"]].iter().filter(|x| !x.is_null()).map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string) + " ").collect();
     Some(if said.is_empty() { format!("{} {}", r["status"].as_str().unwrap_or(""), r["response"].as_str().unwrap_or("")) } else { said })
 }
+/// A group of limits for other models.
+fn other(g: &Value) -> bool { let n = ["name", "display_name", "id", "title"].iter().filter_map(|k| g[*k].as_str()).collect::<String>().to_lowercase(); (n.contains("claude") || n.contains("gpt")) && !n.contains("gemini") }
 /// The latest time at which an empty limit of the Gemini models is full again.
 fn spent(groups: &[Value]) -> Option<u64> {
-    let other = |g: &Value| { let n = ["name", "display_name", "id", "title"].iter().filter_map(|k| g[*k].as_str()).collect::<String>().to_lowercase(); (n.contains("claude") || n.contains("gpt")) && !n.contains("gemini") };
     groups.iter().filter(|g| !other(g)).flat_map(|g| g["buckets"].as_array().into_iter().flatten()).filter(|b| b["disabled"] != true && b["remaining_fraction"].as_f64().is_some_and(|f| f < 0.005)).filter_map(|b| stamp(b["reset_time"].as_str()?)).max()
 }
 
