@@ -72,7 +72,7 @@ struct Panel {
     x: f64,
     top: f64,
     scale: f64,
-    screen_h: f64,
+    primary_h: f64,
     gen: u64,
     mode: Mode,
     words: String,
@@ -449,31 +449,203 @@ fn short_total(total: &str) -> String {
 fn is_sign_in_card(q: &str, risky: bool) -> bool { !risky && q.to_lowercase().contains("not signed in") }
 fn is_short_answer(s: &str) -> bool { !s.contains('\n') && s.chars().count() <= 34 }
 
+/// Panel window level: NSScreenSaverWindowLevel (1000) keeps the overlay above normal,
+/// modal, popup, Electron/Chrome overlays, and fullscreen app windows (below lock screen).
+const PANEL_LEVEL: isize = 1000;
+
+/// NSWindowCollectionBehavior flags for a persistent floating panel across Spaces & fullscreen.
+/// Excludes MoveToActiveSpace (1 << 1), which is mutually exclusive with CanJoinAllSpaces.
+const COLLECTION_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+#[cfg(test)]
+const COLLECTION_MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
+const COLLECTION_STATIONARY: usize = 1 << 4;
+const COLLECTION_IGNORES_CYCLE: usize = 1 << 6;
+const COLLECTION_FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+const PANEL_COLLECTION_BEHAVIOR: usize =
+    COLLECTION_CAN_JOIN_ALL_SPACES
+    | COLLECTION_STATIONARY
+    | COLLECTION_IGNORES_CYCLE
+    | COLLECTION_FULL_SCREEN_AUXILIARY;
+
+const PANEL_STYLE_NONACTIVATING: usize = 1 << 7; // NSWindowStyleMaskNonactivatingPanel (128)
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RectF { x: f64, y: f64, w: f64, h: f64 }
+
+impl RectF {
+    fn from_ns(rect: NSRect) -> Self { Self { x: rect.origin.x, y: rect.origin.y, w: rect.size.width, h: rect.size.height } }
+    fn to_ns(self) -> NSRect { r(self.x, self.y, self.w, self.h) }
+    fn contains_point(self, px: f64, py: f64) -> bool {
+        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+    fn contains_point_inclusive(self, px: f64, py: f64) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+    fn max_y(self) -> f64 { self.y + self.h }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ScreenInfo {
+    frame: RectF,
+    visible: RectF,
+    scale: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanelPlacement {
+    win_frame: RectF,
+    x: f64,
+    top: f64,
+    primary_h: f64,
+    scale: f64,
+}
+
+fn primary_screen_height(screens: &[ScreenInfo]) -> Option<f64> {
+    if screens.is_empty() { return None }
+    let primary = screens
+        .iter()
+        .find(|s| s.frame.x == 0.0 && s.frame.y == 0.0)
+        .unwrap_or(&screens[0]);
+    Some(primary.frame.h)
+}
+
+fn select_screen_index(screens: &[ScreenInfo], mouse: (f64, f64), main_idx: Option<usize>) -> Option<usize> {
+    if screens.is_empty() { return None }
+    if let Some(i) = screens.iter().position(|s| s.frame.contains_point(mouse.0, mouse.1)) {
+        return Some(i);
+    }
+    if let Some(i) = screens.iter().position(|s| s.frame.contains_point_inclusive(mouse.0, mouse.1)) {
+        return Some(i);
+    }
+    if let Some(i) = main_idx.filter(|&i| i < screens.len()) {
+        return Some(i);
+    }
+    Some(0)
+}
+
+fn compute_panel_placement(target: ScreenInfo, primary_h: f64, canvas_w: f64, canvas_h: f64) -> PanelPlacement {
+    let raw_x = target.frame.x + (target.frame.w - canvas_w) / 2.0;
+    let x = if target.frame.w >= canvas_w {
+        raw_x.clamp(target.frame.x, target.frame.x + target.frame.w - canvas_w)
+    } else {
+        raw_x
+    };
+    let top = target.visible.max_y().clamp(target.frame.y, target.frame.max_y());
+    let scale = if target.scale.is_finite() && target.scale > 0.0 { target.scale } else { 1.0 };
+    PanelPlacement {
+        win_frame: RectF { x, y: top - canvas_h, w: canvas_w, h: canvas_h },
+        x,
+        top,
+        primary_h,
+        scale,
+    }
+}
+
+fn hot_rect(x: f64, top: f64, primary_h: f64, hit: RectF) -> ffi::CGRect {
+    ffi::CGRect {
+        origin: ffi::CGPoint { x: x + hit.x, y: primary_h - top + hit.y },
+        size: ffi::CGSize { width: hit.w, height: hit.h },
+    }
+}
+
+fn ring_frame(target_quartz: RectF, primary_h: f64, pad: f64) -> RectF {
+    RectF {
+        x: target_quartz.x - pad,
+        y: primary_h - target_quartz.y - target_quartz.h - pad,
+        w: target_quartz.w + pad * 2.0,
+        h: target_quartz.h + pad * 2.0,
+    }
+}
+
+unsafe fn current_placement() -> Option<PanelPlacement> {
+    let arr: Id = msg_send![class!(NSScreen), screens];
+    if arr.is_null() { return None }
+    let count: usize = msg_send![arr, count];
+    if count == 0 { return None }
+    let main_scr: Id = msg_send![class!(NSScreen), mainScreen];
+    let mut screens = Vec::with_capacity(count);
+    let mut main_idx = None;
+    for i in 0..count {
+        let s: Id = msg_send![arr, objectAtIndex: i];
+        if s.is_null() { continue }
+        if !main_scr.is_null() && s == main_scr { main_idx = Some(screens.len()); }
+        let frame: NSRect = msg_send![s, frame];
+        let visible: NSRect = msg_send![s, visibleFrame];
+        let scale: f64 = msg_send![s, backingScaleFactor];
+        screens.push(ScreenInfo { frame: RectF::from_ns(frame), visible: RectF::from_ns(visible), scale });
+    }
+    let primary_h = primary_screen_height(&screens)?;
+    let mouse: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+    let idx = select_screen_index(&screens, (mouse.x, mouse.y), main_idx)?;
+    Some(compute_panel_placement(screens[idx], primary_h, CANVAS_W, CANVAS_H))
+}
+
+unsafe fn reposition(p: &mut Panel) {
+    let Some(pl) = current_placement() else { return };
+    let moved = (p.x - pl.x).abs() > 0.5
+        || (p.top - pl.top).abs() > 0.5
+        || (p.primary_h - pl.primary_h).abs() > 0.5;
+    let scale_changed = (p.scale - pl.scale).abs() > 0.01;
+    p.x = pl.x;
+    p.top = pl.top;
+    p.primary_h = pl.primary_h;
+    p.scale = pl.scale;
+    if moved || scale_changed {
+        let _: () = msg_send![p.win, setFrame: pl.win_frame.to_ns(), display: false];
+    }
+    if scale_changed {
+        let view: Id = msg_send![p.win, contentView];
+        if !view.is_null() {
+            let base: Id = msg_send![view, layer];
+            if !base.is_null() { set(base, "contentsScale", num(p.scale)); }
+        }
+        set(p.shell, "contentsScale", num(p.scale));
+        set(p.content, "contentsScale", num(p.scale));
+    }
+}
+
+unsafe fn bring_to_front(win: Id) {
+    // Re-assert level and collection behavior before ordering front so Space/fullscreen
+    // transitions cannot leave the panel buried behind another app.
+    let _: () = msg_send![win, setLevel: PANEL_LEVEL];
+    let _: () = msg_send![win, setCollectionBehavior: PANEL_COLLECTION_BEHAVIOR];
+    let _: () = msg_send![win, orderFrontRegardless];
+}
+
 // ---- window creation ----
 unsafe fn make_panel(f: NSRect) -> Id {
     let w: Id = msg_send![class!(NSPanel), alloc];
-    let w: Id = msg_send![w, initWithContentRect: f, styleMask: 128usize, backing: 2usize, defer: false];
+    let w: Id = msg_send![w, initWithContentRect: f, styleMask: PANEL_STYLE_NONACTIVATING, backing: 2usize, defer: false];
     let clear: Id = msg_send![class!(NSColor), clearColor];
     let _: () = msg_send![w, setBackgroundColor: clear];
     let _: () = msg_send![w, setOpaque: false];
     let _: () = msg_send![w, setHasShadow: false];
-    let _: () = msg_send![w, setLevel: 25isize];
-    let _: () = msg_send![w, setCollectionBehavior: 1usize | 16 | 256];
+    // setFloatingPanel: resets level to NSFloatingWindowLevel (3), so set PANEL_LEVEL after it.
+    let _: () = msg_send![w, setFloatingPanel: true];
+    let _: () = msg_send![w, setCanHide: false];
+    let _: () = msg_send![w, setWorksWhenModal: true];
+    let _: () = msg_send![w, setBecomesKeyOnlyIfNeeded: true];
+    let _: () = msg_send![w, setMovable: false];
+    let _: () = msg_send![w, setMovableByWindowBackground: false];
     let _: () = msg_send![w, setHidesOnDeactivate: false];
     let _: () = msg_send![w, setIgnoresMouseEvents: true];
     let _: () = msg_send![w, setReleasedWhenClosed: false];
+    let _: () = msg_send![w, setLevel: PANEL_LEVEL];
+    let _: () = msg_send![w, setCollectionBehavior: PANEL_COLLECTION_BEHAVIOR];
     w
 }
 
 pub fn setup(tx: Sender<Cmd>) {
     unsafe {
         let mt = MainThreadMarker::new().unwrap();
-        let s: Id = msg_send![class!(NSScreen), mainScreen];
-        let f: NSRect = msg_send![s, frame];
-        let v: NSRect = msg_send![s, visibleFrame];
-        let scale: f64 = msg_send![s, backingScaleFactor];
-        let (x, top) = (f.origin.x + (f.size.width - CANVAS_W) / 2.0, v.origin.y + v.size.height);
-        let win = make_panel(r(x, top - CANVAS_H, CANVAS_W, CANVAS_H));
+        let pl = current_placement().unwrap_or(PanelPlacement {
+            win_frame: RectF { x: 0.0, y: 0.0, w: CANVAS_W, h: CANVAS_H },
+            x: 0.0,
+            top: CANVAS_H,
+            primary_h: CANVAS_H,
+            scale: 2.0,
+        });
+        let win = make_panel(pl.win_frame.to_ns());
         let view: Retained<View> = msg_send![View::alloc(mt), initWithFrame: r(0.0, 0.0, CANVAS_W, CANVAS_H)];
         let base: Id = msg_send![class!(CALayer), layer];
         let _: () = msg_send![&*view, setLayer: base];
@@ -487,7 +659,7 @@ pub fn setup(tx: Sender<Cmd>) {
         let rv: Id = msg_send![ring, contentView];
         let _: () = msg_send![rv, setWantsLayer: true];
         let (font_desc, cg_font) = load_font_data();
-        P.set(Some(Panel { win, ring, shell, content, bars: vec![], hits: vec![], tx, x, top, scale, screen_h: f.origin.y + f.size.height, gen: 0, mode: Mode::None, words: String::new(), cap_layer: NIL, cap_rect: r(0.0, 0.0, 0.0, 0.0), countdown_layer: NIL, font_desc, cg_font }));
+        P.set(Some(Panel { win, ring, shell, content, bars: vec![], hits: vec![], tx, x: pl.x, top: pl.top, scale: pl.scale, primary_h: pl.primary_h, gen: 0, mode: Mode::None, words: String::new(), cap_layer: NIL, cap_rect: r(0.0, 0.0, 0.0, 0.0), countdown_layer: NIL, font_desc, cg_font }));
     }
 }
 
@@ -716,16 +888,21 @@ pub fn show(u: Ui) {
             match f {
                 None => { let _: () = msg_send![p.ring, orderOut: NIL]; }
                 Some(f) => {
+                    if let Some(pl) = current_placement() { p.primary_h = pl.primary_h; }
                     let pad = 6.0;
-                    let (w, h) = (f.size.width + pad * 2.0, f.size.height + pad * 2.0);
-                    let _: () = msg_send![p.ring, setFrame: r(f.origin.x - pad, p.screen_h - f.origin.y - f.size.height - pad, w, h), display: true];
+                    let rf = ring_frame(
+                        RectF { x: f.origin.x, y: f.origin.y, w: f.size.width, h: f.size.height },
+                        p.primary_h,
+                        pad,
+                    );
+                    let _: () = msg_send![p.ring, setFrame: rf.to_ns(), display: true];
                     let v: Id = msg_send![p.ring, contentView];
                     let l: Id = msg_send![v, layer];
                     set(l, "borderWidth", num(3.0));
                     set(l, "borderColor", color(ACCENT, 1.0));
-                    set(l, "cornerRadius", num((h / 2.0).min(14.0)));
+                    set(l, "cornerRadius", num((rf.h / 2.0).min(14.0)));
                     set(l, "backgroundColor", color(ACCENT, 0.14));
-                    let _: () = msg_send![p.ring, orderFrontRegardless];
+                    bring_to_front(p.ring);
                 }
             }
             return;
@@ -738,6 +915,10 @@ pub fn show(u: Ui) {
             let _: () = msg_send![class!(CATransaction), commit];
             return;
         }
+
+        // Recompute the active screen before presenting so multi-monitor, display changes,
+        // and fullscreen Spaces always place the panel on the right screen.
+        reposition(p);
 
         let asking = matches!(u, Ui::Ask(..));
         if matches!(u, Ui::Starting) { p.words.clear(); }
@@ -868,11 +1049,8 @@ pub fn show(u: Ui) {
         }
         let _: () = msg_send![class!(CATransaction), commit];
         let _: () = msg_send![p.win, setIgnoresMouseEvents: p.hits.is_empty()];
-        let _: () = msg_send![p.win, orderFrontRegardless];
-        *HOT.lock().unwrap() = p.hits.iter().map(|(h, _)| ffi::CGRect {
-            origin: ffi::CGPoint { x: p.x + h.origin.x, y: p.screen_h - p.top + h.origin.y },
-            size: ffi::CGSize { width: h.size.width, height: h.size.height },
-        }).collect();
+        bring_to_front(p.win);
+        *HOT.lock().unwrap() = p.hits.iter().map(|(h, _)| hot_rect(p.x, p.top, p.primary_h, RectF::from_ns(*h))).collect();
         if std::env::var_os("ADA_HOT").is_some() {
             eprintln!("HOT {} {}", if asking { "ask" } else { "" }, HOT.lock().unwrap().iter().map(|r| format!("{},{}", r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0)).collect::<Vec<_>>().join(" "));
         }
@@ -1003,5 +1181,86 @@ mod tests {
         }
         // Out-of-range bar index clamps safely.
         assert_eq!(bar_rect(0.0, 0.0, 99, 0.5), bar_rect(0.0, 0.0, BAR_COUNT - 1, 0.5));
+    }
+    #[test]
+    fn panel_level_and_collection_behavior_invariants() {
+        // Must sit above NSStatusWindowLevel (25) and NSPopUpMenuWindowLevel (101).
+        assert!(PANEL_LEVEL >= 1000);
+        // Must join all Spaces, stay stationary, ignore Cmd-` cycle, and appear over fullscreen apps.
+        assert_ne!(PANEL_COLLECTION_BEHAVIOR & COLLECTION_CAN_JOIN_ALL_SPACES, 0);
+        assert_ne!(PANEL_COLLECTION_BEHAVIOR & COLLECTION_STATIONARY, 0);
+        assert_ne!(PANEL_COLLECTION_BEHAVIOR & COLLECTION_IGNORES_CYCLE, 0);
+        assert_ne!(PANEL_COLLECTION_BEHAVIOR & COLLECTION_FULL_SCREEN_AUXILIARY, 0);
+        // Apple forbids combining MoveToActiveSpace with CanJoinAllSpaces.
+        assert_eq!(PANEL_COLLECTION_BEHAVIOR & COLLECTION_MOVE_TO_ACTIVE_SPACE, 0);
+        assert_eq!(PANEL_STYLE_NONACTIVATING, 128);
+    }
+    #[test]
+    fn screen_selection_and_placement_single_multi_fullscreen_hidpi() {
+        let primary = ScreenInfo {
+            frame: RectF { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 },
+            visible: RectF { x: 0.0, y: 0.0, w: 1440.0, h: 875.0 },
+            scale: 2.0,
+        };
+        let left_external = ScreenInfo {
+            frame: RectF { x: -1920.0, y: -180.0, w: 1920.0, h: 1080.0 },
+            visible: RectF { x: -1920.0, y: -180.0, w: 1920.0, h: 1055.0 },
+            scale: 1.0,
+        };
+        let top_fullscreen = ScreenInfo {
+            frame: RectF { x: 0.0, y: 900.0, w: 1728.0, h: 1117.0 },
+            visible: RectF { x: 0.0, y: 900.0, w: 1728.0, h: 1117.0 },
+            scale: 2.0,
+        };
+        let screens = [primary, left_external, top_fullscreen];
+
+        // Empty list returns None cleanly.
+        assert_eq!(primary_screen_height(&[]), None);
+        assert_eq!(select_screen_index(&[], (0.0, 0.0), None), None);
+        assert_eq!(primary_screen_height(&screens), Some(900.0));
+
+        // Mouse selects the screen under pointer, including negative origins and inclusive edges.
+        assert_eq!(select_screen_index(&screens, (500.0, 400.0), Some(1)), Some(0));
+        assert_eq!(select_screen_index(&screens, (-1000.0, 200.0), Some(0)), Some(1));
+        assert_eq!(select_screen_index(&screens, (200.0, 1500.0), Some(0)), Some(2));
+        // Far boundary pixel still matches via inclusive fallback.
+        assert_eq!(select_screen_index(&screens, (1440.0, 899.0), Some(1)), Some(0));
+        // Off-all-screens falls back to main_idx, then 0.
+        assert_eq!(select_screen_index(&screens, (9999.0, 9999.0), Some(2)), Some(2));
+        assert_eq!(select_screen_index(&screens, (9999.0, 9999.0), None), Some(0));
+
+        // Single primary display with menu bar.
+        let p0 = compute_panel_placement(primary, 900.0, CANVAS_W, CANVAS_H);
+        assert_eq!(p0.x, 530.0);
+        assert_eq!(p0.top, 875.0);
+        assert_eq!(p0.win_frame, RectF { x: 530.0, y: 395.0, w: CANVAS_W, h: CANVAS_H });
+        assert_eq!(p0.scale, 2.0);
+        let h0 = hot_rect(p0.x, p0.top, p0.primary_h, RectF { x: 50.0, y: 8.0, w: 280.0, h: 44.0 });
+        assert_eq!(h0, ffi::CGRect { origin: ffi::CGPoint { x: 580.0, y: 33.0 }, size: ffi::CGSize { width: 280.0, height: 44.0 } });
+
+        // Secondary display to the left with negative X/Y and 1x scale.
+        let p1 = compute_panel_placement(left_external, 900.0, CANVAS_W, CANVAS_H);
+        assert_eq!(p1.x, -1150.0);
+        assert_eq!(p1.top, 875.0);
+        assert_eq!(p1.win_frame, RectF { x: -1150.0, y: 395.0, w: CANVAS_W, h: CANVAS_H });
+        assert_eq!(p1.scale, 1.0);
+        let h1 = hot_rect(p1.x, p1.top, p1.primary_h, RectF { x: 50.0, y: 8.0, w: 280.0, h: 44.0 });
+        assert_eq!(h1, ffi::CGRect { origin: ffi::CGPoint { x: -1100.0, y: 33.0 }, size: ffi::CGSize { width: 280.0, height: 44.0 } });
+
+        // Fullscreen display above primary where visibleFrame == frame.
+        let p2 = compute_panel_placement(top_fullscreen, 900.0, CANVAS_W, CANVAS_H);
+        assert_eq!(p2.x, 674.0);
+        assert_eq!(p2.top, 2017.0);
+        assert_eq!(p2.win_frame, RectF { x: 674.0, y: 1537.0, w: CANVAS_W, h: CANVAS_H });
+        let h2 = hot_rect(p2.x, p2.top, p2.primary_h, RectF { x: 50.0, y: 8.0, w: 280.0, h: 44.0 });
+        assert_eq!(h2, ffi::CGRect { origin: ffi::CGPoint { x: 724.0, y: -1109.0 }, size: ffi::CGSize { width: 280.0, height: 44.0 } });
+
+        // Invalid scale falls back safely to 1.0.
+        let bad_scale = ScreenInfo { scale: 0.0, ..primary };
+        assert_eq!(compute_panel_placement(bad_scale, 900.0, CANVAS_W, CANVAS_H).scale, 1.0);
+
+        // Ring frame conversion uses primary_h so secondary/fullscreen Quartz coordinates align.
+        let rf = ring_frame(RectF { x: -1100.0, y: 33.0, w: 280.0, h: 44.0 }, 900.0, 6.0);
+        assert_eq!(rf, RectF { x: -1106.0, y: 817.0, w: 292.0, h: 56.0 });
     }
 }
