@@ -209,6 +209,7 @@ pub fn deletes(what: &str, target: &str, scr: &Screen) -> bool {
     what == "trash" || what == "click" && scr.at(target).is_some_and(|i| !matches!(i.role.as_str(), "row" | "text" | "heading") && gone(&i.label)) || what == "press" && matches!(parse_key(target), Some((51 | 117, f)) if f & 0x100000 != 0) || what == "drag" && scr.items.iter().any(|i| bin(&i.label)) // where it goes is not known here, so a Bin on screen is enough
 }
 fn bin(l: &str) -> bool { words_of(l).iter().any(|w| w == "bin" || w == "trash") }
+pub fn names_delete(label: &str) -> bool { words_of(label).iter().any(|w| DELETE.contains(&w.as_str())) }
 /// The same, knowing where a drag ends and which option is chosen.
 pub fn deletes_with(what: &str, target: &str, text: &str, scr: &Screen) -> bool {
     let gone = |l: &str| words_of(l).iter().any(|w| DELETE.contains(&w.as_str()));
