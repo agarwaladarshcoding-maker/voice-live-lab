@@ -112,8 +112,12 @@ Logs: `results/app_mail6.txt` (A), `app_mail7_stopped.txt` (B), `app_mail9.txt` 
 | Voice in TextEdit: open it, new document, type words | right, 2 of 2 full runs |
 | Real key press during a job | stopped at once; mouse movement did not stop it |
 | The user really using the Mac during tests | stopped every time |
-| Talk key and live microphone, on this Mac only | key seen, first sound after 0.11–0.20 s, so words said in that moment are lost. Cutting real speech at pauses **not measured**: first the clip played into the earbuds, then other voices were in the room. |
-| Other voices near the microphone | a real problem: in all 5 local runs, one of them with no clip playing, the first pause was found only after 4 s or more, or never. The app would then act late, and might follow someone else's words |
+| Real key and real microphone, computer voice through the speaker, quiet room | 5/5 spoken jobs right |
+| Words said while it still says "Okay, starting" | ignored 3/3. "Ready" comes after about 0.9 s the first time, 0.3 s later |
+| Finding pauses in a real room | the first detector took room hum for speech and found the first pause after 4–5 s. The new one follows the room's own noise level: 20/20 on recorded levels |
+| Other voices near the microphone | still a problem: it may act late or follow someone else's words |
+| Helper (Gemini Helium through `agy`) | about 14 s for an answer, so only used when the fast model cannot find how. On an impossible job it first ended with a false "Done"; after the fix it honestly asked, 2/2 |
+| Setup window, installed app | empty key, wrong key, right key, `agy` check (7 s), usual apps, Finish, open again: all worked. Without a key the shortcut says "Not set up. Set it up first" |
 | Usual apps set in settings | 7/8, then **8/8** after one fix; 2/8 with nothing set (choice only, nothing opened) |
 
 **What went wrong on the way, and the cure**
@@ -135,10 +139,10 @@ Logs: `results/app_mail6.txt` (A), `app_mail7_stopped.txt` (B), `app_mail9.txt` 
 **Proven on computer speech:** acting mid-speech, speed, keeping the connection open, stopping on real input, the check before deleting.
 
 **Not proven:**
-- a real voice, a noisy room, or holding the key by hand
+- a real person's voice, or a noisy room
 - real websites such as Gmail, and pages with hundreds of items
 - long use: battery, an hour-long connection, the daily limit
-- Helium planning ahead or taking over when Live is stuck: **not built**
+- the helper solving a hard job that the fast model could not: it was only seen to fail honestly
 
 **Privacy:** in real use, the text of the window in front goes to Google. On the free tier Google may use it to improve its products. Password fields are left out; nothing else is.
 
@@ -149,12 +153,14 @@ One small Rust program, no framework, one worker thread. This is what `app/` alr
 | File | Job |
 |---|---|
 | `main.rs` | talk key, stop on real input, start-up |
-| `mic.rs` | microphone, only while the key is held |
+| `mic.rs`, `pauses.rs` | microphone, only while the key is held; finding pauses |
 | `brain.rs` | connection, cutting and holding speech, the work loop |
 | `screen.rs` | front window as a numbered list, at most 90 items |
 | `hands.rs` | clicks and typing, plus the one fixed safety check |
 | `overlay.rs` | the orb, the pill, the question card, the ring |
-| `settings.rs` | usual apps, own phrases, menu-bar icon |
+| `settings.rs`, `key.rs`, `history.rs` | usual apps and own phrases; the key in the Keychain; past prompts |
+| `window.rs`, `ui/app.html` | the setup window |
+| `helper.rs` | asks Gemini Helium through `agy` |
 
 Rules the experiments point to:
 1. Cut at 200 ms of quiet and hold the next piece. Never cut by the clock.
