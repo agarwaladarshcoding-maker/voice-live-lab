@@ -1,6 +1,6 @@
 //! Voice in, steps out. One thread owns the socket, the microphone and the work loop.
 //! Speech is cut at short pauses; the next piece waits until the last answer arrived, because new speech cancels it.
-use crate::{hands, helper, history, mic::{self, Mic}, screen::{self, Screen}, settings, stopped, ui, Cmd, Ui, BUSY};
+use crate::{hands, helper, history, mic::{self, Mic}, pauses::{Now, Pauses}, screen::{self, Screen}, settings, stopped, ui, Cmd, Ui, BUSY};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{Receiver, Sender}}, time::{Duration, Instant}};
@@ -8,7 +8,6 @@ use tungstenite::{client::IntoClientRequest, stream::MaybeTlsStream, Message, We
 
 const HOST: &str = "generativelanguage.googleapis.com";
 const FRAME: usize = 320; // 20 ms
-const PAUSE: usize = 10; // 200 ms of quiet ends a piece
 const KEEP: Duration = Duration::from_secs(600); // stay connected this long after the last use
 const NOT_SET_UP: &str = "Not set up. Set it up first";
 const DONE_TALKING: &str = "The user has finished talking. Do the next step, or call finish if everything asked for is done.";
@@ -36,7 +35,7 @@ enum Out { Start, Audio(Vec<i16>), End }
 enum Ask { Question(Vec<String>), Gate { steps: Vec<Value> } }
 
 struct Brain { ws: Option<Ws>, cfg: Cfg, tx: Sender<Cmd>, out: VecDeque<Out>, calls: Vec<Value>, awaiting: Option<Instant>, talking: bool, mic: Option<Mic>, ask: Option<Ask>, job: bool, rounds: u32, waits: u32, answered: bool,
-    scr: Option<Screen>, last_key: String, repeats: u32, heard: String, before: String, in_piece: bool, quiet: usize, floor: f32, roll: VecDeque<Vec<i16>>, last_tx: Instant, t0: Instant, tokens: u64, retry_at: Option<Instant>, sent_screen: String, base: usize, next: usize, done: Vec<String>, verified: usize, checked: bool, cut: bool,
+    scr: Option<Screen>, last_key: String, repeats: u32, heard: String, before: String, in_piece: bool, pauses: Pauses, roll: VecDeque<Vec<i16>>, last_tx: Instant, t0: Instant, tokens: u64, retry_at: Option<Instant>, sent_screen: String, base: usize, next: usize, done: Vec<String>, verified: usize, checked: bool, cut: bool,
     used: Option<Instant>, tried: bool, spoke: bool, id: u64, advised: bool, advice: Option<(u64, String, Vec<String>)> }
 
 fn setup(before: &str) -> Value {
@@ -111,12 +110,10 @@ impl Brain {
     // ---- voice ----
     fn hear(&mut self, s: Vec<i16>) {
         let rms = (s.iter().map(|v| (*v as f32).powi(2)).sum::<f32>() / s.len().max(1) as f32).sqrt();
-        self.floor = if rms < self.floor { self.floor * 0.7 + rms * 0.3 } else { (self.floor * 1.01 + 0.2).min(700.0) }; // follows the room noise down fast, up slowly
-        let loud = rms > (self.floor * 2.5).max(130.0);
         ui(Ui::Level((rms / 2600.0).min(1.0)));
-        if loud { self.quiet = 0 } else { self.quiet += 1 }
-        if self.in_piece { self.out.push_back(Out::Audio(s)); if self.quiet >= PAUSE { self.out.push_back(Out::End); self.in_piece = false } }
-        else if loud { if !self.spoke { self.spoke = true; ui(Ui::Listening) } self.in_piece = true; self.out.push_back(Out::Start); for r in self.roll.drain(..) { self.out.push_back(Out::Audio(r)) } self.out.push_back(Out::Audio(s)) }
+        let now = self.pauses.hear(rms);
+        if self.in_piece { self.out.push_back(Out::Audio(s)); if now == Now::Ends { self.out.push_back(Out::End); self.in_piece = false } }
+        else if now == Now::Starts { if !self.spoke { self.spoke = true; ui(Ui::Listening) } self.in_piece = true; self.out.push_back(Out::Start); for r in self.roll.drain(..) { self.out.push_back(Out::Audio(r)) } self.out.push_back(Out::Audio(s)) }
         else { self.roll.push_back(s); if self.roll.len() > 8 { self.roll.pop_front(); } }
     }
     fn pump(&mut self) {
@@ -276,7 +273,7 @@ impl Brain {
                 let testing = self.cfg.text.is_some() || self.cfg.pcm.is_some() || self.cfg.only.is_some();
                 if not_set_up(testing, crate::key::get().is_some(), settings::ready()) { ui(Ui::Problem(NOT_SET_UP.into())); return crate::on_main(|| crate::window::show()) }
                 self.talking = true; self.job = true; BUSY.store(true, SeqCst); self.used = Some(Instant::now()); self.spoke = false;
-                self.in_piece = false; self.quiet = 0; self.roll.clear(); self.rounds = 0; self.waits = 0; self.floor = 120.0; ui(Ui::Starting);
+                self.in_piece = false; self.roll.clear(); self.rounds = 0; self.waits = 0; self.pauses = Pauses::default(); ui(Ui::Starting);
                 if let Err(e) = self.start() { self.fail(e) }
             }
             Cmd::TalkUp => { if !self.talking { return } self.log("key up"); self.talking = false; if let Some(m) = self.mic.take() { m.stop() } if self.in_piece { self.out.push_back(Out::End); self.in_piece = false } self.roll.clear();
@@ -300,16 +297,16 @@ impl Brain {
 fn mic_check(mut b: Brain, rx: Receiver<Cmd>) {
     b.log("hold the talk key and speak; this never connects to Google"); let (mut frames, mut peak, mut levels) = (0, 0f32, vec![]);
     for c in rx { match c {
-        Cmd::TalkDown if b.mic.is_none() => { frames = 0; peak = 0.0; levels.clear(); b.floor = 120.0; b.quiet = 0; b.roll.clear(); b.log("key down"); match Mic::start(b.tx.clone()) { Ok(m) => { b.mic = Some(m); mic::OPEN.store(true, SeqCst) } Err(e) => b.log(&e) } }
+        Cmd::TalkDown if b.mic.is_none() => { frames = 0; peak = 0.0; levels.clear(); b.pauses = Pauses::default(); b.roll.clear(); b.log("key down"); match Mic::start(b.tx.clone()) { Ok(m) => { b.mic = Some(m); mic::OPEN.store(true, SeqCst) } Err(e) => b.log(&e) } }
         Cmd::Audio(a) if b.mic.is_some() => { if frames == 0 { b.log("first sound arrived") } frames += 1; let l = (a.iter().map(|v| (*v as f32).powi(2)).sum::<f32>() / a.len().max(1) as f32).sqrt(); peak = peak.max(l); levels.push(l as u32);
             let was = b.in_piece; b.hear(a); if b.in_piece != was { b.log(if was { "piece ended" } else { "piece started" }) } b.out.clear() }
-        Cmd::TalkUp => { if let Some(m) = b.mic.take() { m.stop() } b.in_piece = false; b.log(&format!("key up: {:.2} s of sound, loudest {peak:.0}, room noise {:.0}", frames as f32 * 0.02, b.floor)); if std::env::var_os("ADA_LEVELS").is_some() { println!("{levels:?}") } }
+        Cmd::TalkUp => { if let Some(m) = b.mic.take() { m.stop() } b.in_piece = false; b.log(&format!("key up: {:.2} s of sound, loudest {peak:.0}, room noise {:.0}", frames as f32 * 0.02, b.pauses.floor())); if std::env::var_os("ADA_LEVELS").is_some() { println!("{levels:?}") } }
         _ => {} } }
 }
 
 pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
     let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
-    let mut b = Brain { ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, quiet: 0, floor: 120.0, roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, advice: None };
+    let mut b = Brain { ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, advice: None };
     if b.cfg.mic_check { return mic_check(b, rx) }
     if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } // no connection until the key is used
     // Test runs: typed words, or a recording played in real time instead of the microphone.
