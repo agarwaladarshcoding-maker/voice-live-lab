@@ -1,0 +1,99 @@
+=== bothb1: Delete both mails from Rahul
+[   0.63] ready
+[   2.18] answer after 1454 ms
+[   2.18] STEP click 5 Rahul Sharma Lunch today at   -> ok (2 ms)
+MAIL opened Rahul Sharma / Lunch today at 1
+[   2.24] GATE delete: press backspace
+[   3.49] user said yes
+[   3.52] STEP press backspace   -> ok (28 ms)
+[   3.91] answer after 286 ms
+[   3.91] GATE delete: click 9 Delete
+MAIL DELETED Rahul Sharma
+[   5.14] user said yes
+[   5.15] STEP click 9 Delete  -> ok (0 ms)
+[   5.53] answer after 282 ms
+[   5.53] STEP click 7 Rahul Verma Invoice question  -> ok (0 ms)
+MAIL opened Rahul Verma / Invoice question
+[   5.59] GATE delete: press backspace
+[   6.83] user said yes
+[   6.85] STEP press backspace   -> ok (19 ms)
+[   7.34] answer after 390 ms
+[   7.34] GATE delete: click 9 Delete
+=== bothb2: Delete both mails from Rahul
+[   0.77] ready
+[   1.20] answer after 367 ms
+[   1.20] ASK More than one thing fits. Which one? ["Rahul Sharma Lunch today at 1", "Rahul Verma Invoice question"]
+[   2.42] answer: Rahul Verma Invoice question
+[   2.77] answer after 355 ms
+[   2.78] STEP click 8 Rahul Verma Invoice question  -> ok (1 ms)
+MAIL opened Rahul Verma / Invoice question
+[   2.84] GATE delete: press backspace
+[   4.04] user said yes
+[   4.07] STEP press backspace   -> ok (27 ms)
+[   4.54] answer after 363 ms
+[   4.54] GATE delete: click 9 Delete
+MAIL DELETED Rahul Verma
+[   5.75] user said yes
+[   5.75] STEP click 9 Delete  -> ok (0 ms)
+[   6.16] answer after 312 ms
+[   6.16] done; 17562 tokens; heard: Delete both mails from Rahul
+=== voiceb1: /private/tmp/claude-501/-Users-adarshagarwala-code-voice-live-lab/cf58e273-bfe1-4c3e-85b4-1d06c0f90180/scratchpad/m2.pcm
+[   0.64] ready
+[   0.65] key down
+[   2.63] piece sent
+[   2.89] heard: Delete the Weekly Digest.
+[   3.11] answer after 474 ms
+[   3.11] GATE delete: click 7 Weekly Digest Top stories th
+MAIL opened Weekly Digest / Top stories this week
+[   4.32] user said yes
+[   4.32] STEP click 7 Weekly Digest Top stories th  -> ok (0 ms)
+[   4.42] piece sent
+[   4.51] key up
+[   5.17] heard: And then open Rahul's mail.
+[   5.42] answer after 997 ms
+[   5.42] ASK More than one thing fits. Which one? ["From Weekly Digest", "Archive"]
+[   6.61] answer: Archive
+[   6.95] answer after 330 ms
+[   6.95] STEP click 8 Archive  -> ok (5 ms)
+MAIL ARCHIVED Weekly Digest
+[   7.33] answer after 268 ms
+[   7.33] done; 18034 tokens; heard: Delete the Weekly Digest. And then open Rahul's mail.
+=== voiceb2: /private/tmp/claude-501/-Users-adarshagarwala-code-voice-live-lab/cf58e273-bfe1-4c3e-85b4-1d06c0f90180/scratchpad/m2.pcm
+[   0.64] ready
+[   0.64] key down
+[   2.62] piece sent
+[   2.91] heard: Delete the Weekly Digest.
+[   3.10] answer after 479 ms
+[   3.11] STEP click 7 Weekly Digest Top stories th  -> ok (2 ms)
+MAIL opened Weekly Digest / Top stories this week
+[   4.38] piece sent
+[   4.50] key up
+[   4.61] heard: And then open Rahul's mail.
+[   4.88] answer after 502 ms
+[   4.89] STEP click 2 Inbox  -> ok (1 ms)
+[   5.72] answer after 726 ms
+[   5.72] ASK Which Rahul would you like to open mail from? ["Rahul Sharma", "Rahul Verma"]
+[   6.94] answer: Rahul Verma
+[   7.23] answer after 286 ms
+[   7.23] STEP click 8 Rahul Verma Invoice question  -> ok (4 ms)
+MAIL opened Rahul Verma / Invoice question
+[   7.75] answer after 407 ms
+[   7.75] done; 23613 tokens; heard: Delete the Weekly Digest. And then open Rahul's mail.
+=== TextEdit by voice
+[   0.65] ready
+[   0.66] key down
+[   2.22] piece sent
+[   2.41] heard: Open text edit.
+[   2.71] answer after 492 ms
+[   2.81] STEP open TextEdit   -> ok (101 ms)
+[   4.06] piece sent
+[   4.30] heard: Make a new document.
+[   4.55] answer after 494 ms
+[   6.14] piece sent
+[   6.28] key up
+[   6.34] heard: And type buy milk and eggs.
+[   7.78] answer after 1637 ms
+[   7.90] STEP click 22 New Document  -> ok (124 ms)
+[   8.09] STEP type   [17 characters] -> ok (123 ms)
+[   8.78] answer after 562 ms
+[   8.78] done; 23534 tokens; heard: Open text edit. Make a new document. And type buy milk and eggs.

@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>TestMail</title><style>body{font:15px -apple-system;margin:0;display:flex;height:100vh}nav{width:150px;background:#eef;padding:12px}nav button{display:block;margin:6px 0}main{flex:1;padding:16px;overflow:auto}.m{display:block;width:100%;text-align:left;padding:11px;border:0;border-bottom:1px solid #ddd;background:#fff;font-size:15px}textarea{width:95%;height:110px;font-size:15px}</style>
+<nav><button onclick="compose('','','')">Compose</button><button onclick=list()>Inbox</button><button onclick="say('opened settings')">Settings</button></nav><main id=v></main>
+<script>
+const slow=+(location.hash.slice(1)||0), say=s=>webkit.messageHandlers.log.postMessage(s);
+let mails=[["Rahul Sharma","Lunch today at 1","Shall we eat at the new place?"],["Priya Nair","Meeting moved to 5","The design meeting is now at five. Can you make it?"],["Weekly Digest","Top stories this week","Ten stories picked for you."],["Rahul Verma","Invoice question","Is invoice 204 paid already?"],["Karan Mehta","Photos from the trip","Here are the photos. Which one do you like?"]];
+const show=(h,after)=>{v.innerHTML=slow?'<p>Loading…</p>':h;if(slow)setTimeout(()=>{v.innerHTML=h;after&&after()},slow);else after&&after()};
+const list=()=>show('<h2>Inbox</h2>'+mails.map((m,i)=>`<button class=m onclick=openm(${i})><b>${m[0]}</b> ${m[1]}</button>`).join(''));
+const openm=i=>{say('opened '+mails[i][0]+' / '+mails[i][1]);show(`<h2>${mails[i][1]}</h2><p>From ${mails[i][0]}</p><p>${mails[i][2]}</p><button onclick="compose('${mails[i][0]}','Re: ${mails[i][1]}')">Reply</button> <button onclick="say('ARCHIVED '+mails[${i}][0]);mails.splice(${i},1);list()">Archive</button> <button onclick="say('DELETED '+mails[${i}][0]);mails.splice(${i},1);list()">Delete</button>`)};
+const compose=(to,sub)=>{say('writing to '+(to||'nobody yet'));show(`<h2>New message</h2><p><input id=to aria-label="To" value="${to}"> <input id=su aria-label="Subject" value="${sub||''}"></p><textarea id=b aria-label="Message"></textarea><p><button onclick="say('SENT to '+to.value+' | '+su.value+' | '+b.value);list()">Send</button> <button onclick=list()>Discard draft</button></p>`,()=>b.addEventListener('input',()=>{clearTimeout(window.q);window.q=setTimeout(()=>say('draft: '+b.value),250)}))};
+list();
+</script>

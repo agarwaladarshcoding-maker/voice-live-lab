@@ -1,0 +1,9 @@
+window 0 run 0: 132 elements visited, 71 usable, depth 17, 0 errors, 25.7 ms
+window 0 run 1: 132 elements visited, 71 usable, depth 17, 0 errors, 6.3 ms
+window 0 run 2: 132 elements visited, 71 usable, depth 17, 0 errors, 6.6 ms
+window 0 run 0: 132 elements visited, 71 usable, depth 17, 0 errors, 25.9 ms
+window 0 run 1: 132 elements visited, 71 usable, depth 17, 0 errors, 7.4 ms
+window 0 run 2: 132 elements visited, 71 usable, depth 17, 0 errors, 6.7 ms
+window 0 run 0: 211 elements visited, 108 usable, depth 20, 0 errors, 32.3 ms
+window 0 run 1: 211 elements visited, 108 usable, depth 20, 0 errors, 10.2 ms
+window 0 run 2: 211 elements visited, 108 usable, depth 20, 0 errors, 10.9 ms

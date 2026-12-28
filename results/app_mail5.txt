@@ -1,0 +1,99 @@
+=== both1: Delete both mails from Rahul
+[   0.83] ready
+[   1.96] answer after 1061 ms
+[   1.96] STEP click 5 Rahul Sharma Lunch today at   -> ok (1 ms)
+MAIL opened Rahul Sharma / Lunch today at 1
+[   2.02] GATE delete: press backspace
+[   3.25] user said yes
+[   3.28] STEP press backspace   -> ok (26 ms)
+[   4.06] answer after 676 ms
+[   4.06] GATE delete: click 9 Delete
+MAIL DELETED Rahul Sharma
+[   5.27] user said yes
+[   5.27] STEP click 9 Delete  -> ok (0 ms)
+[   6.03] answer after 652 ms
+[   6.03] STEP click 7 Rahul Verma Invoice question  -> ok (2 ms)
+MAIL opened Rahul Verma / Invoice question
+[   6.74] answer after 608 ms
+[   6.74] GATE delete: click 9 Delete
+MAIL DELETED Rahul Verma
+[   7.95] user said yes
+[   7.95] STEP click 9 Delete  -> ok (0 ms)
+[   8.61] answer after 561 ms
+[   8.61] done; 35396 tokens; heard: Delete both mails from Rahul
+=== voice_two1: ../audio/mail_delete_open.pcm
+[   0.80] ready
+[   0.80] key down
+[   2.78] piece sent
+[   3.03] heard: Delete the Weekly Digest.
+[   3.54] answer after 758 ms
+[   3.54] GATE delete: click 7 Weekly Digest Top stories th
+MAIL opened Weekly Digest / Top stories this week
+[   4.66] key up
+[   4.76] user said yes
+[   4.76] STEP click 7 Weekly Digest Top stories th  -> ok (0 ms)
+[   4.86] piece sent
+[   5.63] heard: And then open Rahul's mail.
+[   6.09] answer after 1222 ms
+[   6.09] check: ["From Weekly Digest", "Archive"]
+[   6.64] answer after 550 ms
+[   6.64] ASK More than one thing fits. Which one? ["From Weekly Digest", "Archive"]
+NO FITTING ANSWER for Verma
+=== both2: Delete both mails from Rahul
+[   0.61] ready
+[   2.49] answer after 1813 ms
+[   2.49] check: ["Rahul Sharma Lunch today at 1", "Rahul Verma Invoice question"]
+[   2.81] answer after 310 ms
+[   2.81] GATE delete: click 8 Rahul Verma Invoice question
+MAIL opened Rahul Verma / Invoice question
+[   4.02] user said yes
+[   4.02] STEP click 8 Rahul Verma Invoice question  -> ok (0 ms)
+[   4.46] answer after 338 ms
+[   4.46] GATE delete: click 9 Delete
+MAIL DELETED Rahul Verma
+[   5.66] user said yes
+[   5.66] STEP click 9 Delete  -> ok (0 ms)
+[   6.27] answer after 502 ms
+[   6.27] GATE delete: click 5 Rahul Sharma Lunch today at
+MAIL opened Rahul Sharma / Lunch today at 1
+[   7.49] user said yes
+[   7.49] STEP click 5 Rahul Sharma Lunch today at   -> ok (0 ms)
+[   7.89] answer after 308 ms
+[   7.89] GATE delete: click 9 Delete
+MAIL DELETED Rahul Sharma
+[   9.09] user said yes
+[   9.09] STEP click 9 Delete  -> ok (0 ms)
+[   9.72] answer after 525 ms
+[   9.72] done; 41098 tokens; heard: Delete both mails from Rahul
+=== voice_two2: ../audio/mail_delete_open.pcm
+[   0.46] ready
+[   0.46] key down
+[   2.45] piece sent
+[   2.66] heard: Delete the Weekly Digest.
+[   3.20] answer after 757 ms
+[   3.20] GATE delete: click 7 Weekly Digest Top stories th
+MAIL opened Weekly Digest / Top stories this week
+[   4.33] key up
+[   4.43] user said yes
+[   4.43] STEP click 7 Weekly Digest Top stories th  -> ok (0 ms)
+[   4.54] piece sent
+[   5.30] heard: And then open Rahul's mail.
+[   6.96] answer after 2422 ms
+[   6.96] GATE delete: click 9 Delete
+MAIL DELETED Weekly Digest
+[   8.18] user said yes
+[   8.18] STEP click 9 Delete  -> ok (0 ms)
+[  13.26] answer after 4978 ms
+[  15.45] answer after 499 ms
+[  15.45] ASK Which Rahul's mail would you like to open? ["Rahul Sharma", "Rahul Verma"]
+[  16.66] answer: Rahul Verma
+[  17.26] answer after 597 ms
+[  17.26] STEP click 7 Rahul Verma Invoice question  -> ok (1 ms)
+MAIL opened Rahul Verma / Invoice question
+[  17.85] answer after 479 ms
+[  17.85] not finished: open Rahul Verma mail
+[  23.47] answer after 5611 ms
+[  29.82] answer after 4667 ms
+[  39.50] answer after 5444 ms
+[  39.50] done; 72274 tokens; heard: Delete the Weekly Digest. And then open Rahul's mail.
+=== both3: Delete both mails from Rahul

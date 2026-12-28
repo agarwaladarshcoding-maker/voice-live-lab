@@ -1,0 +1,43 @@
+=== both1: Delete both mails from Rahul
+[   0.68] ready
+[   1.12] answer after 380 ms
+[   1.12] STEP click 5 Rahul Sharma Lunch today at   -> ok (1 ms)
+MAIL opened Rahul Sharma / Lunch today at 1
+[   1.19] STEP click 8 Rahul Verma Invoice question  -> the screen changed and that element is gone; look at the new screen (0 ms)
+[   1.59] answer after 294 ms
+[   1.59] GATE delete: click 19 Delete
+MAIL DELETED Rahul Sharma
+[   2.87] user said yes
+[   2.87] STEP click 19 Delete  -> ok (0 ms)
+[   3.31] answer after 343 ms
+[   3.31] GATE delete: click 27 Rahul Verma Invoice question
+MAIL opened Rahul Verma / Invoice question
+[   4.52] user said yes
+[   4.52] STEP click 27 Rahul Verma Invoice question  -> ok (0 ms)
+[   4.93] answer after 307 ms
+[   4.93] GATE delete: click 38 Delete
+MAIL DELETED Rahul Verma
+[   6.12] user said yes
+[   6.13] STEP click 38 Delete  -> ok (0 ms)
+[   6.49] answer after 267 ms
+[   6.49] checking before done
+[   6.78] answer after 278 ms
+[   6.78] done; 30784 tokens; heard: Delete both mails from Rahul
+=== voice_two1: ../audio/mail_delete_open.pcm
+[   0.63] ready
+[   0.63] key down
+[   2.61] piece sent
+[   2.85] heard: Delete the Weekly Digest.
+[   3.59] answer after 980 ms
+[   3.59] STEP click 7 Weekly Digest Top stories th  -> ok (1 ms)
+MAIL opened Weekly Digest / Top stories this week
+[   3.66] GATE delete: press backspace
+[   4.49] key up
+[   4.88] user said yes
+[   4.91] STEP press backspace   -> ok (28 ms)
+[   5.04] piece sent
+[   5.79] heard: And then open Rahul's mail.
+[   6.06] answer after 1024 ms
+[   6.06] STEP click 12 Inbox  -> ok (1 ms)
+[   6.50] answer after 318 ms
+[   6.50] ASK Which Rahul's mail would you like to open? ["Rahul Sharma", "Rahul Verma"]

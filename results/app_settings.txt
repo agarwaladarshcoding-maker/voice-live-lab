@@ -1,0 +1,18 @@
+settings | OK  Open my mail -> ['open https://outlook.com [0]']
+settings | OK  Open my notes -> ['open Obsidian [0]']
+settings | OK  Play some music -> ['open Spotify [0]']
+settings | OK  Open my work app -> ['open Zed [0]']
+settings | OK  Open Apple Notes instead of my usual one -> ['open Notes [0]']
+settings | OK  Start my morning -> ['open Zed [0]', 'open Spotify [0]']
+settings | OK  Open YouTube -> ['open https://www.youtube.com [0]']
+settings | --  Open YouTube in Safari -> ['open https://www.youtube.com [0]']
+== with settings 7 / 8
+nothing set | --  Open my mail -> ['open https://mail.google.com [0]', 'ASK I don\'t see how to go on. What should I do? ["Try again", "Stop here"]']
+nothing set | --  Open my notes -> ['open Notes [0]', 'open https://www.icloud.com/notes [0]', 'open https://keep.google.com [0]', 'ASK Which notes application would you like to open? ["Apple Notes app", "iCloud Notes", "Google Keep"]']
+nothing set | --  Play some music -> ['open https://music.youtube.com [0]']
+nothing set | --  Open my work app -> ['ASK Which app would you like me to open for work? ["Slack", "Microsoft Teams", "Zoom", "Google Workspace"]']
+nothing set | OK  Open Apple Notes instead of my usual one -> ['open Notes [0]']
+nothing set | --  Start my morning -> ['ASK What would you like included in your morning routine? ["Open news and weather", "Check email and calendar", "Play morning playlist"]']
+nothing set | OK  Open YouTube -> ['open https://www.youtube.com [0]']
+nothing set | --  Open YouTube in Safari -> ['open https://www.youtube.com [0]']
+== without 2 / 8

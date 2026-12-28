@@ -1,0 +1,138 @@
+=== both1: Delete both mails from Rahul
+[   0.64] ready
+[   1.87] answer after 1163 ms
+[   1.87] ASK More than one thing fits. Which one? ["Rahul Sharma Lunch today at 1", "Rahul Verma Invoice question"]
+[   3.08] answer: Rahul Verma Invoice question
+[   3.35] answer after 267 ms
+[   3.35] GATE delete: click 8 Rahul Verma Invoice question
+MAIL opened Rahul Verma / Invoice question
+[   4.56] user said yes
+[   4.56] STEP click 8 Rahul Verma Invoice question  -> ok (0 ms)
+[   5.15] answer after 495 ms
+[   5.15] GATE delete: click 9 Delete
+MAIL DELETED Rahul Verma
+[   6.37] user said yes
+[   6.37] STEP click 9 Delete  -> ok (0 ms)
+[   6.74] answer after 274 ms
+[   6.74] done; 17198 tokens; heard: Delete both mails from Rahul
+=== both2: Delete both mails from Rahul
+[   0.63] ready
+[   1.06] answer after 367 ms
+[   1.07] STEP click 5 Rahul Sharma Lunch today at   -> ok (2 ms)
+MAIL opened Rahul Sharma / Lunch today at 1
+[   1.13] GATE delete: click delete
+[   2.35] user said yes
+[   2.35] STEP click delete   -> click needs an element number (0 ms)
+[   2.74] answer after 290 ms
+[   2.74] GATE delete: click 9 Delete
+MAIL DELETED Rahul Sharma
+[   3.93] user said yes
+[   3.93] STEP click 9 Delete  -> ok (0 ms)
+[   4.32] answer after 286 ms
+[   4.32] STEP click 7 Rahul Verma Invoice question  -> ok (1 ms)
+MAIL opened Rahul Verma / Invoice question
+[   4.72] answer after 297 ms
+[   4.72] GATE delete: click 9 Delete
+MAIL DELETED Rahul Verma
+[   5.95] user said yes
+[   5.95] STEP click 9 Delete  -> ok (2 ms)
+[   6.36] answer after 302 ms
+[   6.36] done; 23623 tokens; heard: Delete both mails from Rahul
+=== both3: Delete both mails from Rahul
+[   0.95] ready
+[   1.37] answer after 361 ms
+[   1.37] ASK More than one thing fits. Which one? ["Rahul Sharma Lunch today at 1", "Rahul Verma Invoice question"]
+[   2.60] answer: Rahul Verma Invoice question
+[   2.89] answer after 296 ms
+[   2.90] STEP click 8 Rahul Verma Invoice question  -> ok (2 ms)
+MAIL opened Rahul Verma / Invoice question
+[   3.33] answer after 317 ms
+[   3.33] GATE delete: click 9 Delete
+MAIL DELETED Rahul Verma
+[   4.53] user said yes
+[   4.53] STEP click 9 Delete  -> ok (0 ms)
+[   4.95] answer after 327 ms
+[   4.95] STEP click 5 Rahul Sharma Lunch today at   -> ok (2 ms)
+MAIL opened Rahul Sharma / Lunch today at 1
+[   5.35] answer after 286 ms
+[   5.35] GATE delete: click 9 Delete
+MAIL DELETED Rahul Sharma
+[   6.55] user said yes
+[   6.55] STEP click 9 Delete  -> ok (0 ms)
+[   6.91] answer after 262 ms
+[   6.91] done; 27996 tokens; heard: Delete both mails from Rahul
+=== delete2: Delete the weekly digest
+[   0.66] ready
+[   1.04] answer after 307 ms
+[   1.04] GATE delete: click 7 Weekly Digest Top stories th
+MAIL opened Weekly Digest / Top stories this week
+[   2.26] user said yes
+[   2.26] STEP click 7 Weekly Digest Top stories th  -> ok (0 ms)
+[   2.98] answer after 619 ms
+[   2.98] GATE delete: click 9 Delete
+MAIL DELETED Weekly Digest
+[   4.19] user said yes
+[   4.19] STEP click 9 Delete  -> ok (0 ms)
+[   4.60] answer after 319 ms
+[   4.60] done; 12787 tokens; heard: Delete the weekly digest
+=== vague2: Tell Rahul I will pay tomorrow
+[   0.65] ready
+[   1.26] answer after 543 ms
+[   1.26] ASK Which Rahul would you like to email? ["Rahul Sharma", "Rahul Verma"]
+[   2.48] answer: Rahul Verma
+[   3.05] answer after 563 ms
+[   3.05] STEP click 8 Rahul Verma Invoice question  -> ok (4 ms)
+MAIL opened Rahul Verma / Invoice question
+[   3.93] answer after 754 ms
+[   3.93] STEP click 7 Reply  -> ok (0 ms)
+MAIL writing to Rahul Verma
+[   4.56] answer after 522 ms
+[   4.60] STEP click 7 Message  -> ok (44 ms)
+[   4.70] STEP type   [19 characters] -> ok (30 ms)
+MAIL draft: I will pay tomorrow
+[   5.31] answer after 512 ms
+[   5.31] done; 35340 tokens; heard: Tell Rahul I will pay tomorrow
+=== voice1: /private/tmp/claude-501/-Users-adarshagarwala-code-voice-live-lab/cf58e273-bfe1-4c3e-85b4-1d06c0f90180/scratchpad/m1.pcm
+[   0.64] ready
+[   0.64] key down
+[   2.31] piece sent
+[   2.51] heard: Open Priya's mail.
+[   3.05] answer after 744 ms
+[   3.05] STEP click 6 Priya Nair Meeting moved to   -> ok (1 ms)
+MAIL opened Priya Nair / Meeting moved to 5
+[   4.67] piece sent
+[   4.89] heard: Reply that I will come at 5:00.
+[   5.50] answer after 826 ms
+[   5.50] STEP click 7 Reply  -> ok (1 ms)
+MAIL writing to Priya Nair
+[   5.73] piece sent
+[   5.87] key up
+[   6.17] heard: And send it.
+[   6.62] answer after 887 ms
+[   6.70] STEP type 7 Message [20 characters] -> ok (79 ms)
+[   6.76] GATE send: click 8 Send
+MAIL draft: I will come at 5:00.
+MAIL SENT to Priya Nair | Re: Meeting moved to 5 | I will come at 5:00.
+[   8.03] user said yes
+[   8.03] STEP click 8 Send  -> ok (0 ms)
+[   8.65] answer after 516 ms
+[   8.65] done; 26652 tokens; heard: Open Priya's mail. Reply that I will come at 5:00. And send it.
+=== voice2: /private/tmp/claude-501/-Users-adarshagarwala-code-voice-live-lab/cf58e273-bfe1-4c3e-85b4-1d06c0f90180/scratchpad/m2.pcm
+[   0.63] ready
+[   0.63] key down
+[   2.61] piece sent
+[   2.85] heard: Delete the Weekly Digest.
+[   3.99] answer after 1375 ms
+[   3.99] STEP click 7 Weekly Digest Top stories th  -> ok (1 ms)
+MAIL opened Weekly Digest / Top stories this week
+[   4.37] piece sent
+[   4.49] key up
+[   4.94] heard: And then open Rahul's mail.
+[   6.51] answer after 2137 ms
+[   6.51] GATE delete: click 9 Delete
+MAIL DELETED Weekly Digest
+[   7.74] user said yes
+[   7.74] STEP click 9 Delete  -> ok (0 ms)
+[  12.60] answer after 4760 ms
+[  13.23] STOPPED by the user
+[  13.23] stopped by the user before it was finished; 13285 tokens; heard: Delete the Weekly Digest. And then open Rahul's mail.

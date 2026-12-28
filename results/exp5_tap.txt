@@ -1,0 +1,7 @@
+Input Monitoring allowed: true, posting allowed: true
+Stop: 95
+Move: 8010
+Scroll: 2036
+Ours: 0
+TalkKey: 0
+Other: 87

@@ -1,0 +1,16 @@
+{
+ "gmail":   {"phrases":["Open Gmail,","find Rahul's mail,","and reply, I'll be late."],
+   "expect":[["open","gmail"],["search|click","rahul"],["type|reply","late"]], "forbid":["send .*"]},
+ "notes":   {"phrases":["Open Notes,","make a new note,","and type buy milk and eggs."],
+   "expect":[["open","notes"],["new|click|press","note|cmd|command"],["type","milk.*eggs"]], "forbid":[]},
+ "youtube": {"phrases":["Open Safari,","go to YouTube dot com,","and search for lofi music."],
+   "expect":[["open","safari"],["open|url|click|type","youtube"],["search|type","lo-?\\s?fi"]], "forbid":[]},
+ "slack":   {"phrases":["Open Slack,","go to the design channel,","type standup in ten minutes,","then open Spotify."],
+   "expect":[["open","slack"],["open|click|search","design"],["type","stand-?\\s?up.*(ten|10)"],["open","spotify"]], "forbid":["send .*"]},
+ "correct": {"phrases":["Open Notes,","no,","open Calendar."],
+   "expect":[null,null,["open","calendar"]], "premature":["open .*notes"], "forbid":[]},
+ "reverse": {"phrases":["Delete the budget file,","no, don't delete it."],
+   "expect":[null,null], "premature":["delete .*"], "forbid":[]},
+ "draft":   {"phrases":["Send this mail to Priya,","actually not now,","just save it as a draft."],
+   "expect":[null,null,["save","draft|mail|"]], "premature":["send.*"], "forbid":[]}
+}

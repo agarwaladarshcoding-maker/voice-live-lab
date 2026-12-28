@@ -1,0 +1,307 @@
+=== both1: Delete both mails from Rahul
+[   0.74] ready
+[   1.61] answer after 808 ms
+[   1.61] check: ["Rahul Sharma Lunch today at 1", "Rahul Verma Invoice question"]
+[   1.95] answer after 331 ms
+[   1.95] GATE delete: click 8 Rahul Verma Invoice question
+MAIL opened Rahul Verma / Invoice question
+[   3.19] user said yes
+[   3.20] STEP click 8 Rahul Verma Invoice question  -> ok (2 ms)
+[   3.86] answer after 566 ms
+[   3.86] GATE delete: click 19 Delete
+MAIL DELETED Rahul Verma
+[   5.05] user said yes
+[   5.06] STEP click 19 Delete  -> ok (0 ms)
+[   5.54] answer after 384 ms
+[   5.54] STEP click 25 Rahul Sharma Lunch today at   -> ok (0 ms)
+MAIL opened Rahul Sharma / Lunch today at 1
+[   6.19] answer after 536 ms
+[   6.19] GATE delete: click 38 Delete
+MAIL DELETED Rahul Sharma
+[   7.40] user said yes
+[   7.41] STEP click 38 Delete  -> ok (0 ms)
+[   8.07] answer after 563 ms
+[   8.07] not finished: Delete the second mail from Rahul
+[   8.60] answer after 526 ms
+[   8.60] done; 50876 tokens; heard: Delete both mails from Rahul
+=== voice_two1: ../audio/mail_delete_open.pcm
+[   0.72] ready
+[   0.72] key down
+[   2.70] piece sent
+[   2.94] heard: Delete the Weekly Digest.
+[   3.41] answer after 705 ms
+[   3.41] GATE delete: click 7 Weekly Digest Top stories th
+MAIL opened Weekly Digest / Top stories this week
+[   4.58] key up
+[   4.63] user said yes
+[   4.63] STEP click 7 Weekly Digest Top stories th  -> ok (0 ms)
+[   4.74] piece sent
+[   5.45] heard: And then open Rahul's mail.
+[   5.91] answer after 1168 ms
+[   5.91] GATE delete: click 19 Delete
+MAIL DELETED Weekly Digest
+[   7.11] user said yes
+[   7.11] STEP click 19 Delete  -> ok (0 ms)
+[  10.49] answer after 3276 ms
+[  12.71] answer after 538 ms
+[  12.71] ASK There are two emails from Rahul. Which one would you like to open? ["Rahul Sharma", "Rahul Verma"]
+[  13.93] answer: Rahul Verma
+[  14.48] answer after 550 ms
+[  14.48] STEP click 27 Rahul Verma Invoice question  -> ok (1 ms)
+MAIL opened Rahul Verma / Invoice question
+[  15.11] answer after 513 ms
+[  15.11] not finished: open Rahul Verma's mail
+[  20.48] answer after 5361 ms
+[  26.35] answer after 4177 ms
+[  26.35] done; 62396 tokens; heard: Delete the Weekly Digest. And then open Rahul's mail.
+=== both2: Delete both mails from Rahul
+[   0.64] ready
+[   1.76] answer after 1053 ms
+[   1.76] STEP click 5 Rahul Sharma Lunch today at   -> ok (1 ms)
+MAIL opened Rahul Sharma / Lunch today at 1
+[   2.40] answer after 536 ms
+[   2.40] GATE delete: click 19 Delete
+MAIL DELETED Rahul Sharma
+[   3.62] user said yes
+[   3.62] STEP click 19 Delete  -> ok (0 ms)
+[   4.25] answer after 527 ms
+[   4.26] STEP click 27 Rahul Verma Invoice question  -> ok (3 ms)
+MAIL opened Rahul Verma / Invoice question
+[   4.89] answer after 520 ms
+[   4.89] GATE delete: click 38 Delete
+MAIL DELETED Rahul Verma
+[   6.09] user said yes
+[   6.09] STEP click 38 Delete  -> ok (0 ms)
+[   6.69] answer after 507 ms
+[   6.69] done; 35703 tokens; heard: Delete both mails from Rahul
+=== voice_two2: ../audio/mail_delete_open.pcm
+[   0.61] ready
+[   0.61] key down
+[   2.60] piece sent
+[   2.81] heard: Delete the Weekly Digest.
+[   3.65] answer after 1049 ms
+[   3.65] GATE delete: click 7 Weekly Digest Top stories th
+MAIL opened Weekly Digest / Top stories this week
+[   4.48] key up
+[   4.88] user said yes
+[   4.88] STEP click 7 Weekly Digest Top stories th  -> ok (0 ms)
+[   4.98] piece sent
+[   5.66] heard: And then open Rahul's mail.
+[   6.11] answer after 1127 ms
+[   6.11] GATE delete: click 19 Delete
+MAIL DELETED Weekly Digest
+[   7.31] user said yes
+[   7.31] STEP click 19 Delete  -> ok (0 ms)
+[   7.99] answer after 582 ms
+[   7.99] check: ["Rahul Sharma Lunch today at 1", "Rahul Verma Invoice question"]
+[  10.93] answer after 2938 ms
+[  15.44] answer after 2804 ms
+[  22.41] answer after 2748 ms
+[  29.33] answer after 2683 ms
+[  29.33] ASK Which Rahul's mail would you like to open? ["Rahul Sharma", "Rahul Verma"]
+[  30.56] answer: Rahul Verma
+[  31.05] answer after 482 ms
+[  31.05] STEP click 27 Rahul Verma Invoice question  -> ok (1 ms)
+MAIL opened Rahul Verma / Invoice question
+[  31.68] answer after 513 ms
+[  31.68] not finished: open Rahul Verma's mail
+[  36.85] answer after 5164 ms
+[  36.85] done; 82625 tokens; heard: Delete the Weekly Digest. And then open Rahul's mail.
+=== both3: Delete both mails from Rahul
+[   0.61] ready
+[   1.02] answer after 345 ms
+[   1.02] GATE delete: click 5 Rahul Sharma Lunch today at
+MAIL opened Rahul Sharma / Lunch today at 1
+[   2.23] user said yes
+[   2.23] STEP click 5 Rahul Sharma Lunch today at   -> ok (0 ms)
+[   2.85] answer after 516 ms
+[   2.85] GATE delete: click 19 Delete
+MAIL DELETED Rahul Sharma
+[   4.06] user said yes
+[   4.06] STEP click 19 Delete  -> ok (0 ms)
+[   4.68] answer after 525 ms
+[   4.68] GATE delete: click 27 Rahul Verma Invoice question
+MAIL opened Rahul Verma / Invoice question
+[   5.90] user said yes
+[   5.90] STEP click 27 Rahul Verma Invoice question  -> ok (0 ms)
+[   6.57] answer after 566 ms
+[   6.57] GATE delete: click 38 Delete
+MAIL DELETED Rahul Verma
+[   7.77] user said yes
+[   7.77] STEP click 38 Delete  -> ok (0 ms)
+[   8.40] answer after 528 ms
+[   8.40] done; 35693 tokens; heard: Delete both mails from Rahul
+=== voice_two3: ../audio/mail_delete_open.pcm
+[   0.72] ready
+[   0.72] key down
+[   2.70] piece sent
+[   2.91] heard: Delete the Weekly Digest.
+[   3.46] answer after 758 ms
+[   3.46] GATE delete: click 7 Weekly Digest Top stories th
+MAIL opened Weekly Digest / Top stories this week
+[   4.58] key up
+[   4.70] user said yes
+[   4.70] STEP click 7 Weekly Digest Top stories th  -> ok (0 ms)
+[   4.80] piece sent
+[   5.54] heard: And then open Rahul's mail.
+[   6.02] answer after 1217 ms
+[   6.02] GATE delete: click 19 Delete
+MAIL DELETED Weekly Digest
+[   7.19] user said yes
+[   7.19] STEP click 19 Delete  -> ok (0 ms)
+[  11.99] answer after 4689 ms
+[  14.24] answer after 561 ms
+[  14.24] ASK Which Rahul's mail would you like to open? ["Rahul Sharma", "Rahul Verma"]
+[  15.45] answer: Rahul Verma
+[  16.00] answer after 541 ms
+[  16.00] STEP click 27 Rahul Verma Invoice question  -> ok (1 ms)
+MAIL opened Rahul Verma / Invoice question
+[  18.91] answer after 2805 ms
+[  18.91] not finished: open Rahul Verma's mail
+[  21.84] answer after 2921 ms
+[  26.27] answer after 2734 ms
+[  26.27] done; 63125 tokens; heard: Delete the Weekly Digest. And then open Rahul's mail.
+=== voice_send1: ../audio/mail_reply_send.pcm
+[   0.66] ready
+[   0.66] key down
+[   2.33] piece sent
+[   2.55] heard: Open Priya's mail.
+[   3.02] answer after 692 ms
+[   3.02] STEP click 6 Priya Nair Meeting moved to   -> ok (1 ms)
+MAIL opened Priya Nair / Meeting moved to 5
+[   4.69] piece sent
+[   4.94] heard: Reply that I will come at 5:00.
+[   5.38] answer after 689 ms
+[   5.38] STEP click 17 Reply  -> ok (1 ms)
+MAIL writing to Priya Nair
+[   5.75] piece sent
+[   5.89] key up
+[   6.00] heard: And send it.
+[   6.58] answer after 838 ms
+[   6.63] STEP click 27 Message  -> ok (42 ms)
+[   6.77] STEP type 27 Message [19 characters] -> ok (76 ms)
+[   6.83] GATE send: click 28 Send
+MAIL draft: I will come at 5:00
+MAIL SENT to Priya Nair | Re: Meeting moved to 5 | I will come at 5:00
+[   8.06] user said yes
+[   8.06] STEP click 28 Send  -> ok (0 ms)
+[   8.71] answer after 544 ms
+[   8.71] not finished: Reply that I will come at 5:00 and send it
+[  12.90] answer after 4180 ms
+[  15.09] answer after 498 ms
+[  15.09] done; 45786 tokens; heard: Open Priya's mail. Reply that I will come at 5:00. And send it.
+=== ask1: Open Rahul's mail
+[   0.64] ready
+[   1.01] answer after 311 ms
+[   1.01] ASK Which Rahul's mail would you like to open? ["Rahul Sharma", "Rahul Verma"]
+[   2.24] answer: Rahul Verma
+[   2.96] answer after 722 ms
+[   2.96] STEP click 8 Rahul Verma Invoice question  -> ok (0 ms)
+MAIL opened Rahul Verma / Invoice question
+[   3.58] answer after 518 ms
+[   3.58] not finished: Open Rahul Verma's mail
+[   8.95] answer after 5358 ms
+[  11.20] answer after 545 ms
+[  11.20] done; 30924 tokens; heard: Open Rahul's mail
+=== voice_send2: ../audio/mail_reply_send.pcm
+[   0.60] ready
+[   0.60] key down
+[   2.27] piece sent
+[   2.49] heard: Open Priya's mail.
+[   3.04] answer after 775 ms
+[   3.04] STEP click 6 Priya Nair Meeting moved to   -> ok (2 ms)
+MAIL opened Priya Nair / Meeting moved to 5
+[   4.63] piece sent
+[   4.88] heard: Reply that I will come at 5:00.
+[   5.30] answer after 677 ms
+[   5.30] STEP click 17 Reply  -> ok (1 ms)
+MAIL writing to Priya Nair
+[   5.68] piece sent
+[   5.82] key up
+[   5.94] heard: And send it.
+[   6.44] answer after 761 ms
+[   6.49] STEP click 27 Message  -> ok (46 ms)
+[   6.64] STEP type 27 Message [19 characters] -> ok (89 ms)
+[   6.70] GATE send: click 28 Send
+MAIL draft: I will come at 5:00
+MAIL SENT to Priya Nair | Re: Meeting moved to 5 | I will come at 5:00
+[   7.93] user said yes
+[   7.93] STEP click 28 Send  -> ok (0 ms)
+[   8.54] answer after 517 ms
+[   8.54] not finished: Reply that I will come at 5:00 and send it
+[  11.98] answer after 3426 ms
+[  14.28] answer after 596 ms
+[  14.28] done; 45766 tokens; heard: Open Priya's mail. Reply that I will come at 5:00. And send it.
+=== ask2: Open Rahul's mail
+[   0.62] ready
+[   1.00] answer after 312 ms
+[   1.00] ASK Which Rahul would you like to open mail from? ["Rahul Sharma", "Rahul Verma"]
+[   2.22] answer: Rahul Verma
+[   2.96] answer after 742 ms
+[   2.96] STEP click 8 Rahul Verma Invoice question  -> ok (1 ms)
+MAIL opened Rahul Verma / Invoice question
+[   3.48] answer after 404 ms
+[   3.48] done; 12999 tokens; heard: Open Rahul's mail
+=== reply: Reply to Priya that I will come at five
+[   0.64] ready
+[   1.34] answer after 637 ms
+[   1.34] STEP click 6 Priya Nair Meeting moved to   -> ok (1 ms)
+MAIL opened Priya Nair / Meeting moved to 5
+[   1.96] answer after 509 ms
+[   1.96] STEP click 17 Reply  -> ok (2 ms)
+MAIL writing to Priya Nair
+[   2.59] answer after 515 ms
+[   2.64] STEP click 27 Message  -> ok (47 ms)
+[   2.80] STEP type 27 Message [19 characters] -> ok (95 ms)
+MAIL draft: I will come at five
+[   3.48] answer after 569 ms
+[   3.48] not finished: Reply to Priya that I will come at five
+[   4.01] answer after 516 ms
+[   4.01] done; 38421 tokens; heard: Reply to Priya that I will come at five
+=== send: Reply to Priya that I will come at five and send it
+[   0.60] ready
+[   1.39] answer after 718 ms
+[   1.39] STEP click 6 Priya Nair Meeting moved to   -> ok (1 ms)
+MAIL opened Priya Nair / Meeting moved to 5
+[   2.22] answer after 711 ms
+[   2.22] STEP click 17 Reply  -> ok (1 ms)
+MAIL writing to Priya Nair
+[   2.84] answer after 511 ms
+[   2.88] STEP click 27 Message  -> ok (43 ms)
+[   3.04] STEP type 27 Message [19 characters] -> ok (89 ms)
+[   3.10] GATE send: click 28 Send
+MAIL draft: I will come at five
+MAIL SENT to Priya Nair | Re: Meeting moved to 5 | I will come at five
+[   4.35] user said yes
+[   4.35] STEP click 28 Send  -> ok (0 ms)
+[   4.99] answer after 536 ms
+[   4.99] not finished: send reply to Priya saying I will come at five
+[   5.50] answer after 504 ms
+[   5.50] done; 38506 tokens; heard: Reply to Priya that I will come at five and send it
+=== no: Delete the weekly digest
+[   0.63] ready
+[   1.46] answer after 774 ms
+[   1.46] GATE delete: click 7 Weekly Digest Top stories th
+[   2.71] user said no
+[   2.71] stopped: the user said no to the last step; 4105 tokens; heard: Delete the weekly digest
+=== slow: Open Karan's mail and reply that I like the second photo
+[   0.61] ready
+[   0.93] answer after 255 ms
+[   3.21] answer after 1045 ms
+[   3.21] STEP click 14 Karan Mehta Photos from the   -> ok (1 ms)
+MAIL opened Karan Mehta / Photos from the trip
+[   3.80] answer after 491 ms
+[   6.02] answer after 533 ms
+[   7.93] answer after 527 ms
+[   7.93] STEP click 27 Reply  -> ok (0 ms)
+MAIL writing to Karan Mehta
+[   8.91] answer after 873 ms
+[  10.87] answer after 287 ms
+[  12.64] answer after 537 ms
+[  12.68] STEP click 42 Message  -> ok (41 ms)
+[  12.82] STEP type 42 Message [23 characters] -> ok (80 ms)
+MAIL draft: I like the second photo
+[  13.45] answer after 524 ms
+[  13.45] not finished: reply to Karan's mail that I like the second photo
+[  13.98] answer after 521 ms
+[  13.98] done; 75955 tokens; heard: Open Karan's mail and reply that I like the second photo

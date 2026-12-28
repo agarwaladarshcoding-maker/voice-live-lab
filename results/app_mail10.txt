@@ -1,0 +1,72 @@
+[   0.73] ready
+[   1.12] answer after 321 ms
+[   1.12] check: ["Rahul Sharma Lunch today at 1", "Rahul Verma Invoice question"]
+[   1.45] answer after 330 ms
+[   1.45] GATE delete: click 5 Rahul Sharma Lunch today at
+MAIL opened Rahul Sharma / Lunch today at 1
+[   2.75] user said yes
+[   2.75] STEP click 5 Rahul Sharma Lunch today at   -> ok (0 ms)
+[   3.22] answer after 365 ms
+[   3.22] GATE delete: click 19 Delete
+MAIL DELETED Rahul Sharma
+[   4.46] user said yes
+[   4.46] STEP click 19 Delete  -> ok (2 ms)
+[   4.87] answer after 303 ms
+[   4.87] STEP click 27 Rahul Verma Invoice question  -> ok (1 ms)
+MAIL opened Rahul Verma / Invoice question
+[   5.26] answer after 279 ms
+[   5.26] GATE delete: click 38 Delete
+MAIL DELETED Rahul Verma
+[   6.48] user said yes
+[   6.48] STEP click 38 Delete  -> ok (0 ms)
+[   6.86] answer after 282 ms
+[   6.86] checking before done
+[   7.28] it started talking; cut off
+[   7.65] answer after 261 ms
+[   7.65] done; 42610 tokens; heard: Delete both mails from Rahul
+[   0.77] ready
+[   0.77] key down
+[   2.75] piece sent
+[   3.01] heard: Delete the Weekly Digest.
+[   3.29] answer after 536 ms
+[   3.29] STEP click 7 Weekly Digest Top stories th  -> ok (1 ms)
+MAIL opened Weekly Digest / Top stories this week
+[   3.36] STEP click Delete   -> that number is not on the newest screen; use the newest list (0 ms)
+[   4.51] piece sent
+[   4.63] key up
+[   4.80] heard: And then open Rahul's mail.
+[   5.72] answer after 1205 ms
+[   5.72] GATE delete: click 19 Delete
+MAIL DELETED Weekly Digest
+[   6.95] user said yes
+[   6.95] STEP click 19 Delete  -> ok (0 ms)
+[   7.39] answer after 345 ms
+[   7.39] ASK Which Rahul's mail would you like to open? ["Rahul Sharma", "Rahul Verma"]
+[   8.61] answer: Rahul Verma
+[   8.98] answer after 372 ms
+[   8.99] STEP click 27 Rahul Verma Invoice question  -> ok (3 ms)
+MAIL opened Rahul Verma / Invoice question
+[   9.44] answer after 336 ms
+[   9.44] checking before done
+[   9.90] it started talking; cut off
+[  10.36] answer after 357 ms
+[  10.36] done; 36875 tokens; heard: Delete the Weekly Digest. And then open Rahul's mail.
+[   0.79] ready
+[   1.71] answer after 849 ms
+[   1.71] STEP click 6 Priya Nair Meeting moved to   -> ok (1 ms)
+MAIL opened Priya Nair / Meeting moved to 5
+[   3.18] answer after 1362 ms
+[   3.19] STEP click 17 Reply  -> ok (3 ms)
+MAIL writing to Priya Nair
+[   3.91] answer after 595 ms
+[   4.03] STEP type 27 Message [19 characters] -> ok (123 ms)
+[   4.10] GATE send: click 28 Send
+MAIL draft: I will come at five
+MAIL SENT to Priya Nair | Re: Meeting moved to 5 | I will come at five
+[   5.31] user said yes
+[   5.31] STEP click 28 Send  -> ok (0 ms)
+[   6.00] answer after 588 ms
+[   6.00] checking before done
+[   6.68] it started talking; cut off
+[   7.38] answer after 593 ms
+[   7.38] done; 47564 tokens; heard: Reply to Priya that I will come at five and send it

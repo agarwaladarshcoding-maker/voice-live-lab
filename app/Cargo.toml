@@ -1,0 +1,23 @@
+[package]
+name = "adaskive"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+tungstenite = { version = "0.24", features = ["native-tls"] }
+native-tls = "0.2"
+serde_json = "1"
+base64 = "0.22"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSObject", "NSArray"] }
+objc2-app-kit = { version = "0.3", features = ["NSResponder", "NSView", "NSEvent"] }
+objc2-core-foundation = "0.3"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+strip = true
+panic = "abort"
+codegen-units = 1

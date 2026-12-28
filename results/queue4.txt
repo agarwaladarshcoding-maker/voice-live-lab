@@ -1,0 +1,47 @@
+n=20 img=false NON_BLOCKING turn0 first=Some(450)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(5379)) [{"do":"click","target":"17"}]
+n=20 img=false NON_BLOCKING turn1 first=Some(671)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(5982)) [{"do":"click","target":"14"}]
+session prompt tokens 11361
+n=20 img=true NON_BLOCKING turn0 first=Some(875)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(6044)) [{"do":"click","target":"17"}]
+n=20 img=true NON_BLOCKING turn1 first=Some(859)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(6647)) [{"do":"click","target":"14"}]
+session prompt tokens 12691
+n=20 img=false BLOCKING turn0 first=Some(578)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(10372)) [{"do":"click","target":"17"}]
+n=20 img=false BLOCKING turn1 first=Some(770)ms ok=true calls=1 steps=1 spoke=1360ms prompt_tok=Some(Number(12140)) [{"do":"click","target":"14"}]
+session prompt tokens 22512
+n=200 img=false NON_BLOCKING turn0 first=Some(730)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(13458)) [{"do":"click","target":"77"}]
+n=200 img=false NON_BLOCKING turn1 first=Some(734)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(22140)) [{"do":"click","target":"35"}]
+session prompt tokens 35598
+n=200 img=true NON_BLOCKING turn0 first=Some(876)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(14121)) [{"do":"click","target":"77"}]
+n=200 img=true NON_BLOCKING turn1 first=Some(1041)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(22803)) [{"do":"click","target":"35"}]
+session prompt tokens 36924
+n=200 img=false BLOCKING turn0 first=Some(809)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(23837)) [{"do":"click","target":"77"}]
+n=200 img=false BLOCKING turn1 first=Some(932)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(38279)) [{"do":"click","target":"35"}]
+session prompt tokens 62116
+n=200 img=false NON_BLOCKING turn2 first=Some(704)ms ok=true calls=1 steps=3 spoke=-0ms prompt_tok=Some(Number(34197)) [{"do":"click","target":"120"},{"do":"type","text":"invoice"},{"do":"press","target":"return"}]
+session prompt tokens 34197
+n=20 img=false NON_BLOCKING turn0 first=Some(720)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(7793)) [{"do":"click","target":"17"}]
+n=20 img=false NON_BLOCKING turn1 first=Some(764)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(8611)) [{"do":"click","target":"14"}]
+session prompt tokens 16404
+n=20 img=false NON_BLOCKING turn0 first=Some(750)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(5379)) [{"do":"click","target":"5"}]
+n=20 img=false NON_BLOCKING turn1 first=Some(650)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(5980)) [{"do":"click","target":"10"}]
+session prompt tokens 11359
+n=20 img=true NON_BLOCKING turn0 first=Some(1096)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(6042)) [{"do":"click","target":"5"}]
+n=20 img=true NON_BLOCKING turn1 first=Some(993)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(6643)) [{"do":"click","target":"10"}]
+session prompt tokens 12685
+n=20 img=false BLOCKING turn0 first=Some(707)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(10371)) [{"do":"click","target":"5"}]
+n=20 img=false BLOCKING turn1 first=Some(776)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(11346)) [{"do":"click","target":"10"}]
+session prompt tokens 21717
+n=200 img=false NON_BLOCKING turn0 first=Some(792)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(13458)) [{"do":"click","target":"98"}]
+n=200 img=false NON_BLOCKING turn1 first=Some(764)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(22140)) [{"do":"click","target":"14"}]
+session prompt tokens 35598
+n=200 img=true NON_BLOCKING turn0 first=Some(1213)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(14125)) [{"do":"click","target":"98"}]
+n=200 img=true NON_BLOCKING turn1 first=Some(1523)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(22807)) [{"do":"click","target":"14"}]
+session prompt tokens 36932
+n=200 img=false BLOCKING turn0 first=Some(686)ms ok=true calls=1 steps=1 spoke=970ms prompt_tok=Some(Number(27092)) [{"do":"click","target":"98"}]
+n=200 img=false BLOCKING turn1 first=Some(841)ms ok=true calls=1 steps=1 spoke=970ms prompt_tok=Some(Number(44602)) [{"do":"click","target":"14"}]
+session prompt tokens 71694
+n=200 img=false NON_BLOCKING turn2 first=Some(539)ms ok=true calls=1 steps=3 spoke=-0ms prompt_tok=Some(Number(34197)) [{"do":"click","target":"44"},{"do":"type","target":"44","text":"invoice"},{"do":"press","target":"return"}]
+session prompt tokens 34197
+n=20 img=false NON_BLOCKING turn0 first=Some(-787)ms ok=true calls=2 steps=1 spoke=-0ms prompt_tok=Some(Number(5433)) [{"do":"click","target":"5"}]
+n=20 img=false NON_BLOCKING turn1 first=Some(-1358)ms ok=false calls=2 steps=2 spoke=-0ms prompt_tok=Some(Number(6124)) [{"do":"click","target":"13"},{"do":"click","target":"10"}]
+session prompt tokens 22810
+QUEUE4 DONE

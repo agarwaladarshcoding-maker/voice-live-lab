@@ -1,0 +1,169 @@
+# Voice agent for the Mac: what the experiments show
+
+28 December 2026. Model: `gemini-4-live`, free tier. All speech was made by the computer's own voices (Samantha and Rishi), which is **cleaner than a real person in a real room**. Mails, names and screens were made up. Samples are small; each table gives the number of runs.
+
+## Short answer
+
+- **Acting while you are still talking works**, if speech is cut at short pauses and the next piece is held back until the last answer has arrived. 28 runs, 60 of 60 steps right.
+- **It is fast.** A step usually happens about 0.7 s after you finish the phrase. One decision takes about 0.3 to 0.5 s.
+- **It must ask before send, delete and pay.** In "Delete the budget file… no, don't", the model asked for the delete 0.6 s after the first phrase, before the "no".
+- **The free limit is the tightest wall**: 65,000 tokens a minute, about 1 to 3 small mail jobs a minute.
+
+## 1. Acting during speech
+
+"Right" counts expected steps that happened. Time is from the end of the phrase to the step.
+
+| Way of sending speech | Runs | Right steps | Middle time | Note |
+|---|---|---|---|---|
+| **Cut at 200 ms quiet, hold the next piece** | 28 | **60/60** | 667 ms (524–1246) | 36 steps mid-speech, 0 repeats |
+| Same, cut at 120 ms | 4 | 13/13 | 618 ms | too few runs to prefer |
+| Almost no pauses, cut at 60 ms | 14 | 25/30 | 544 ms | 14 mid-speech |
+| Almost no pauses, cut at 100 ms | 7 | 13/15 | at the end | no longer acts mid-speech |
+| Google finds the pauses, Samantha | 4 | 8/8 | | 5 mid-speech |
+| Google finds the pauses, Rishi | 7 | 12/15 | | 0 mid-speech |
+| Fixed 0.6 / 1.0 / 1.5 s pieces | 4 each | 2/8, 6/8, 5/8 | | cuts words in half |
+| Everything sent at key release | 4 | 6/8 | ~600 ms after release | first phrase waits up to 5.9 s |
+
+Failures inside the best method: 10 extra steps nobody asked for (4 × pressing return, 2 × an early empty reply, 2 × replying to Priya, 1 search click, 1 "delete notes" after a "no"), and 9 steps taken before the speaker corrected themselves.
+
+**Surprises**
+- Fixed pieces are dangerous, not just worse: "No, don't delete it" was once heard as **"Delete it."**
+- New speech cancels an answer that is still coming. That is why the next piece must wait.
+- The model talks when it wants more words, and speech sent meanwhile is lost. Giving it a silent `wait` tool fixed that.
+- Tool results must be sent as `SILENT`. With `WHEN_IDLE` it repeated itself: 61 repeats in 3 runs, about 133,000 tokens a run.
+
+## 2. How much screen to send
+
+Time from key release to the first step. All picked the right item.
+
+| Sent | Runs | Middle time | Range |
+|---|---|---|---|
+| 20 items as text | 7 | 671 ms | 450–750 |
+| 200 items as text | 4 | 749 ms | 730–792 |
+| 20 items + picture | 4 | 934 ms | 859–1096 |
+| 200 items + picture | 4 | 1127 ms | 876–1523 |
+
+A long list is not much slower, but costs far more: about 13,500 tokens for one click against 5,400. Pictures add about 0.3 s and helped nothing here.
+
+## 3. Staying ready
+
+| Check | Result |
+|---|---|
+| Connect | 103–185 ms; ready in 446–554 ms (10 runs) |
+| Left alone | closed by Google after 120 s |
+| 20 ms of silence every 100 s | stayed open for the full 210 s tested, no billed tokens |
+| Next answer after that | 447 and 483 ms |
+
+## 4. Free limit
+
+It refused us after about 64,700 tokens in 28 s. Each turn costs roughly 3,000 tokens, of which only about 300 are listed. No other limit was met, and the daily limit is unknown.
+
+## 5. The Mac side
+
+| Check | Result |
+|---|---|
+| Reading the front window | 6–32 ms in the lab; 50–120 ms in the app |
+| Listening for real input, 10 min | 95 stop events, 8,010 movements, 2,036 scrolls; none mistaken for ours |
+| Program size | app about 660 KB; lab program used 10.7 MB of memory |
+
+Web pages are **empty on the first look** and fill in after it. The app now looks again.
+
+## 6. The part that does the work
+
+With the words assumed right, on a pretend Mac: a decision takes 305 ms (middle of 157; 9 in 10 under 426 ms).
+
+| Version | Right |
+|---|---|
+| First | 25/28. It guessed between two Rahuls twice |
+| Must list everything that fits before acting | **19/20**. Asked in 8 of 8 unclear cases, 0 needless questions in 8 clear ones |
+
+## 7. The real app
+
+Real clicks and typing in TextEdit and in `testmail/`, a pretend mail page made for this. A script plays the user and clicks the popups 1.2 s after they appear, so times include that waiting.
+
+| Job on the pretend mail page | Build A | Build B (A + cutting off its own talk) |
+|---|---|---|
+| Delete both mails from Rahul | 3/3 | 3/3 |
+| Voice: delete the digest, then open Rahul's mail | 3/3 | **2/3**, once forgot the delete and said "Done" |
+| Voice: open Priya's mail, reply, send | 2/2 | 1/1 |
+| Open Rahul's mail (two Rahuls), must ask | 2/2 | 1/1 |
+| Reply; reply and send; delete with "Don't"; page that loads for 4 s | 4/4 | not run |
+| **Total** | **14/14** | **7/8**, stopped there to fix the miss |
+
+**Build C, the current one, checks "Done" against the app's own record of steps: 18/18.**
+
+| Build C | Right | Time |
+|---|---|---|
+| Delete both mails from Rahul | 5/5 | 7.1–11.1 s |
+| Voice: delete the digest, then open Rahul's mail | 5/5 | 9.2–11.3 s |
+| Voice: open Priya's mail, reply, send | 2/2 | 9.1–9.8 s |
+| Open Rahul's mail, must ask | 2/2 | 3.8 s |
+| Reply, not sent | 1/1 | 3.7 s |
+| Reply and send | 1/1 | 5.1 s |
+| Delete, clicked "Don't" | 1/1 | nothing deleted |
+| Pages that load for 4 s | 1/1 | 12.8 s |
+
+It is one made-up page and the same few sentences, so expect lower numbers on real sites. A mail job used 22,000 to 54,000 tokens, so the free limit allows about 1 to 3 a minute. It still sometimes asks permission just to open a mail it is about to delete. After build C only a local microphone check and a skip for vanished items were added; see `results/app_mail10.txt`.
+
+Logs: `results/app_mail6.txt` (A), `app_mail7_stopped.txt` (B), `app_mail9.txt` (C).
+
+| Other checks | Result |
+|---|---|
+| Voice in TextEdit: open it, new document, type words | right, 2 of 2 full runs |
+| Real key press during a job | stopped at once; mouse movement did not stop it |
+| The user really using the Mac during tests | stopped every time |
+| Talk key and live microphone, on this Mac only | key seen, first sound after 0.11–0.20 s, so words said in that moment are lost. Cutting real speech at pauses **not measured**: first the clip played into the earbuds, then other voices were in the room. |
+| Other voices near the microphone | a real problem: in all 5 local runs, one of them with no clip playing, the first pause was found only after 4 s or more, or never. The app would then act late, and might follow someone else's words |
+| Usual apps set in settings | 7/8, then **8/8** after one fix; 2/8 with nothing set (choice only, nothing opened) |
+
+**What went wrong on the way, and the cure**
+
+| Problem | Cure |
+|---|---|
+| Asked "Message or Send?" when it needed both, then said "Done" without sending | using several items in one plan is not a doubt; it checks itself once before asking the user |
+| A queued click landed where an old item used to be | every click first checks its item is still there |
+| Used numbers from the previous page, where 8 had become "Archive" | numbers are never reused |
+| Forgot the first half of a two-part job and said "Done" | the app gives it the user's words and the list of steps that really happened, and it must compare them before "Done" |
+| Asking it to write down what is left | did not cure the forgetting (1 miss in 3) and made each answer about 0.2 s slower; removed |
+| Talked to itself for 2 to 5 s | cut off at the first sound |
+| Typing with nothing selected would press shortcuts | types only into a selected text field |
+| Web pages empty on the first look | looks again |
+| A test opened `mail.google.com` in the user's browser | test runs are now locked to one app |
+
+## Proven, and not
+
+**Proven on computer speech:** acting mid-speech, speed, keeping the connection open, stopping on real input, the check before deleting.
+
+**Not proven:**
+- a real voice, a noisy room, or holding the key by hand
+- real websites such as Gmail, and pages with hundreds of items
+- long use: battery, an hour-long connection, the daily limit
+- Helium planning ahead or taking over when Live is stuck: **not built**
+
+**Privacy:** in real use, the text of the window in front goes to Google. On the free tier Google may use it to improve its products. Password fields are left out; nothing else is.
+
+## What the codebase should look like
+
+One small Rust program, no framework, one worker thread. This is what `app/` already is:
+
+| File | Job |
+|---|---|
+| `main.rs` | talk key, stop on real input, start-up |
+| `mic.rs` | microphone, only while the key is held |
+| `brain.rs` | connection, cutting and holding speech, the work loop |
+| `screen.rs` | front window as a numbered list, at most 90 items |
+| `hands.rs` | clicks and typing, plus the one fixed safety check |
+| `overlay.rs` | the orb, the pill, the question card, the ring |
+| `settings.rs` | usual apps, own phrases, menu-bar icon |
+
+Rules the experiments point to:
+1. Cut at 200 ms of quiet and hold the next piece. Never cut by the clock.
+2. Every answer is one tool call: `act`, `ask`, `wait` or `finish`. Results go back `SILENT`.
+3. `act` must list everything that fits. If several fit, the app asks.
+4. Send, delete, pay and terminal commands wait for a click, whatever the model says.
+5. Text, not pictures. New session after each job, so old screens don't pile up. Never reuse item numbers.
+   The app, not the model, keeps the record of what was done, and "Done" is checked against it.
+6. While a page loads, watch the screen in the app instead of asking the model again.
+7. Type only into a selected text field, and only in the app that was looked at.
+8. Tag our own input, and stop on everything else except movement and scrolling.
+9. Helium belongs in its own file and process, called only when the loop is stuck.

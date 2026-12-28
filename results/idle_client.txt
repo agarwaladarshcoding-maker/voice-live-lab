@@ -1,0 +1,1 @@
+keep=client every=100s alive=true after=210s then_call=Some(483)ms last={"k":"usageMetadata","t":214079.6,"v":{"promptTokenCount":2779,"promptTokensDetails":[{"modality":"TEXT","tokenCount":266},{"modality":"AUDIO","tokenCount":29}],"responseTokenCount":78,"thoughtsTokenCount":32,"totalTokenCount":2889}}

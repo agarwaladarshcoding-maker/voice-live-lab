@@ -1,0 +1,1 @@
+keep=silence every=100s alive=true after=210s then_call=Some(447)ms last={"k":"usageMetadata","t":214106.1,"v":{"promptTokenCount":2781,"promptTokensDetails":[{"modality":"TEXT","tokenCount":266},{"modality":"AUDIO","tokenCount":30}],"responseTokenCount":75,"thoughtsTokenCount":29,"totalTokenCount":2885}}

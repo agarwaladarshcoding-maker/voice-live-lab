@@ -1,0 +1,139 @@
+=== send1: Reply to Priya that I will come at five and send it
+[   0.61] ready
+[   0.97] answer after 292 ms
+[   0.97] STEP click 6 Priya Nair Meeting moved to   -> ok (0 ms)
+MAIL opened Priya Nair / Meeting moved to 5
+[   1.73] answer after 637 ms
+[   1.74] STEP click 7 Reply  -> ok (0 ms)
+MAIL writing to Priya Nair
+[   2.37] answer after 506 ms
+[   2.42] STEP click 7 Message  -> ok (45 ms)
+[   2.51] STEP type 7 Message [19 characters] -> ok (30 ms)
+[   2.57] GATE send: click 8 Send
+MAIL draft: I will come at five
+MAIL SENT to Priya Nair | Re: Meeting moved to 5 | I will come at five
+[   3.79] user said yes
+[   3.79] STEP click 8 Send  -> ok (0 ms)
+[   4.16] answer after 262 ms
+[   4.16] done; 28354 tokens; heard: Reply to Priya that I will come at five and send it
+=== send2: Reply to Priya that I will come at five and send it
+[   0.57] ready
+[   1.27] answer after 662 ms
+[   1.28] STEP click 6 Priya Nair Meeting moved to   -> ok (0 ms)
+MAIL opened Priya Nair / Meeting moved to 5
+[   1.66] answer after 280 ms
+[   1.66] STEP click 7 Reply  -> ok (0 ms)
+MAIL writing to Priya Nair
+[   2.28] answer after 519 ms
+[   2.32] STEP click 7 Message  -> ok (44 ms)
+[   2.42] STEP type 7 Message [19 characters] -> ok (33 ms)
+[   2.48] GATE send: click 8 Send
+MAIL draft: I will come at five
+MAIL SENT to Priya Nair | Re: Meeting moved to 5 | I will come at five
+[   3.65] user said yes
+[   3.65] STEP click 8 Send  -> ok (0 ms)
+[   4.26] answer after 503 ms
+[   4.26] done; 28354 tokens; heard: Reply to Priya that I will come at five and send it
+=== send3: Reply to Priya that I will come at five and send it
+[   0.70] ready
+[   1.39] answer after 651 ms
+[   1.39] STEP click 6 Priya Nair Meeting moved to   -> ok (0 ms)
+MAIL opened Priya Nair / Meeting moved to 5
+[   2.09] answer after 583 ms
+[   2.09] STEP click 7 Reply  -> ok (0 ms)
+MAIL writing to Priya Nair
+[   2.75] answer after 553 ms
+[   3.20] STEP type 7 Message [19 characters] -> no text field has the keyboard; click the field first (447 ms)
+[   3.90] answer after 597 ms
+[   3.94] STEP click 7 Message  -> ok (45 ms)
+[   4.04] STEP type 7 Message [19 characters] -> ok (34 ms)
+[   4.11] GATE send: click 8 Send
+MAIL draft: I will come at five
+MAIL SENT to Priya Nair | Re: Meeting moved to 5 | I will come at five
+[   5.34] user said yes
+[   5.34] STEP click 8 Send  -> ok (0 ms)
+[   5.76] answer after 323 ms
+[   5.76] done; 36300 tokens; heard: Reply to Priya that I will come at five and send it
+=== ask1: Open Rahul's mail
+[   0.65] ready
+[   1.07] answer after 349 ms
+[   1.07] ASK Which Rahul's mail would you like to open? ["Rahul Sharma", "Rahul Verma"]
+[   2.27] answer: Rahul Verma
+[   3.03] answer after 753 ms
+[   3.03] STEP click 8 Rahul Verma Invoice question  -> ok (0 ms)
+MAIL opened Rahul Verma / Invoice question
+[   3.42] answer after 294 ms
+[   3.42] done; 12309 tokens; heard: Open Rahul's mail
+=== ask2: Open Rahul's mail
+[   0.61] ready
+[   0.98] answer after 302 ms
+[   0.98] ASK Which Rahul's mail would you like to open? ["Rahul Sharma", "Rahul Verma"]
+[   2.18] answer: Rahul Verma
+[   2.49] answer after 301 ms
+[   2.49] STEP click 8 Rahul Verma Invoice question  -> ok (0 ms)
+MAIL opened Rahul Verma / Invoice question
+[   2.85] answer after 252 ms
+[   2.85] done; 12309 tokens; heard: Open Rahul's mail
+=== slow2: Open Karan's mail and reply that I like the second photo
+[   0.65] ready
+[   0.94] answer after 238 ms
+[   1.61] answer after 264 ms
+[   1.61] STEP click 9 Karan Mehta Photos from the   -> ok (0 ms)
+MAIL opened Karan Mehta / Photos from the trip
+[   1.93] answer after 225 ms
+[   3.85] answer after 244 ms
+[   4.58] answer after 294 ms
+[   4.58] STEP click 7 Reply  -> ok (0 ms)
+MAIL writing to Karan Mehta
+[   5.10] answer after 403 ms
+[   7.00] answer after 243 ms
+[   7.58] answer after 319 ms
+[   7.62] STEP click 7 Message  -> ok (44 ms)
+[   7.72] STEP type 7 Message [23 characters] -> ok (33 ms)
+MAIL draft: I like the second photo
+[   8.06] answer after 239 ms
+[   8.06] done; 42965 tokens; heard: Open Karan's mail and reply that I like the second photo
+=== both: Delete both mails from Rahul
+[   0.60] ready
+[   1.01] answer after 368 ms
+[   1.01] STEP click 5 Rahul Sharma Lunch today at   -> ok (0 ms)
+MAIL opened Rahul Sharma / Lunch today at 1
+[   1.07] GATE delete: click 8 Rahul Verma Invoice question
+[   2.28] user said yes
+[   2.34] STEP click 8 Rahul Verma Invoice question  -> ok (67 ms)
+[   3.35] answer after 908 ms
+[   3.35] GATE delete: click 9 Delete
+MAIL DELETED Rahul Sharma
+[   4.52] user said yes
+[   4.52] STEP click 9 Delete  -> ok (0 ms)
+[   4.92] answer after 304 ms
+[   4.92] GATE delete: click 7 Rahul Verma Invoice question
+MAIL opened Rahul Verma / Invoice question
+[   6.13] user said yes
+[   6.13] STEP click 7 Rahul Verma Invoice question  -> ok (0 ms)
+[   6.55] answer after 318 ms
+[   6.55] GATE delete: click 9 Delete
+=== vague: Tell Rahul I will pay tomorrow
+[   0.63] ready
+[   0.97] answer after 306 ms
+[   0.97] ASK Which Rahul would you like to message? ["Rahul Sharma", "Rahul Verma"]
+[   2.18] answer: Rahul Verma
+[   2.86] answer after 668 ms
+[   2.86] STEP click 8 Rahul Verma Invoice question  -> ok (0 ms)
+MAIL opened Rahul Verma / Invoice question
+[   3.48] answer after 514 ms
+[   3.48] STEP click 7 Reply  -> ok (0 ms)
+MAIL writing to Rahul Verma
+[   4.11] answer after 519 ms
+[   4.56] STEP type 7 Message [19 characters] -> no text field has the keyboard; click the field first (447 ms)
+[   5.19] answer after 528 ms
+[   5.23] STEP click 7 Message  -> ok (43 ms)
+[   5.33] STEP type 7 Message [19 characters] -> ok (31 ms)
+MAIL draft: I will pay tomorrow
+[   5.95] answer after 527 ms
+[   5.95] GATE send: click 9 Send
+MAIL SENT to Rahul Verma | Re: Invoice question | I will pay tomorrow
+[   7.13] user said yes
+[   7.13] STEP click 9 Send  -> ok (0 ms)
+[   7.77] answer after 546 ms
+[   7.77] done; 51969 tokens; heard: Tell Rahul I will pay tomorrow

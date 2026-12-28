@@ -1,0 +1,9 @@
+settings | OK  Open my mail -> ['open https://outlook.com [0]', 'open https://outlook.com [0]', 'open https://outlook.com [7]', 'open https://outlook.com [0]', 'open https://outlook.com [7]']
+settings | OK  Open my notes -> ['open Obsidian [0]']
+settings | OK  Play some music -> ['open Spotify [0]']
+settings | OK  Open my work app -> ['open Zed [0]', 'open Zed [0]']
+settings | OK  Open Apple Notes instead of my usual one -> ['open Notes [0]']
+settings | OK  Start my morning -> ['open Zed [0]', 'open Spotify [0]']
+settings | OK  Open YouTube -> ['open https://www.youtube.com [0]']
+settings | OK  Open YouTube in Safari -> ['open https://youtube.com [6]']
+== with settings 8 / 8

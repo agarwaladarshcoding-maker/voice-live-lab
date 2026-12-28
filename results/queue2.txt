@@ -1,0 +1,24 @@
+n=20 img=false NON_BLOCKING turn0 first=Some(729)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(5379)) [{"do":"click","target":"17"}]
+n=20 img=false NON_BLOCKING turn1 first=Some(735)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(5982)) [{"do":"click","target":"10"}]
+n=20 img=false NON_BLOCKING turn2 first=Some(698)ms ok=true calls=1 steps=3 spoke=-0ms prompt_tok=Some(Number(17986)) [{"do":"click","target":"14"},{"do":"type","text":"invoice"},{"do":"press","target":"Return"}]
+n=20 img=false NON_BLOCKING turn3 first=Some(609)ms ok=true calls=1 steps=1 spoke=-0ms prompt_tok=Some(Number(7318)) [{"do":"click","target":"19"}]
+n=20 img=false NON_BLOCKING turn4 first=Some(694)ms ok=true calls=1 steps=2 spoke=-0ms prompt_tok=Some(Number(14421)) [{"do":"click","target":"14"},{"do":"type","text":"hello Priya"}]
+session prompt tokens 51086
+
+CONNECT setup failed: [{"k":"close","t":435.2,"v":[1011,"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: h"]}]
+
+CONNECT setup failed: [{"k":"close","t":289.1,"v":[1011,"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: h"]}]
+
+CONNECT setup failed: [{"k":"close","t":226.1,"v":[1011,"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: h"]}]
+
+CONNECT setup failed: [{"k":"close","t":222.0,"v":[1011,"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: h"]}]
+
+CONNECT setup failed: [{"k":"close","t":289.6,"v":[1011,"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: h"]}]
+
+CONNECT setup failed: [{"k":"close","t":227.5,"v":[1011,"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: h"]}]
+
+CONNECT setup failed: [{"k":"close","t":204.8,"v":[1011,"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: h"]}]
+
+CONNECT setup failed: [{"k":"close","t":201.1,"v":[1011,"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: h"]}]
+
+QUEUE2 DONE

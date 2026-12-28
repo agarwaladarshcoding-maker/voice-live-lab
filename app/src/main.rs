@@ -1,0 +1,77 @@
+//! Hold right Option and talk. The model decides every step; real keys and clicks stop it.
+mod brain; mod ffi; mod hands; mod helper; mod history; mod key; mod mic; mod overlay; mod screen; mod settings; mod window;
+use ffi::*;
+use objc2::{class, msg_send, runtime::AnyObject};
+use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
+
+#[derive(Clone, Debug)] pub enum Cmd { TalkDown, TalkUp, Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings }
+#[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), Ask(String, Vec<String>, bool), Done, Stopped, Problem(String), Level(f32), Ring(Option<CGRect>) }
+
+static STOP: AtomicBool = AtomicBool::new(false);
+/// True while there is something to stop: a job, a queue or a question.
+pub static BUSY: AtomicBool = AtomicBool::new(false);
+static TX: OnceLock<Sender<Cmd>> = OnceLock::new();
+static TAP: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+pub fn stopped() -> bool { STOP.load(SeqCst) }
+pub fn clear_stop() { STOP.store(false, SeqCst) }
+
+pub fn on_main<F: FnOnce() + Send + 'static>(f: F) {
+    extern "C" fn go(c: *mut c_void) { unsafe { let f = Box::from_raw(c as *mut Box<dyn FnOnce() + Send>); f() } }
+    let b: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f)); unsafe { dispatch_async_f(&raw const _dispatch_main_q, Box::into_raw(b) as _, go) }
+}
+pub fn ui(u: Ui) { on_main(move || overlay::show(u)) }
+
+const TALK: i64 = 61; // right Option
+/// Does this real input stop the agent? Movement, scrolling, key-up, our own events and the talk key never do.
+fn stops(ty: u32, tag: i64, key: i64, flags: u64, on_panel: bool) -> bool {
+    if tag == hands::TAG { return false }
+    match ty { 10 => true, 12 => key != TALK && flags & 0x1e0000 != 0 && flags & 0x40 == 0, 1 | 3 | 25 => !on_panel, _ => false }
+}
+extern "C" fn tap(_: *const c_void, ty: u32, e: *mut c_void, _: *mut c_void) -> *mut c_void { unsafe {
+    if ty >= 0xfffffffe { CGEventTapEnable(TAP.load(SeqCst), true); return e }
+    let (tag, key, flags) = (CGEventGetIntegerValueField(e, 42), CGEventGetIntegerValueField(e, 9), CGEventGetFlags(e));
+    let tx = TX.get().unwrap();
+    if ty == 12 && key == TALK && tag != hands::TAG { let _ = tx.send(if flags & 0x40 != 0 { Cmd::TalkDown } else { Cmd::TalkUp }); return e }
+    if !BUSY.load(SeqCst) { return e }
+    let p = CGEventGetLocation(e); let on = matches!(ty, 1 | 3 | 25) && overlay::HOT.lock().unwrap().iter().any(|r| p.x >= r.origin.x && p.x <= r.origin.x + r.size.width && p.y >= r.origin.y && p.y <= r.origin.y + r.size.height);
+    if stops(ty, tag, key, flags, on) { STOP.store(true, SeqCst); let _ = tx.send(Cmd::Stop); }
+    e
+}}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    if args.iter().any(|a| a == "--look") { std::thread::sleep(std::time::Duration::from_millis(opt("--look").and_then(|s| s.parse().ok()).unwrap_or(0))); let t = std::time::Instant::now(); let s = screen::read(); let ms = t.elapsed().as_millis(); if let Some(s) = s { println!("{ms} ms, {} items, {} characters, cut: {}", s.items.len(), s.render().len(), s.cut); if args.iter().any(|a| a == "--show") { println!("{}", s.render()) } } return }
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication]; let _: bool = msg_send![app, setActivationPolicy: 1isize];
+        let (tx, rx) = channel(); TX.set(tx.clone()).ok(); overlay::setup(tx.clone());
+        if args.iter().any(|a| a == "--settings") { window::setup(); window::show(); let _: () = msg_send![app, run]; return }
+        if let Some(d) = opt("--demo") { demo(d); let _: () = msg_send![app, run]; return }
+        for (ok, ask, name) in [(CGPreflightListenEventAccess as unsafe extern "C" fn() -> bool, CGRequestListenEventAccess as unsafe extern "C" fn() -> bool, "Input Monitoring"), (CGPreflightPostEventAccess, CGRequestPostEventAccess, "Accessibility")] { if !ok() && !ask() { eprintln!("Allow {name} in System Settings > Privacy & Security, then start again."); ui(Ui::Problem(format!("Allow {name} in Settings"))) } }
+        let mask = [1, 3, 10, 12, 25].iter().fold(0u64, |m, b| m | 1 << b);
+        let t = CGEventTapCreate(1, 0, 1, mask, tap, ptr::null_mut()); // listen only
+        if t.is_null() { eprintln!("cannot watch the keyboard, so stopping would not work; not starting"); std::process::exit(1) }
+        TAP.store(t as _, SeqCst); CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(ptr::null(), t, 0), kCFRunLoopCommonModes);
+        if !args.iter().any(|a| a == "--mic-check") && opt("--text").is_none() && opt("--pcm").is_none() { window::setup() }
+        let cfg = brain::Cfg { only: opt("--only"), text: opt("--text"), pcm: opt("--pcm"), dry: args.iter().any(|a| a == "--dry"), mic_check: args.iter().any(|a| a == "--mic-check") };
+        std::thread::spawn(move || brain::run(rx, tx, cfg));
+        let _: () = msg_send![app, run];
+    }
+}
+/// Shows one state for a few seconds, for looking at the design.
+fn demo(d: String) {
+    std::thread::spawn(move || {
+        let s = |x: &str| x.to_string();
+        ui(match d.as_str() { "ask" => Ui::Ask(s("I found two Rahuls. Which one?"), vec![s("Rahul Sharma: Lunch today at 1"), s("Rahul Verma: Invoice question")], false), "risk" => Ui::Ask(s("Delete “Weekly Digest”?"), vec![s("Don’t delete"), s("Delete")], true), "work" => Ui::Working(s("Opening Rahul’s mail")), "stop" => Ui::Stopped, "start" => Ui::Starting, "ready" => Ui::Ready, _ => Ui::Listening });
+        if d == "listen" { for i in 0..12 { ui(Ui::Level([0.3, 0.8, 0.5, 1.0][i % 4])); std::thread::sleep(std::time::Duration::from_millis(100)) } }
+        std::thread::sleep(std::time::Duration::from_secs(2)); std::process::exit(0)
+    });
+}
+#[cfg(test)]
+mod tests { use super::*;
+    #[test] fn only_real_keys_and_clicks_stop() {
+        assert!(stops(10, 0, 0, 0, false)); assert!(stops(1, 0, 0, 0, false)); assert!(stops(12, 0, 55, 0x100000, false));
+        for t in [5, 6, 22, 2, 11] { assert!(!stops(t, 0, 0, 0, false)) }
+        assert!(!stops(10, hands::TAG, 0, 0, false)); assert!(!stops(1, hands::TAG, 0, 0, false)); assert!(!stops(12, 0, TALK, 0x80040, false)); assert!(!stops(1, 0, 0, 0, true)); assert!(!stops(12, 0, 55, 0, false));
+    }
+}
