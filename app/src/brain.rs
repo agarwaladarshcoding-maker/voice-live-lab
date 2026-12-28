@@ -547,7 +547,7 @@ impl Brain {
             if hands::deletes(&what, &target, &scr) { settle_first = true }
             // On a page: whose basket, order or booking is it? Nobody's: stop. Signing in, passwords and codes are always the user's.
             let pressed = matches!(what.as_str(), "click" | "double click") && !scr.url.is_empty(); let own = pressed && item.is_some_and(|x| shop::personal(&x.role, &x.label)); let basket = pressed && item.is_some_and(|x| shop::adds(&x.label));
-            let sign = pressed && item.is_some_and(|x| matches!(x.role.as_str(), "button" | "link") && shop::signs_in(&x.label)) && scr.items.iter().any(|i| i.role == "field" && shop::secret_field(&i.label, &i.value));
+            let sign = pressed && item.is_some_and(|x| matches!(x.role.as_str(), "button" | "link") && shop::signs_in(&x.label)) && scr.items.iter().any(|i| i.role == "field" && shop::secret_field(&i.label, &i.value)) || pressed && item.is_some_and(|x| shop::one_click_sign_in(&x.label));
             let who = if own { self.scr = Some(scr); let a = self.account(); scr = self.scr.take().unwrap_or(Screen::none()); a } else { Account::Unknown };
             if own { self.deal.mine = true } if sign || own && who == Account::Out && !self.deal.guest { self.scr = Some(scr); return self.signed_out() }
             if let (true, Account::Unknown, false, Some(n)) = (own && !self.deal.guest, &who, self.deal.who, scr.items.iter().position(|x| shop::profile(&x.role, &x.label))) {
@@ -563,6 +563,7 @@ impl Brain {
             // Before money: what, how much, whose account, read from the page itself. The yes counts only for exactly that; if the page has changed since, it is asked again.
             let money = if (kind == Some("pay") || vague) && scr.pid != 0 && matches!(what.as_str(), "click" | "double click" | "press" | "type" | "fill") { let thing = if name.is_empty() { format!("{what} {}", target.chars().take(40).collect::<String>()) } else { format!("“{name}”") }; self.scr = Some(scr); let l = self.page_lines(); let a = self.account(); scr = self.scr.take().unwrap_or(Screen::none());
                 if vague && shop::checkout(&scr.url, l.iter().map(String::as_str)) { kind = Some("pay") } (kind == Some("pay")).then(|| shop::question(&thing, &self.deal, &self.heard, &a, &l)) } else { None };
+            if kind == Some("pay") && self.deal.taken && !allowed && shop::only_basket(&self.heard) { self.log("only the basket was asked for; not going on to the till"); note = "Not done, and not wanted: the user asked only for the basket. Compare the basket with their words and call finish.".into(); self.scr = Some(scr); break }
             let said_yes = allowed; let allowed = allowed && money.as_ref().is_none_or(|m| *m == self.deal.asked); if said_yes && !allowed && i == 0 { self.log("the page has changed since the yes; asking again") } let item = scr.at(&target);
             if let (Some(kind), false) = (kind, allowed && i == 0) {
                 let short: String = target.chars().take(90).collect(); let thing = if what == "run" { short } else if name.is_empty() { format!("{what} {short}") } else { format!("“{name}”") };

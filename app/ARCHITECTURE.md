@@ -41,9 +41,22 @@ Example: "Go over the Tata Motors stock and tell me yes or no. Also compare it w
 
 While only researchers work, the user can go on using the Mac; escape stops it. During real steps any key or click stops it.
 
+## Shops and bookings
+
+All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the model only chooses.
+
+1. **Is the page ready?** After each step the app watches the page itself. It waits while the browser says it is loading, while the old page still stands under the new address (up to 15 s), while the page shows "Loading…" or "Please wait" (up to 20 s), while only its frame is there (up to 6 s), and as long as it still changes (up to 8 s; digits do not count, because of clocks). The pill says "Waiting for …". After that the model is told what is still missing.
+2. **What is in the way?** Cookie boxes (only with "reject" or "necessary", never "accept"), app offers, newsletters and "close ad" are closed after a step.
+3. **Whose account?** Read from the page: "Hello, Asha", "Sign out", or "Sign in". If a site has only a "Profile" button, the app opens it, reads, and goes back. Before the basket, orders and bookings: nobody signed in means stop, and the user signs in. If the page says nothing, it goes on and the question says "not shown on this page".
+4. **Notepad.** Item, price, size, date and delivery of the thing chosen. The page itself has the last word on the price. The same thing is not put into the basket twice in one job.
+5. **Before "Done"** the last page is compared with the notepad and the user's words ("under 2000 rupees", "5 January"). Anything different is told to the user. "In the basket" is only said when a basket was seen.
+6. **Before money** the fixed question shows item, date, total and account as they stand on the page. The yes counts only for exactly that: if the page has changed since, it asks again.
+
 ## Guards, in plain code
 
-- Asks first: paying, giving access, a password, gone for good. Questions wait until the user has finished talking.
+- Asks first: paying, giving access, gone for good. Questions wait until the user has finished talking.
+- Asks before everything that spends money or binds, whatever the model says: "Place order", "Buy now", "Proceed to pay", "Confirm booking", "Reserve", "Book now", "Start free trial" and the like, also in Hindi, also as a link or plain text, also when Return would press it or a web address would do it. "Continue" or "Confirm" counts too on a page with an order total.
+- Never types into fields for passwords, codes (OTP, CVV, UPI PIN) or card numbers, and never presses "Sign in" there or "Continue with Google". An Indian "PIN code" (postal code) is fine.
 - Refused, with the better way: `kill`, closing without saving, commands hidden inside `osascript`.
 - Commands cannot read keys and passwords or make themselves start by themselves.
 - Never overwrites a file. Deleting means the Bin.
@@ -61,7 +74,7 @@ While only researchers work, the user can go on using the Mac; escape stops it. 
 
 ## Files
 
-`brain.rs` connection, work loop, big jobs. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `screen.rs` reading the window. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
+`brain.rs` connection, work loop, big jobs. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `screen.rs` reading the window. `shop.rs` prices, account, buttons that bind, the notepad. `hidden.rs` only for tests. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
 
 ## Known limits
 
@@ -69,4 +82,14 @@ While only researchers work, the user can go on using the Mac; escape stops it. 
 - `agy` loads the user's own tool servers too; one of them sometimes makes it fail at the start, which is why there is a second try.
 - The live words come from Gemini after each pause, not letter by letter.
 - Earbuds need about 0.7 s before the microphone gives sound. Their mute is separate for music and for talking, so they are muted only after the switch.
-- Missing: working in drawing apps, knowing which account is signed in, waiting minutes for something, buying steps on slow shops.
+- Missing: working in drawing apps, waiting minutes for something.
+- Shops: a list that opens as a menu (choosing a size or date from a drop-down) and calendars are not specially handled. The signs for account and buttons are English, a few Hindi. Only one thing is compared at the end when several were put into the basket.
+
+## Testing shops without disturbing the user
+
+`tests/pages.py` runs the real app and the real model on `tests/store.py` (a pretend shop and bus site) in a small browser that stands outside the screen (`tests/hidden.swift`). No real mouse or keyboard event is sent, so it can run while the Mac is in use. The helper (`agy`) is off there.
+
+    swiftc -O tests/hidden.swift -o $S/hidden
+    S=... python3 tests/pages.py out.json app/dist/Adaskive.app/Contents/MacOS/Adaskive 3
+
+What it cannot show: Chrome and Safari themselves, real clicks and typing, and the picture on the screen.

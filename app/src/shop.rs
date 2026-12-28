@@ -34,6 +34,8 @@ pub fn account<'a>(items: impl Iterator<Item = (&'a str, &'a str)>) -> Account {
 pub fn sign_in_page<'a>(mut items: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> bool { items.any(|(role, label, value)| role == "field" && value == "(hidden)" || role == "heading" && { let w = words(label); w.len() <= 5 && SIGN_IN[..5].iter().any(|p| has_words(&w, p)) }) }
 /// A button that signs in. The user does that, never the app.
 pub fn signs_in(label: &str) -> bool { let w = words(label); w.len() <= 7 && (SIGN_IN.iter().any(|p| has_words(&w, p)) || has_words(&w, "continue with") || w.len() <= 2 && ["continue", "next", "verify", "submit"].iter().any(|p| has_words(&w, p))) }
+/// "Continue with Google": signs in with one click, without a password.
+pub fn one_click_sign_in(label: &str) -> bool { let w = words(label); w.len() <= 6 && ["google", "apple", "facebook", "microsoft", "truecaller", "passkey"].iter().any(|p| w.iter().any(|x| x == p)) && ["sign in", "log in", "login", "signin", "continue with", "sign up"].iter().any(|p| has_words(&w, p)) }
 /// A field for a password, a code sent to the phone, or a card. "PIN code" is the postal code in India and is fine.
 pub fn secret_field(label: &str, value: &str) -> bool {
     if value == "(hidden)" { return true } let w = words(label); let any = |l: &[&str]| l.iter().any(|p| has_words(&w, p));
@@ -73,6 +75,8 @@ pub fn in_basket(url: &str, lines: &[String]) -> bool { segments(url).iter().any
 pub fn profile(role: &str, label: &str) -> bool { matches!(role, "link" | "button") && ["profile", "account", "my account", "my profile", "your account", "user account", "user profile", "account menu", "user menu", "profile menu"].contains(&words(label).join(" ").as_str()) }
 /// Is this job about the user's own things, so that it matters who is signed in?
 pub fn own_job(said: &str) -> bool { wants_all(said) || words(said).iter().any(|x| matches!(x.as_str(), "my" | "basket" | "cart" | "orders" | "bookings" | "tickets" | "wishlist")) }
+/// Only the basket was asked for, so the way to the till is not taken.
+pub fn only_basket(said: &str) -> bool { let w = words(said); !wants_all(said) && !w.iter().any(|x| matches!(x.as_str(), "checkout" | "pay")) && !has_words(&w, "check out") }
 /// Does the user want it bought or booked, not only put aside?
 pub fn wants_all(said: &str) -> bool { let w = words(said); w.iter().any(|x| matches!(x.as_str(), "buy" | "book" | "order" | "reserve" | "purchase")) && !["don t", "do not", "stop before", "only put"].iter().any(|p| has_words(&w, p)) }
 /// Steps that belong to one person: their basket, their orders, an order, a booking.
@@ -188,6 +192,7 @@ mod tests { use super::*;
         assert_eq!(a(&[("link", "Hello, Asha Rao")]), name("Asha Rao")); assert_eq!(a(&[("link", "Hello, asha Account & Lists")]), name("asha")); assert_eq!(a(&[("button", "Google Account: Asha Rao (a@b.c)")]), name("Asha Rao")); assert_eq!(a(&[("link", "Sign out")]), name(""));
         assert_eq!(a(&[("link", "Hello, sign in Account & Lists")]), Account::Out); assert_eq!(a(&[("link", "Login")]), Account::Out); assert_eq!(a(&[("text", "Hello, sign in")]), Account::Out); assert_eq!(a(&[("link", "Hi, Asha"), ("link", "Log in to another account")]), name("Asha"));
         for t in ["Hi there", "Hi, how can we help you?", "Welcome to our shop", "Hello world"] { assert_eq!(a(&[("text", t)]), Account::Unknown, "{t}") } assert_eq!(a(&[("text", "You can sign in later")]), Account::Unknown);
+        assert!(one_click_sign_in("Continue with Google")); assert!(one_click_sign_in("Sign in with Apple")); assert!(!one_click_sign_in("Google Pixel 10"));
         assert!(profile("button", "Profile")); assert!(!profile("link", "Delete my account")); assert!(!profile("text", "Profile"));
         assert!(sign_in_page([("field", "Password", "(hidden)")].into_iter())); assert!(sign_in_page([("heading", "Sign in", "")].into_iter())); assert!(!sign_in_page([("link", "Sign in", "")].into_iter()));
     }
@@ -212,7 +217,7 @@ mod tests { use super::*;
     }
     #[test] fn the_basket_must_be_seen() {
         assert!(in_basket("https://x.in/basket", &[])); assert!(in_basket("https://x.in/gp/cart/view.html", &[])); assert!(in_basket("https://x.in/p/1", &l(&["Added to cart"]))); assert!(!in_basket("https://x.in/p/1", &l(&["Kora shoes", "Please choose a size first.", "Add to basket"]))); assert!(!in_basket("https://x.in/p/1", &l(&["Your basket is empty."])));
-        assert!(wants_all("Book me a bus")); assert!(!wants_all("Put it into the basket")); assert!(!wants_all("fill the cart but do not order"));
+        assert!(only_basket("Put the shoes into my basket")); assert!(!only_basket("Put it into the basket and go to checkout")); assert!(!only_basket("Buy the shoes")); assert!(wants_all("Book me a bus")); assert!(!wants_all("Put it into the basket")); assert!(!wants_all("fill the cart but do not order"));
         let mut d = Deal::default(); d.note(&serde_json::json!({"item": "Kora shoes", "price": "₹1,839"})); assert!(d.wrong("", &l(&["Kora shoes ₹1,799", "Order total: ₹1,839"])).is_empty()); // it noted the total
     }
     #[test] fn days() { for s in ["5 January", "Jan 5th", "Tue, 5 Jan 2027", "05/01/2027", "2027-01-05"] { assert_eq!(dates(s), vec![(5, 1)], "{s}") } assert!(dates("Mark 5 items").is_empty()); assert!(dates("It may rain").is_empty()) }
