@@ -1,14 +1,19 @@
 //! When to stop trying and find out how it is done: counts the steps that led nowhere, and says what comes next.
-//! A picture and Google first, then Google Images, then an AI, then agy, then the user.
+//! A loop, as a person does it: search, read until something answers it, try it, look whether it worked; if not, search again with better words.
+//! The loop ends after 10 searches or 10 minutes. Then agy, then the user.
 use crate::screen::Screen;
 use std::{collections::VecDeque, hash::{Hash, Hasher}};
 
-#[derive(Clone, Copy, PartialEq, Debug)] pub enum Level { Google, Images, Ai, Agy, User }
+#[derive(Clone, Copy, PartialEq, Debug)] pub enum Level { Google, Ai, Images, Forums, Agy, User }
+use Level::{Ai, Forums, Google, Images};
+const ORDER: [Level; SEARCHES] = [Google, Google, Ai, Images, Google, Forums, Google, Ai, Google, Google];
+/// The end of the loop: this many searches, or this much time since the first one. How many pages are read is not limited.
+pub const SEARCHES: usize = 10; const LONG: std::time::Duration = std::time::Duration::from_secs(600);
 /// This many steps without any effect, and it stops trying by itself. After help it needs fewer: the help was wrong.
 const FIRST: u32 = 3; const LATER: u32 = 2;
 
 #[derive(Default)]
-pub struct Habit { misses: u32, good: u32, helped: u32, seen: VecDeque<u64>, /** The question must be looked up now; steps wait until then. */ pub must: bool, /** How often a step was refused because of that. */ pub refused: u32, /** What was searched, in the words for the search engine. */ pub asked: String, /** The steps that were found. */ pub how: String, /** Every kind of search it has done. */ kinds: Vec<String> }
+pub struct Habit { misses: u32, good: u32, seen: VecDeque<u64>, /** The question must be looked up now; steps wait until then. */ pub must: bool, /** How often a step was refused because of that. */ pub refused: u32, /** What was searched, in the words for the search engine. */ pub asked: String, /** The steps that were found. */ pub how: String, /** Every search so far, as sorted words. */ searches: Vec<String>, /** Pages read. */ pub pages: usize, since: Option<std::time::Instant>, agy: u32 }
 
 /// What a screen shows, without digits (clocks, counters) and without the keyboard focus.
 pub fn shape(s: &Screen) -> u64 {
@@ -25,36 +30,43 @@ impl Habit {
         let back = same_page && !still && self.seen.iter().rev().skip(1).any(|x| *x == now);
         if self.seen.back() != Some(&now) { self.seen.push_back(now); if self.seen.len() > 12 { self.seen.pop_front(); } }
         if failed || still || back { self.misses += 1; self.good = 0 } else { self.good += 1; if self.good >= 4 { self.good = 0; self.misses = self.misses.saturating_sub(1) } }
-        self.misses >= if self.helped == 0 { FIRST } else { LATER }
+        self.misses >= if self.searches.is_empty() { FIRST } else { LATER }
     }
     pub fn misses(&self) -> u32 { self.misses }
     /// Nothing was looked up yet.
-    pub fn untried(&self) -> bool { self.helped == 0 }
-    /// The next kind of help; each comes once, agy twice.
+    pub fn untried(&self) -> bool { self.searches.is_empty() }
+    pub fn searches(&self) -> usize { self.searches.len() }
+    /// May it still search, or is it time for agy?
+    pub fn may_search(&self) -> bool { self.searches.len() < SEARCHES && self.since.is_none_or(|t| t.elapsed() < LONG) }
+    /// What comes next: Google again and again, between it an AI, pictures and forums; when the loop is over, agy twice, then the user.
     pub fn next(&mut self) -> Level {
-        self.misses = 0; self.good = 0; self.refused = 0; self.must = false; self.seen.clear(); self.helped += 1;
-        match self.helped { 1 => Level::Google, 2 => Level::Images, 3 => Level::Ai, 4 | 5 => Level::Agy, _ => Level::User }
+        self.fresh(); if self.may_search() { return ORDER[self.searches.len()] } self.agy += 1; if self.agy <= 2 { Level::Agy } else { Level::User }
     }
-    /// It looked something up by itself: that counts as the first help.
-    pub fn looked(&mut self) { if self.helped == 0 { self.helped = 1 } self.misses = 0; self.must = false; self.refused = 0 }
-    /// May this kind of search be done once more? A new start forgets the old searches, so without this it could ask the same thing for ever.
-    pub fn may_ask(&mut self, kind: &str) -> bool { self.kinds.push(kind.into()); self.kinds.iter().filter(|k| *k == kind).count() <= 2 && self.kinds.len() <= 8 }
-    /// It goes on asking although it was refused.
-    pub fn hopeless(&self) -> bool { self.kinds.len() > 10 }
+    /// For tests: straight to agy.
+    pub fn skip(&mut self) { while self.searches.len() < SEARCHES { self.searches.push(String::new()) } }
+    fn fresh(&mut self) { self.misses = 0; self.good = 0; self.refused = 0; self.must = false; self.seen.clear() }
+    /// A search begins. False when the very same one was done already; it counts all the same, so that asking in circles ends too.
+    pub fn search(&mut self, kind: &str, q: &str) -> bool {
+        self.fresh(); self.since.get_or_insert_with(std::time::Instant::now); let q = q.to_lowercase(); let mut w: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !matches!(*w, "" | "how" | "to" | "in" | "on" | "the" | "a" | "an" | "of" | "for" | "do" | "i" | "is")).collect(); w.sort(); w.dedup();
+        let key = format!("{kind} {}", w.join(" ")); let new = !self.searches.contains(&key); self.searches.push(key); new
+    }
     /// For the user: what was tried besides the steps.
-    pub fn tried(&self) -> &'static str { match self.helped { 0 => "", 1 => "Google", 2 => "Google and Google Images", 3 => "Google, Google Images and an AI", _ => "Google, Google Images, an AI and the helper" } }
+    pub fn tried(&self) -> String {
+        let n = self.searches.iter().filter(|s| !s.is_empty()).count(); let mut t = vec![]; if n > 0 { t.push(format!("{n} search{}", if n == 1 { "" } else { "es" })) } if self.pages > 0 { t.push(format!("{} page{}", self.pages, if self.pages == 1 { "" } else { "s" })) } if self.agy > 0 { t.push("the helper".into()) } t.join(", ")
+    }
 }
 /// Without what stands in quotes: a message that is read out may say "there is no milk".
 fn unquoted(s: &str) -> String { let mut inside = false; s.chars().filter(|c| { let q = matches!(c, '"' | '“' | '”'); if q { inside = !inside } !inside && !q }).collect() }
 /// It says that it cannot do it. Then it must have looked up how first.
-pub fn gives_up(answer: &str) -> bool { let l = format!(" {} ", unquoted(answer.split("<ctrl").next().unwrap_or("")).to_lowercase().replace('’', "'")); ["couldn't", "could not", "can't ", "cannot", "unable to", "not able to", "not possible", "don't know how", "no way to", "wasn't able", "was not able", "doesn't support", "does not support", "there are no ", "there is no ", "there isn't", "there aren't", "not available", "isn't available", "aren't available", "unavailable", "require a subscription", "requires a subscription", "needs a subscription", "need a subscription", "could find no", "did not find", "didn't find", "did not work", "didn't work", "no results", "failed to", "no visible"].iter().any(|k| l.contains(k)) }
+pub fn gives_up(answer: &str) -> bool { let l = format!(" {} ", unquoted(answer.split("<ctrl").next().unwrap_or("")).to_lowercase().replace('’', "'")); ["couldn't", "could not", "can't ", "cannot", "unable to", "not able to", "not possible", "don't know how", "no way to", "wasn't able", "was not able", "doesn't support", "does not support", "not supported", "there are no ", "there is no ", "there isn't", "there aren't", "not available", "isn't available", "aren't available", "unavailable", "require a subscription", "requires a subscription", "needs a subscription", "need a subscription", "could find no", "did not find", "didn't find", "did not work", "didn't work", "no results", "failed to", "no visible"].iter().any(|k| l.contains(k)) }
 
 #[cfg(test)]
 mod tests { use super::*;
     #[test] fn three_misses_then_help() {
         let mut h = Habit::default(); assert!(!h.step(false, true, true, 1)); assert!(!h.step(true, false, true, 2)); assert!(h.step(false, true, true, 2));
-        assert_eq!(h.next(), Level::Google); assert!(!h.step(false, true, true, 2)); assert!(h.step(false, true, true, 2));
-        assert_eq!([h.next(), h.next(), h.next(), h.next(), h.next(), h.next()], [Level::Images, Level::Ai, Level::Agy, Level::Agy, Level::User, Level::User]);
+        assert_eq!(h.next(), Level::Google); h.search("Web", "a"); assert!(!h.step(false, true, true, 2)); assert!(h.step(false, true, true, 2));
+        let mut all = vec![]; for i in 0..9 { all.push(h.next()); h.search("Web", &format!("b{i}")); } assert_eq!(all, ORDER[1..]);
+        assert_eq!([h.next(), h.next(), h.next(), h.next()], [Level::Agy, Level::Agy, Level::User, Level::User]);
     }
     #[test] fn opening_and_closing_menus_is_no_progress() {
         let mut h = Habit::default(); for (now, stuck) in [(1, false), (2, false), (1, false), (3, false), (1, false), (4, false), (1, true)] { assert_eq!(h.step(false, false, true, now), stuck, "{now}") }
@@ -62,6 +74,6 @@ mod tests { use super::*;
     }
     #[test] fn work_that_goes_on_is_not_disturbed() { let mut h = Habit::default(); for i in 0..60 { assert!(!h.step(i % 6 == 0, false, false, i)) } }
     #[test] fn some_steps_work_without_a_sign() { assert!(shows("click", "3")); assert!(shows("press", "Return")); for (w, t) in [("press", "cmd+s"), ("menu", "File > Save"), ("run", "ls"), ("type", ""), ("scroll", "down")] { assert!(!shows(w, t), "{w}") } }
-    #[test] fn the_same_search_ends() { let mut h = Habit::default(); assert!(h.may_ask("Ai") && h.may_ask("Ai") && !h.may_ask("Ai")); assert!(h.may_ask("Web")); assert!(!h.hopeless()); for _ in 0..7 { h.may_ask("Ai"); } assert!(h.hopeless() && !h.may_ask("Images")) }
+    #[test] fn the_same_search_is_known() { let mut h = Habit::default(); assert!(h.untried() && h.search("Web", "How to delete a message in WhatsApp")); assert!(!h.search("Web", "delete message whatsapp")); assert!(h.search("Images", "delete message whatsapp")); assert!(h.may_search()); for _ in 0..7 { h.search("Web", "x"); } assert!(!h.may_search()); h.pages = 7; assert_eq!(h.tried(), "10 searches, 7 pages") }
     #[test] fn giving_up_is_noticed() { for t in ["I couldn’t find the delete button.", "It is not possible to edit it.", "I can't do that.", "There are no official platforms offering the latest One Piece episodes for free."] { assert!(gives_up(t), "{t}") } for t in ["The message is deleted.", "Ravi wrote: see you at 5.", "Ravi wrote “there is no milk”."] { assert!(!gives_up(t), "{t}") } }
 }

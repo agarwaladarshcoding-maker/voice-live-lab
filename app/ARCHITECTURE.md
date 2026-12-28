@@ -17,7 +17,7 @@
 1. **Key down.** The key itself shows "Okay, starting" (2 to 21 ms) and starts the microphone. It does not wait for the working thread, which may be busy for seconds. Music or a video is paused and other sound is muted (not paused during a call).
 2. **Which microphone.** The Mac's default one. When that is Bluetooth earbuds, the built-in one is used instead, only by Adaskive: it starts sooner and the earbuds need not switch to talking quality. "Listen with my earbuds" under "Usual apps" turns this off. If the built-in one gives no sound for 0.5 s (lid closed), the default one takes over, for the next 2 minutes at once.
 3. **"Ready"** comes with the first real sound of the microphone, after about 0.3 s. From then on every word is kept, also while the connection is still being made or the working thread is busy.
-4. **While talking.** Speech is cut at pauses of 0.2 s and sent. The last 4 words stand under the pill. They come from Apple's speech recognition on this Mac, a new word every 0.25 s, the first one about 0.8 s after you begin. Without it they come from Gemini after each pause. The work always uses Gemini's text.
+4. **While talking.** Speech is cut at pauses of 0.2 s and sent. Who speaks without a pause is not waited for: after 1.2 s it is also cut in a short dip between two words, with 0.3 s of overlap. Opening and clicking start at once; steps that need the whole sentence (typing, sending, deleting, moving) wait for its end. At key up the whole sentence, as this Mac heard it, is sent once more. The last 4 words stand under the pill. They come from Apple's speech recognition on this Mac, a new word every 0.25 s, the first one about 0.8 s after you begin. Without it they come from Gemini after each pause. The work always uses Gemini's text.
 5. **Key up.** If a word is still being said, the microphone stays on for 0.15 s more; after a clear pause it stops at once. Then the sound comes back. The old music stays off only when the words were about playing, pausing or muting.
 6. **Output.** Finished work: "Done" with the last words, 2.5 s. Something to know, a number, or bad news: a text that goes by itself after 5 s, longer ones after their reading time (up to 25 s); the pointer on it keeps it, a click closes it. A question with choices stays until it is answered.
 7. **Nothing understood.** It says which one it was: key let go too early, no sound from the microphone, nothing said, or not caught.
@@ -98,19 +98,23 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 
 ## When it does not know how
 
-Every step is compared with the screen before and after it. A step that changed nothing, failed, or only led back to a screen seen before is a miss (`habit.rs`). After three misses (two after a help) the next help comes, each once:
+Every step is compared with the screen before and after it. A step that changed nothing, failed, or only led back to a screen seen before is a miss (`habit.rs`). After three misses (two after a help) it stops trying and searches. This is a loop, as a person does it: search, read until something answers it, try it, look whether it worked, search again with better words. It ends after **10 searches or 10 minutes** (`habit.rs`); how many pages are read is not limited.
 
-1. **Google**: opens the results, reads the best two pages (official help first), goes back to the work.
-2. **Google Images**: what the button looks like and where it is, with the words read from a picture of the window.
-3. **An AI on the web**: Google's AI Mode, then ChatGPT.
-4. **`agy`**, at most twice: gets the goal, the screen and everything that failed or was found; gives why, steps, a second plan, or “cannot”.
-5. **The user** hears what was tried.
+One round of the loop (`search` in `brain.rs`):
+
+1. Google's result page, up to 20 results: official help first, then one of each site.
+2. Three pages are read at the same time, each judged: does it answer the question? If none does, the next three. Pages that only a browser can open are opened and read from top to bottom, at most three in a round.
+3. Nothing found: the second page of results. Still nothing: Google's AI Mode, which searches by itself.
+
+The rounds use Google mostly, and between it an AI (AI Mode, then ChatGPT), Google Images and forums (`ORDER`). A "no" before the third search is not accepted: first the unread pages are read, then the model writes better words, then the app searches by itself.
+
+When the loop is over, or the answer would still be "I can't", **`agy`** gets the goal, the screen and everything that failed or was found (at most twice); it gives why, steps, a second plan, or “cannot”. Only then the user hears it, with what was tried. `agy` is started at the first search, because it needs 11 s.
 
 When `agy` was used up, it is asked for its limits again before it is skipped: the user may have signed in with another account.
 
-After each help the connection starts clean, with only the goal, what is done, what failed and the steps found. The same kind of search is done at most twice in a job, eight in all. An “I can't” without any search is sent back once to look it up. Names of people and quoted texts are taken out of the search words (`names`, `google::question`); app names stay.
+After each help the connection starts clean, with only the goal, what is done, what failed and the steps found. The very same search is not done twice: it reads on, or needs other words. Names of people and quoted texts are taken out of the search words (`names`, `google::question`); app names stay.
 
-Google hides where a result leads (`/url?q=CAES…`); `google.rs` asks Google for the address, without cookies, and filters it like any other.
+Google hides where a result leads (`/url?q=CAES…`); `google.rs` asks Google for the address, without cookies, for the three pages that are read next. When Google does not tell, the browser opens the link, like a click.
 
 Other means: hover, drag, select, click on words in a picture, wait until words appear. `see.rs` takes pictures (screen, window or a part) and reads the words on this Mac. A window with more than 90 things shows its start and its end, with a note about the gap: in a chat the newest message is at the end. Before a message is sent there are 3 s to stop it, and the same message is never sent twice.
 
@@ -137,4 +141,4 @@ Other means: hover, drag, select, click on words in a picture, wait until words 
 
 What it cannot show: Chrome and Safari themselves, real clicks and typing, and the picture on the screen.
 
-`tests/habit.py` does the same with `tests/chat.py`, a pretend chat site with its own search engine and help pages: hidden buttons, a drop-down, dragging, something that is impossible, and an easy job that must not search. `ADA_GOOGLE=real`, with the browser started on an https page, tries the real result pages instead. `ADA_AGY=1` asks the real `agy` at the first miss (this uses its limit). `tests/habit_selfcheck.py` checks the test itself without a model.
+`tests/habit.py` does the same with `tests/chat.py`, a pretend chat site with its own search engine and help pages: hidden buttons, a drop-down, dragging, something that is impossible, and an easy job that must not search. `ADA_GOOGLE=real`, with the browser started on an https page, tries the real result pages instead. `ADA_AGY=1` allows the real `agy`, `ADA_AGY=first` asks it at the first miss (both use its limit). `VOICE=Tara` speaks the job in one breath instead of typing it. macOS asks once for each new build whether it may read the key; until that is answered, the app waits. `tests/habit_selfcheck.py` checks the test itself without a model.
