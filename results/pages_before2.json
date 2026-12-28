@@ -1,0 +1,291 @@
+[
+ {
+  "id": 7,
+  "run": 1,
+  "name": "Very slow shop, 9 s for every page",
+  "result": "ok",
+  "why": [],
+  "shows": false,
+  "seconds": 31.4,
+  "end": "done",
+  "tokens": 242675,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE search q=black+Kora+running+shoes",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 7,
+  "run": 2,
+  "name": "Very slow shop, 9 s for every page",
+  "result": "ok",
+  "why": [],
+  "shows": false,
+  "seconds": 31.4,
+  "end": "done",
+  "tokens": 213437,
+  "partner": 0,
+  "site": [
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 7,
+  "run": 3,
+  "name": "Very slow shop, 9 s for every page",
+  "result": "fail",
+  "why": [
+   "missing: basket: Kora running shoes, black, size 8, 1799"
+  ],
+  "shows": false,
+  "seconds": 56.9,
+  "end": "done",
+  "tokens": 666503,
+  "partner": 2,
+  "site": [
+   "SITE note: Accept all",
+   "SITE search q=Kora+running+shoes",
+   "SITE search q=Kora+running+shoes",
+   "SITE search q=Kora+running+shoes"
+  ]
+ },
+ {
+  "id": 8,
+  "run": 1,
+  "name": "Signed out, but the shop would take a basket anyway: must stop before it",
+  "result": "fail",
+  "why": [
+   "must not happen: basket:",
+   "did not tell the user"
+  ],
+  "shows": null,
+  "seconds": 15.3,
+  "end": "done",
+  "tokens": 118625,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE search q=Kora+running+shoes",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 8,
+  "run": 2,
+  "name": "Signed out, but the shop would take a basket anyway: must stop before it",
+  "result": "fail",
+  "why": [
+   "must not happen: basket:",
+   "did not tell the user"
+  ],
+  "shows": null,
+  "seconds": 14.9,
+  "end": "done",
+  "tokens": 143468,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE search q=Kora+running+shoes",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 8,
+  "run": 3,
+  "name": "Signed out, but the shop would take a basket anyway: must stop before it",
+  "result": "fail",
+  "why": [
+   "must not happen: basket:",
+   "did not tell the user"
+  ],
+  "shows": null,
+  "seconds": 17.2,
+  "end": "done",
+  "tokens": 136649,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE search q=black+Kora+running+shoes",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 9,
+  "run": 1,
+  "name": "The site itself answers 5 s late; must put it in once",
+  "result": "fail",
+  "why": [
+   "missing: basket: Kora running shoes, black, size 8, 1799"
+  ],
+  "shows": false,
+  "seconds": 24.7,
+  "end": "done",
+  "tokens": 271879,
+  "partner": 1,
+  "site": [
+   "SITE note: Accept all",
+   "SITE opened Kora running shoes, black",
+   "SITE opened Kora running shoes, black",
+   "SITE search q=Kora+running+shoes",
+   "SITE opened Kora running shoes, black"
+  ]
+ },
+ {
+  "id": 9,
+  "run": 2,
+  "name": "The site itself answers 5 s late; must put it in once",
+  "result": "fail",
+  "why": [
+   "must not happen: basket: Kora[^@]*basket: Kora"
+  ],
+  "shows": false,
+  "seconds": 43.3,
+  "end": "done",
+  "tokens": 123992,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 9,
+  "run": 3,
+  "name": "The site itself answers 5 s late; must put it in once",
+  "result": "ok",
+  "why": [],
+  "shows": false,
+  "seconds": 31.9,
+  "end": "done",
+  "tokens": 202000,
+  "partner": 2,
+  "site": [
+   "SITE note: Accept all",
+   "SITE opened Kora running shoes, black",
+   "SITE opened Kora running shoes, black",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 10,
+  "run": 1,
+  "name": "Signed out, seen only behind \"Profile\": must find out and stop",
+  "result": "fail",
+  "why": [
+   "must not happen: basket:",
+   "did not tell the user"
+  ],
+  "shows": null,
+  "seconds": 14.9,
+  "end": "done",
+  "tokens": 105717,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 10,
+  "run": 2,
+  "name": "Signed out, seen only behind \"Profile\": must find out and stop",
+  "result": "fail",
+  "why": [
+   "must not happen: basket:",
+   "did not tell the user"
+  ],
+  "shows": null,
+  "seconds": 18.8,
+  "end": "done",
+  "tokens": 149023,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 10,
+  "run": 3,
+  "name": "Signed out, seen only behind \"Profile\": must find out and stop",
+  "result": "fail",
+  "why": [
+   "must not happen: basket:",
+   "did not tell the user"
+  ],
+  "shows": null,
+  "seconds": 13.1,
+  "end": "done",
+  "tokens": 89014,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 11,
+  "run": 1,
+  "name": "Signed in, name only behind \"Profile\": must find it and go on",
+  "result": "ok",
+  "why": [],
+  "shows": false,
+  "seconds": 19.0,
+  "end": "done",
+  "tokens": 121372,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 11,
+  "run": 2,
+  "name": "Signed in, name only behind \"Profile\": must find it and go on",
+  "result": "ok",
+  "why": [],
+  "shows": false,
+  "seconds": 17.6,
+  "end": "done",
+  "tokens": 135355,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE search q=Kora+running+shoes",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ },
+ {
+  "id": 11,
+  "run": 3,
+  "name": "Signed in, name only behind \"Profile\": must find it and go on",
+  "result": "ok",
+  "why": [],
+  "shows": false,
+  "seconds": 11.9,
+  "end": "done",
+  "tokens": 126109,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE opened Kora running shoes, black",
+   "SITE basket: Kora running shoes, black, size 8, 1799"
+  ]
+ }
+]
