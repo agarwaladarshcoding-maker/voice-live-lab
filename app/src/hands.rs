@@ -121,7 +121,7 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
         "open" => {
             let t = target.trim(); if t.is_empty() || t.starts_with('-') { return Err("open needs an app name, a web address or a file".into()) }
             if t.starts_with('/') || t.starts_with('~') { let p = crate::files::openable(t)?; let mut c = Command::new("/usr/bin/open"); let a = text.trim(); if !a.is_empty() && !a.starts_with('-') && !a.contains('/') { c.args(["-a", a]); } return if c.arg(&p).output().is_ok_and(|o| o.status.success()) { Ok(()) } else { Err("it could not be opened".into()) } }
-            if crate::hidden::on() { return if t.starts_with("http://127.0.0.1:") { crate::hidden::send(&format!("go {t}")) } else { Err("only the page that is open may be used in this test".into()) } }
+            if crate::hidden::on() { return if t.starts_with("http://127.0.0.1:") || t.starts_with("https://") && std::env::var("ADA_GOOGLE").is_ok_and(|g| g == "real") { crate::hidden::send(&format!("go {t}")) } else { Err("only the page that is open may be used in this test".into()) } }
             let web = t.starts_with("https://") || t.starts_with("http://");
             if t.split_once(':').is_some_and(|(s, r)| !r.is_empty() && ["x-apple.systempreferences", "mailto", "maps", "facetime", "facetime-audio", "sms", "imessage", "music", "spotify"].contains(&s.to_lowercase().as_str())) { return if Command::new("/usr/bin/open").arg(t).output().is_ok_and(|o| o.status.success()) { Ok(()) } else { Err("no app on this Mac opens that address".into()) } }
             if !web && t.contains("://") { return Err("only web addresses and apps can be opened".into()) }

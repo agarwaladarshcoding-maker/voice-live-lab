@@ -8,7 +8,7 @@ use std::{collections::VecDeque, hash::{Hash, Hasher}};
 const FIRST: u32 = 3; const LATER: u32 = 2;
 
 #[derive(Default)]
-pub struct Habit { misses: u32, good: u32, helped: u32, seen: VecDeque<u64>, /** The question must be looked up now; steps wait until then. */ pub must: bool, /** How often a step was refused because of that. */ pub refused: u32, /** What was searched, in the words for the search engine. */ pub asked: String, /** The steps that were found. */ pub how: String }
+pub struct Habit { misses: u32, good: u32, helped: u32, seen: VecDeque<u64>, /** The question must be looked up now; steps wait until then. */ pub must: bool, /** How often a step was refused because of that. */ pub refused: u32, /** What was searched, in the words for the search engine. */ pub asked: String, /** The steps that were found. */ pub how: String, /** Every kind of search it has done. */ kinds: Vec<String> }
 
 /// What a screen shows, without digits (clocks, counters) and without the keyboard focus.
 pub fn shape(s: &Screen) -> u64 {
@@ -37,6 +37,10 @@ impl Habit {
     }
     /// It looked something up by itself: that counts as the first help.
     pub fn looked(&mut self) { if self.helped == 0 { self.helped = 1 } self.misses = 0; self.must = false; self.refused = 0 }
+    /// May this kind of search be done once more? A new start forgets the old searches, so without this it could ask the same thing for ever.
+    pub fn may_ask(&mut self, kind: &str) -> bool { self.kinds.push(kind.into()); self.kinds.iter().filter(|k| *k == kind).count() <= 2 && self.kinds.len() <= 8 }
+    /// It goes on asking although it was refused.
+    pub fn hopeless(&self) -> bool { self.kinds.len() > 10 }
     /// For the user: what was tried besides the steps.
     pub fn tried(&self) -> &'static str { match self.helped { 0 => "", 1 => "Google", 2 => "Google and Google Images", 3 => "Google, Google Images and an AI", _ => "Google, Google Images, an AI and the helper" } }
 }
@@ -56,5 +60,6 @@ mod tests { use super::*;
     }
     #[test] fn work_that_goes_on_is_not_disturbed() { let mut h = Habit::default(); for i in 0..60 { assert!(!h.step(i % 6 == 0, false, false, i)) } }
     #[test] fn some_steps_work_without_a_sign() { assert!(shows("click", "3")); assert!(shows("press", "Return")); for (w, t) in [("press", "cmd+s"), ("menu", "File > Save"), ("run", "ls"), ("type", ""), ("scroll", "down")] { assert!(!shows(w, t), "{w}") } }
+    #[test] fn the_same_search_ends() { let mut h = Habit::default(); assert!(h.may_ask("Ai") && h.may_ask("Ai") && !h.may_ask("Ai")); assert!(h.may_ask("Web")); assert!(!h.hopeless()); for _ in 0..7 { h.may_ask("Ai"); } assert!(h.hopeless() && !h.may_ask("Images")) }
     #[test] fn giving_up_is_noticed() { for t in ["I couldn’t find the delete button.", "It is not possible to edit it.", "I can't do that."] { assert!(gives_up(t), "{t}") } for t in ["The message is deleted.", "Ravi wrote: see you at 5."] { assert!(!gives_up(t), "{t}") } }
 }

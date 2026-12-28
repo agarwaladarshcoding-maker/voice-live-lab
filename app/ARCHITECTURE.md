@@ -9,7 +9,7 @@
 | Fast brain: `gemini-4-live` | listens all the time, understands, decides every step | 0.3 to 1 s a step |
 | Researchers: Gemini Helium (low) through `agy`, up to 6 | each searches the web for one question of a big job, all at the same time | 10 to 28 s, together |
 | Decider: Gemini Helium (low) | reads all findings and settles it: yes or no, or which one, why, and the risk | 8 to 18 s |
-| Partner: Gemini Helium (low) | thinks along and helps when the fast brain is stuck | 4 to 10 s |
+| Partner: Gemini Helium (low) | thinks along in big jobs; in small ones the last help before the user is asked, at most twice | 4 to 10 s |
 | Plain code | does the steps, guards, checks, remembers | at once |
 
 ## From the key to "Done"
@@ -94,11 +94,27 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 | the decider fails | once more; then the fast brain answers from the findings |
 | the live words do not work | they come from Gemini after each pause |
 | two empty searches | one short question to the user |
-| stuck | the partner helps, up to three times, then the user is asked |
+| three steps that led nowhere | it stops trying and finds out how it is done, see “When it does not know how” |
+
+## When it does not know how
+
+Every step is compared with the screen before and after it. A step that changed nothing, failed, or only led back to a screen seen before is a miss (`habit.rs`). After three misses (two after a help) the next help comes, each once:
+
+1. **Google**: opens the results, reads the best two pages (official help first), goes back to the work.
+2. **Google Images**: what the button looks like and where it is, with the words read from a picture of the window.
+3. **An AI on the web**: Google's AI Mode, then ChatGPT.
+4. **`agy`**, at most twice: gets the goal, the screen and everything that failed or was found; gives why, steps, a second plan, or “cannot”.
+5. **The user** hears what was tried.
+
+After each help the connection starts clean, with only the goal, what is done, what failed and the steps found. The same kind of search is done at most twice in a job, eight in all. An “I can't” without any search is sent back once to look it up. Names of people and quoted texts are taken out of the search words (`names`, `google::question`); app names stay.
+
+Google hides where a result leads (`/url?q=CAES…`); `google.rs` asks Google for the address, without cookies, and filters it like any other.
+
+Other means: hover, drag, select, click on words in a picture, wait until words appear. `see.rs` takes pictures (screen, window or a part) and reads the words on this Mac. A window with more than 90 things shows its start and its end, with a note about the gap: in a chat the newest message is at the end. Before a message is sent there are 3 s to stop it, and the same message is never sent twice.
 
 ## Files
 
-`brain.rs` connection, work loop, big jobs. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `talk.rs` the talk key. `words.rs`, `bundle/words.swift` the words on the screen while talking (a small helper program). `undo.rs` the record of changes and the way back. `history.rs` prompts and answers. `screen.rs` reading the window. `shop.rs` prices, account, buttons that bind, the notepad. `hidden.rs` only for tests. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
+`brain.rs` connection, work loop, big jobs. `habit.rs` counts misses and says which help is next. `google.rs` search addresses, results, search words. `see.rs` pictures and their words. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `talk.rs` the talk key. `words.rs`, `bundle/words.swift` the words on the screen while talking (a small helper program). `undo.rs` the record of changes and the way back. `history.rs` prompts and answers. `screen.rs` reading the window. `shop.rs` prices, account, buttons that bind, the notepad. `hidden.rs` only for tests. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
 
 ## Known limits
 
@@ -118,3 +134,5 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
     S=... python3 tests/pages.py out.json app/dist/Adaskive.app/Contents/MacOS/Adaskive 3
 
 What it cannot show: Chrome and Safari themselves, real clicks and typing, and the picture on the screen.
+
+`tests/habit.py` does the same with `tests/chat.py`, a pretend chat site with its own search engine and help pages: hidden buttons, a drop-down, dragging, something that is impossible, and an easy job that must not search. `ADA_GOOGLE=real`, with the browser started on an https page, tries the real result pages instead. `tests/habit_selfcheck.py` checks the test itself without a model.
