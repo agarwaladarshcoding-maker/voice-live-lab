@@ -206,3 +206,25 @@ Played speech that begins right after "Ready", practice runs:
 Causes: (1) sound within 0.12 s of "Ready" was dropped up to the next pause, on purpose; one sentence without a pause was lost whole. (2) Sound during connecting (0.3 to 0.9 s) was thrown away. (3) The detector could take a voice that starts at once for room noise. (4) If the text came after the key was released, it also said "I heard nothing".
 
 Other sound, measured with Bluetooth earbuds: first sound of the microphone after 0.6 to 0.9 s; the way back to music takes about 4.5 s. A mute set before the switch is lost while talking and comes back afterwards, so the Mac stayed silent. Now muted after the switch: on while talking, off after, still off 7 s later. Chrome: paused at key down, playing again at key up (1 run). Spotify and Music: not tested.
+
+## Faster from the key to the result (28 December 2026)
+
+| What | Before | After |
+|---|---|---|
+| First sign on the screen | when the working thread gets to it: after a job it connects anew (0.6 to 0.8 s), during a step up to 2.5 s | 2 to 17 ms, 4 presses; 13 ms while the working thread was blocked |
+| First sound, earbuds as the Mac's microphone | 0.27 to 0.40 s when just used, 0.99 s when not (6 tries) | built-in microphone: first pieces after 0.13 to 0.15 s, real sound after 0.26 to 0.34 s |
+| Music in the earbuds while talking | they switch to talking quality | the earbuds' microphone is not opened, so they have no reason to switch; not checked by ear |
+| First word on the screen, speech begins at 0.3 s | "Open Calendar" 1.7 s; a sentence of 5 s without a pause 5.8 s | 1.1 s in both |
+| Last word, when the key comes up 0.14 s before its end | lost 3 of 3 | kept 3 of 3 with the longer listening (recordings cut at both places) |
+| Connecting and reading the screen at the first press | one after the other: 0.7 to 0.8 s, 1.7 s with a slow app in front (3 runs) | at the same time: 0.6 to 0.9 s; not measured with a slow app |
+| "Open X" when X is in front already | waits 2.5 s for a change that never comes | goes on at once. Only seen in the code and in practice runs |
+
+**The built-in microphone** starts with a short burst, then 0.16 s of nothing, then the room (measured 3 times: 300 67 9 1 0 0 0 0 10 151 557). With this the detector took the quiet room for speech in its first 3 s: 1 piece in an empty room, 2 instead of 3 in speech. Now 0 and 3. This also happened before with the built-in microphone as the default.
+
+**Mute**, test `real_sound`, a normal press, one of 40 ms and one right after it: with earbuds and the built-in microphone, with the earbuds' own microphone, with a built-in one that gives nothing (played, the lid was not closed), and with the speakers. Muted while talking and on again after each press, still on 5 s later.
+
+**Apple's speech recognition on this Mac**, recordings in real time: `DictationTranscriber` shows words every 0.25 s, `SpeechTranscriber` once a second. Neither asked for a permission. The older `SFSpeechRecognizer` needs one and was not used.
+
+**What is left in a small job** ("Set the volume to 30 %", practice, 2 runs): key up to "Done" 1.6 and 2.0 s. Nearly all of it is Gemini: first answer 1.0 and 1.4 s after the last piece of speech, then two answers of 0.3 s each, one of them the check before "Done". The check stays.
+
+Not tested: a real person's voice with the built-in microphone, a really closed lid, other earbuds, a Mac older than macOS 26.
