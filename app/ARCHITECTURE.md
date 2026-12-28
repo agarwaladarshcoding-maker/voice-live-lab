@@ -70,7 +70,9 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 3. **Whose account?** Read from the page: "Hello, Asha", "Sign out", or "Sign in". If a site has only a "Profile" button, the app opens it, reads, and goes back. Before the basket, orders and bookings: nobody signed in means stop, and the user signs in. If the page says nothing, it goes on and the question says "not shown on this page".
 4. **Notepad.** Item, price, size, date and delivery of the thing chosen. The page itself has the last word on the price. The same thing is not put into the basket twice in one job.
 5. **Before "Done"** the last page is compared with the notepad and the user's words ("under 2000 rupees", "5 January"). Anything different is told to the user. "In the basket" is only said when a basket was seen.
-6. **Before money** the fixed question shows item, date, total and account as they stand on the page. The yes counts only for exactly that: if the page has changed since, it asks again.
+6. **The cheapest.** When the user asks for it, the app remembers each name with its price from the lists it has seen, and which of them were opened, are sold out, or do not have the wanted size. Before the basket or the till it stops if a cheaper one of the same kind was not looked at, and opens its page itself (at most three such things in a job). If one was still not checked, the answer names it. "Same kind" means: its name has all the words that the user said and that also stand in the name of the chosen one. A name without a clear price is left out. If nothing can be compared, it does not stop. "Cheapest" is taken out of the answer unless the list proves it.
+7. **Only the basket** was asked for: "Buy now" and the way to the till are refused, before and after something is in the basket.
+8. **Before money** the fixed question shows item, date, total and account as they stand on the page. The yes counts only for exactly that: if the page has changed since, it asks again.
 
 ## Guards, in plain code
 
@@ -105,7 +107,7 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 - The built-in microphone gives nothing in its first 0.3 s; earbuds 0.3 to 1 s. The mute of earbuds is separate for music and for talking, so they are muted only after the switch.
 - Undo goes back one job, not more. A file moved with a terminal command (`mv`) instead of the file tools is not on the record.
 - Missing: working in drawing apps, waiting minutes for something.
-- Shops: a list that opens as a menu (choosing a size or date from a drop-down) and calendars are not specially handled. The signs for account and buttons are English, a few Hindi. Only one thing is compared at the end when several were put into the basket.
+- Shops: a list that opens as a menu (choosing a size or date from a drop-down) and calendars are not specially handled. The signs for account and buttons are English, a few Hindi. Only one thing is compared at the end when several were put into the basket. "Cheapest" is checked only among the things on the pages it has read, not the whole shop, and only for a thing that is being bought: the answer to a plain question ("which one is the cheapest?") is not checked.
 
 ## Testing shops without disturbing the user
 

@@ -149,7 +149,7 @@ pub struct Deal { pub item: String, pub price: String, pub size: String, pub dat
     /// Something was put into a basket or taken for a booking; whether the model was told about a difference; the question the user said yes to.
     pub taken: bool, pub told: bool, /** The job came to a step that belongs to one person. */ pub mine: bool, pub asked: String, /** Everything this job has put into the basket. */ pub basket: Vec<String>, pub pushed: bool, /** The model was sent once to find out who is signed in. */ pub who: bool,
     /// The site and its account; whether the user wants to go on without one; what the page was still doing when we stopped waiting; the last page that stayed nearly empty.
-    pub account: (String, Account), /** Prices read from lists; the page they were last read from; whether the model was told of a cheaper one. */ pub seen: Vec<Seen>, pub read: String, pub cheaper: bool, pub guest: bool, pub slow: String, pub thin: String, /** An address that never matches its page, so it is no sign of waiting. */ pub odd: String }
+    pub account: (String, Account), /** Prices read from lists; the page they were last read from; how often the app went to look at a cheaper one. */ pub seen: Vec<Seen>, pub read: String, pub cheaper: u8, pub guest: bool, pub slow: String, pub thin: String, /** An address that never matches its page, so it is no sign of waiting. */ pub odd: String }
 fn put(a: &mut String, v: &serde_json::Value) -> bool { match v.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none") && !s.eq_ignore_ascii_case("unknown") && *a != **s) { Some(s) => { *a = s.chars().take(120).collect(); true } None => false } }
 impl Deal {
     /// Takes over what the model writes down. True when something is new.
@@ -172,7 +172,7 @@ impl Deal {
     /// Takes "it is the cheapest" out of the words for the user when that was not checked. Only for a thing that is being bought; answers to plain questions stay.
     pub fn honest(&self, said: &str, say: &str) -> String {
         if !cheapest(said) || !cheapest(say) || self.item.is_empty() && !self.taken || self.is_cheapest(said).is_some() { return say.to_string() }
-        let kept: Vec<&str> = say.split_inclusive(". ").filter(|s| !cheapest(s)).collect(); let k = kept.concat().trim().to_string(); if k.is_empty() { "I have not checked which one costs the least.".into() } else { k }
+        let kept: Vec<&str> = say.split_inclusive(". ").filter(|s| !cheapest(s)).collect(); let k = kept.concat().trim().to_string(); if k.is_empty() { UNCHECKED.into() } else { k }
     }
     fn has_size(&self) -> bool { has_words(&words(&self.item), &format!("size {}", self.size.to_lowercase())) }
     /// What on this page is not as the user asked or as it was noted. Empty when everything fits.
@@ -193,6 +193,7 @@ impl Deal {
 // ---- the cheapest ----
 /// A thing with its price, as it stood on a list. `opened`: its own page was looked at. `out`: sold out, or not in the wanted size.
 #[derive(Clone, Debug, PartialEq)] pub struct Seen { pub name: String, pub url: String, pub price: i64, pub shown: String, pub opened: bool, pub out: bool }
+pub const UNCHECKED: &str = "I have not checked which one costs the least.";
 pub fn cheapest(said: &str) -> bool { let w = words(said); w.iter().any(|x| x == "cheapest") || ["lowest price", "lowest priced", "least expensive", "least costly"].iter().any(|p| has_words(&w, p)) }
 fn gone(line: &str) -> bool { let w = words(line); w.len() <= 8 && ["sold out", "out of stock", "currently unavailable", "not available"].iter().any(|p| has_words(&w, p)) }
 /// The things on a list: a link with a name, and the first real price before the next link. What has no price of its own is left out, never guessed.

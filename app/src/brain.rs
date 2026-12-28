@@ -242,10 +242,12 @@ impl Brain {
         let (lines, links) = screen::whole(s.pid); let n = self.deal.seen.len(); self.deal.remember(&self.heard, &s.url, &s.title, &lines, &links, &items); self.deal.read = key;
         if self.deal.seen.len() > n { self.log(&format!("prices read: {}", self.deal.seen[n..].iter().take(12).map(|s| format!("{} {}", s.name.chars().take(40).collect::<String>(), s.shown)).collect::<Vec<_>>().join("; "))) }
     }
-    /// Said once, before the basket or the till: a cheaper one of the same kind was on the list and nobody looked at it.
+    /// Before the basket or the till: a cheaper one of the same kind was on the list and nobody looked at it. Words alone were ignored (measured), so the app opens its page itself; that only looks. At most three times in a job, each thing once.
     fn cheaper(&mut self) -> Option<String> {
-        if self.deal.cheaper { return None } let (name, price) = self.deal.cheaper_one(&self.heard).map(|s| (s.name.clone(), s.shown.clone()))?; self.deal.cheaper = true; self.log(&format!("a cheaper one was not looked at: {name}, {price}"));
-        Some(format!("Not done yet: the user wants the cheapest, and the list also had “{name}” for {price}, which costs less and was not looked at. Go back, open it and see whether it fits their words (size, kind, in stock). If it does, take that one instead; if not, come back to this one."))
+        if self.deal.cheaper > 2 { return None } let (name, price, url) = self.deal.cheaper_one(&self.heard).map(|s| (s.name.clone(), s.shown.clone(), s.url.clone()))?; self.deal.cheaper += 1; self.log(&format!("a cheaper one was not looked at: {name}, {price}"));
+        let here = self.scr.as_ref().map(|s| s.site().to_string()).unwrap_or_default(); let open = !here.is_empty() && url.split('/').nth(2) == Some(here.as_str()) && self.scr.as_ref().is_some_and(|s| hands::run("open", &url, "", s).is_ok());
+        if open { ui(Ui::Working("Looking at a cheaper one".into())); std::thread::sleep(Duration::from_millis(300)); self.ready(1800); }
+        Some(format!("Not put in: the user wants the cheapest, and “{name}” for {price} on the list costs less and was not looked at. {} If it fits their words (size, kind, in stock), take this one. Only if it does not, go back to the other.", if open { "The app has opened its page for you; use the new screen." } else { "Go back and open it." }))
     }
     /// Who is signed in on this site: from the screen, else from what this job saw before on the same site.
     fn account(&mut self) -> Account {
@@ -262,7 +264,7 @@ impl Brain {
     fn signed_out(&mut self) { let site = self.scr.as_ref().map(|s| s.site().to_string()).unwrap_or_default(); self.log("signed out, so it stops here"); self.question(format!("You are not signed in on {site}. Please sign in there yourself, then click “I have signed in”."), vec!["I have signed in".into(), "Go on without an account".into(), "Stop here".into()]) }
     /// What the user must hear at the end: the thing, its price, the account, and what is not as they asked.
     fn receipt(&mut self) -> String {
-        if !self.deal.taken || self.deal.item.is_empty() { return String::new() } let a = self.account(); let l = self.page_lines(); let bad = self.deal.wrong(&self.heard, &l);
+        if !self.deal.taken || self.deal.item.is_empty() { return String::new() } let a = self.account(); let l = self.page_lines(); let mut bad = self.deal.wrong(&self.heard, &l); if let Some(s) = self.deal.cheaper_one(&self.heard) { bad.push(format!("“{}” for {} costs less, and I did not check it", s.name, s.shown)) }
         let mut all = self.deal.basket.clone(); all.pop(); all.push(self.deal.line()); let seen = shop::in_basket(self.scr.as_ref().map_or("", |s| &s.url), &l);
         format!("{}: {}. Account: {}.{}", if seen { "In the basket" } else { "I clicked “Add”, but I have not seen it in the basket" }, all.join("; "), a.shown(), if bad.is_empty() { String::new() } else { format!(" But: {}.", bad.join("; ")) })
     }
@@ -312,7 +314,7 @@ impl Brain {
         if !m["serverContent"]["modelTurn"].is_null() && self.job && !self.cut && !self.big.verdict.is_empty() && self.calls.is_empty() && self.awaiting.is_some() && !self.more_speech() && !stopped() { self.cut = true; self.awaiting = None; self.handle(vec![json!({"name": "finish", "args": {"result": "look at it"}})]); return true }
         // It talks instead of acting, and nobody hears that: cut it off at the first sound instead of waiting seconds for the end.
         // When it does so again, its words are taken as the answer: shown, not lost.
-        if let Some(t) = m["serverContent"]["outputTranscription"]["text"].as_str() { if self.talks > 0 && !self.cut && self.big.asks.is_empty() && self.awaiting.is_some() { self.say += t; self.awaiting = Some(Instant::now()); if self.undid.is_empty() && !self.more_speech() && self.say.chars().count() > 12 { if let Some(s) = spoken(&self.say) { if !self.showing { self.showing = true; self.log("its words are shown as they come") } ui(Ui::Answer(self.deal.honest(&self.heard, &s))) } } } }
+        if let Some(t) = m["serverContent"]["outputTranscription"]["text"].as_str() { if self.talks > 0 && !self.cut && self.big.asks.is_empty() && self.awaiting.is_some() { self.say += t; self.awaiting = Some(Instant::now()); if self.undid.is_empty() && !self.more_speech() && self.say.chars().count() > 12 { if let Some(s) = spoken(&self.say) { if !self.showing { self.showing = true; self.log("its words are shown as they come") } let s = self.deal.honest(&self.heard, &s); if s != shop::UNCHECKED { ui(Ui::Answer(s)) } } } } }
         let over = m["serverContent"]["turnComplete"] == true || m["serverContent"]["generationComplete"] == true;
         if over && self.talks > 0 && !self.cut && self.job && self.awaiting.is_some() && self.calls.is_empty() && !self.more_speech() && !stopped() { if let Some(s) = spoken(&self.say).or_else(|| (!self.kept.is_empty()).then(|| std::mem::take(&mut self.kept))) {
             self.say.clear(); self.awaiting = None; self.log(&format!("said instead of finishing: {s}")); if s.ends_with('?') { self.question(s, vec!["Stop here".into()]) } else { self.handle(vec![json!({"name": "finish", "args": {"answer": s, "result": "look at it"}})]) } return true } }
@@ -616,7 +618,7 @@ impl Brain {
                 self.scr = Some(scr); let l = self.page_lines(); scr = self.scr.take().unwrap_or(Screen::none()); if self.deal.item.is_empty() { if let Some(h) = scr.items.iter().find(|i| i.role == "heading") { self.deal.item = h.label.clone() } }
                 if let Some(p) = shop::find(&self.deal.item, &l).and_then(|i| shop::price_at(i, &l)) { self.deal.price = p.1 } let line = self.deal.line();
                 if self.deal.basket.contains(&line) { self.scr = Some(scr); note = format!("“{line}” was put into the basket already and is not added again. Open the basket to see it; for more than one, change the number there."); break }
-                if let Some(c) = self.cheaper() { self.scr = Some(scr); note = c; break } self.log(&format!("takes: {}", self.deal.line())) }
+                self.scr = Some(scr); if let Some(c) = self.cheaper() { note = c; break } scr = self.scr.take().unwrap_or(Screen::none()); self.log(&format!("takes: {}", self.deal.line())) }
             let item = scr.at(&target);
             let mut kind = hands::risky(&what, &target, &text, &risk, &scr).filter(|_| what != "click" || item.is_some()).or_else(|| item.filter(|_| matches!(what.as_str(), "click" | "double click")).filter(|x| shop::binds(&x.role, &screen::name(x.el.0))).map(|_| "pay")); // also by the name it has now
             let vague = kind.is_none() && pressed && item.is_some_and(|x| matches!(x.role.as_str(), "button" | "link") && shop::vague(&x.label));
@@ -625,7 +627,7 @@ impl Brain {
                 if vague && shop::checkout(&scr.url, l.iter().map(String::as_str)) { kind = Some("pay") } (kind == Some("pay")).then(|| shop::question(&thing, &self.deal, &self.heard, &a, &l)) } else { None };
             if kind == Some("pay") && !self.deal.taken && !allowed && shop::basket_wanted(&self.heard) { self.log("only the basket was asked for; no “buy” instead"); note = "Not done, and not wanted: the user asked for the basket, and this button buys. Use the button that adds to the basket or cart; when the page has none, ask the user.".into(); self.scr = Some(scr); break }
             if kind == Some("pay") && self.deal.taken && !allowed && shop::only_basket(&self.heard) { self.log("only the basket was asked for; not going on to the till"); note = "Not done, and not wanted: the user asked only for the basket. Compare the basket with their words and call finish.".into(); self.scr = Some(scr); break }
-            if kind == Some("pay") && !allowed && money.is_some() { if let Some(c) = self.cheaper() { self.scr = Some(scr); note = c; break } }
+            if kind == Some("pay") && !allowed && money.is_some() { self.scr = Some(scr); if let Some(c) = self.cheaper() { note = c; break } scr = self.scr.take().unwrap_or(Screen::none()) }
             let said_yes = allowed; let allowed = allowed && money.as_ref().is_none_or(|m| *m == self.deal.asked); if said_yes && !allowed && i == 0 { self.log("the page has changed since the yes; asking again") } let item = scr.at(&target);
             if let (Some(kind), false) = (kind, allowed && i == 0) {
                 let short: String = target.chars().take(90).collect(); let thing = if what == "run" { short } else if name.is_empty() { format!("{what} {short}") } else { format!("“{name}”") };
