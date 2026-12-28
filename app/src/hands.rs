@@ -3,17 +3,17 @@ use crate::{ffi::*, screen::Screen, stopped};
 use std::{process::Command, ptr, thread::sleep, time::Duration};
 pub const TAG: i64 = 0x6164_736b;
 
-unsafe fn post(e: *mut std::ffi::c_void) { if e.is_null() { return } CGEventSetIntegerValueField(e, 42, TAG); CGEventPost(0, e); CFRelease(e); }
+unsafe fn post(e: *mut std::ffi::c_void) { if e.is_null() { return } if crate::hidden::on() { return CFRelease(e) } CGEventSetIntegerValueField(e, 42, TAG); CGEventPost(0, e); CFRelease(e); }
 fn ms(n: u64) { sleep(Duration::from_millis(n)) }
 
-fn mouse_click(p: CGPoint) { unsafe { for (t, wait) in [(5, 15), (1, 25), (2, 10)] { if stopped() && t != 2 { return } post(CGEventCreateMouseEvent(ptr::null(), t, p, 0)); ms(wait) } } }
+fn mouse_click(p: CGPoint) { if crate::hidden::on() { let _ = crate::hidden::send(&format!("click {} {}", p.x, p.y)); return } unsafe { for (t, wait) in [(5, 15), (1, 25), (2, 10)] { if stopped() && t != 2 { return } post(CGEventCreateMouseEvent(ptr::null(), t, p, 0)); ms(wait) } } }
 /// Two quick clicks, or one with the right button.
 fn other_click(p: CGPoint, right: bool) { unsafe {
     let ev = |t: u32, b: u32, n: i64, wait: u64| { let e = CGEventCreateMouseEvent(ptr::null(), t, p, b); if !e.is_null() { CGEventSetIntegerValueField(e, 1, n) } post(e); ms(wait) };
     ev(5, 0, 0, 15); if right { ev(3, 1, 1, 25); ev(4, 1, 1, 10) } else { for n in [1, 2] { ev(1, 0, n, 20); ev(2, 0, n, 30) } }
 } }
 fn key(code: u16, flags: u64) { unsafe { for down in [true, false] { let e = CGEventCreateKeyboardEvent(ptr::null(), code, down); if !e.is_null() { CGEventSetFlags(e, flags) } post(e); ms(8) } } }
-fn type_text(s: &str) -> Result<(), String> { unsafe {
+fn type_text(s: &str) -> Result<(), String> { if crate::hidden::on() { return crate::hidden::send(&format!("type {}", serde_json::Value::from(s))) } unsafe {
     for line in s.split_inclusive('\n') {
         let (body, nl) = match line.strip_suffix('\n') { Some(b) => (b, true), None => (line, false) };
         let chars: Vec<char> = body.chars().collect();
@@ -46,6 +46,7 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
         "open" => {
             let t = target.trim(); if t.is_empty() || t.starts_with('-') { return Err("open needs an app name, a web address or a file".into()) }
             if t.starts_with('/') || t.starts_with('~') { let p = crate::files::openable(t)?; let mut c = Command::new("/usr/bin/open"); let a = text.trim(); if !a.is_empty() && !a.starts_with('-') && !a.contains('/') { c.args(["-a", a]); } return if c.arg(&p).output().is_ok_and(|o| o.status.success()) { Ok(()) } else { Err("it could not be opened".into()) } }
+            if crate::hidden::on() { return if t.starts_with("http://127.0.0.1:") { crate::hidden::send(&format!("go {t}")) } else { Err("only the page that is open may be used in this test".into()) } }
             let web = t.starts_with("https://") || t.starts_with("http://");
             if t.split_once(':').is_some_and(|(s, r)| !r.is_empty() && ["x-apple.systempreferences", "mailto", "maps", "facetime", "facetime-audio", "sms", "imessage", "music", "spotify"].contains(&s.to_lowercase().as_str())) { return if Command::new("/usr/bin/open").arg(t).output().is_ok_and(|o| o.status.success()) { Ok(()) } else { Err("no app on this Mac opens that address".into()) } }
             if !web && t.contains("://") { return Err("only web addresses and apps can be opened".into()) }
@@ -81,17 +82,17 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
         }
         "fill" => { // the whole content of one field, whatever was in it
             let it = scr.at(target).filter(|i| i.role == "field").ok_or("fill needs the number of a field on the newest screen")?; let had = !it.value.is_empty();
-            run("click", target, "", scr)?; ms(60); if had { key(0, 0x100000); ms(40) } run("type", target, text, scr)
+            run("click", target, "", scr)?; ms(60); if had { if crate::hidden::on() { crate::hidden::send("all")? } key(0, 0x100000); ms(40) } run("type", target, text, scr)
         }
         "press" => {
             let (c, f) = parse_key(target).ok_or(format!("unknown key {target}"))?; same_app(scr)?;
             let plain = target.rsplit('+').next().is_some_and(|k| k.trim().chars().count() == 1) && f & 0x1c0000 == 0;
             if plain { return Err("to write characters use type; press is for special keys and shortcuts".into()) }
-            key(c, f); Ok(())
+            if crate::hidden::on() { return crate::hidden::key(c, f) } key(c, f); Ok(())
         }
         "shortcut" => crate::files::shortcut(target),
         "menu" => { same_app(scr)?; crate::screen::choose(scr.pid, target) }
-        "scroll" => { let d = if target.contains("up") { 8 } else { -8 }; for _ in 0..4 { unsafe { post(CGEventCreateScrollWheelEvent2(ptr::null(), 1, 1, d, 0, 0)) } ms(20) } Ok(()) }
+        "scroll" => { if crate::hidden::on() { return crate::hidden::send(if target.contains("up") { "scroll up" } else { "scroll down" }) } let d = if target.contains("up") { 8 } else { -8 }; for _ in 0..4 { unsafe { post(CGEventCreateScrollWheelEvent2(ptr::null(), 1, 1, d, 0, 0)) } ms(20) } Ok(()) }
         _ => Err("unknown step".into()),
     }
 }

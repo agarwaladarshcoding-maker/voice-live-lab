@@ -1,5 +1,5 @@
 //! Hold right Option and talk. The model decides every step; real keys and clicks stop it.
-mod brain; mod ffi; mod files; mod hands; mod helper; mod history; mod key; mod memory; mod mic; mod overlay; mod pauses; mod quiet; mod reader; mod screen; mod settings; mod shell; mod window;
+mod brain; mod ffi; mod files; mod hands; mod helper; mod hidden; mod history; mod key; mod memory; mod mic; mod overlay; mod pauses; mod quiet; mod reader; mod screen; mod settings; mod shell; mod window;
 use ffi::*;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
@@ -28,7 +28,7 @@ pub fn on_main<F: FnOnce() + Send + 'static>(f: F) {
     extern "C" fn go(c: *mut c_void) { unsafe { let f = Box::from_raw(c as *mut Box<dyn FnOnce() + Send>); f() } }
     let b: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f)); unsafe { dispatch_async_f(&raw const _dispatch_main_q, Box::into_raw(b) as _, go) }
 }
-pub fn ui(u: Ui) { on_main(move || overlay::show(u)) }
+pub fn ui(u: Ui) { if hidden::on() { if !matches!(u, Ui::Level(_) | Ui::Ring(_)) { eprintln!("UI {u:?}") } return } on_main(move || overlay::show(u)) }
 
 const TALK: i64 = 61; // right Option
 /// Does this real input stop the agent? Movement, scrolling, key-up, our own events and the talk key never do.
@@ -62,7 +62,12 @@ fn watch() -> bool { unsafe {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    if args.iter().any(|a| a == "--look") { std::thread::sleep(std::time::Duration::from_millis(opt("--look").and_then(|s| s.parse().ok()).unwrap_or(0))); let t = std::time::Instant::now(); let s = screen::read(); let ms = t.elapsed().as_millis(); if let Some(s) = s { println!("{ms} ms, {} items, {} characters, cut: {}", s.items.len(), s.render().len(), s.cut); if args.iter().any(|a| a == "--show") { println!("{}", s.render()) } } return }
+    if args.iter().any(|a| a == "--look") { if let Some(p) = opt("--page") { hidden::set(&p); } std::thread::sleep(std::time::Duration::from_millis(opt("--look").and_then(|s| s.parse().ok()).unwrap_or(0))); let t = std::time::Instant::now(); let s = screen::read(); let ms = t.elapsed().as_millis(); if let Some(s) = s { println!("{ms} ms, {} items, {} characters, cut: {}", s.items.len(), s.render().len(), s.cut); if args.iter().any(|a| a == "--show") { println!("{}", s.render()) } } return }
+    if let (Some(p), Some(text)) = (opt("--page"), opt("--text")) { // a job on the hidden test page; the answers to questions come as numbers on the standard input
+        if !hidden::set(&p) { eprintln!("--page PID:FIFO"); std::process::exit(2) } let (tx, rx) = channel(); let t = tx.clone();
+        std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { if let Ok(i) = l.trim().parse() { let _ = t.send(Cmd::Answer(i)); } });
+        return brain::run(rx, tx, brain::Cfg { only: Some(hidden::APP.into()), text: Some(text), pcm: None, dry: false, mic_check: false })
+    }
     unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication]; let _: bool = msg_send![app, setActivationPolicy: 1isize];
         let (tx, rx) = channel(); TX.set(tx.clone()).ok(); overlay::setup(tx.clone());

@@ -23,7 +23,7 @@ fn text(v: CFTypeRef) -> String { unsafe { if !v.is_null() && CFGetTypeID(v) == 
 fn clean(s: &str, n: usize) -> String { let t = s.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'"); if t.chars().count() > n { t.chars().take(n).collect::<String>() + "…" } else { t } }
 
 /// The app that owns the frontmost normal window (not us).
-pub fn front_app() -> Option<(i32, String)> { front_window().map(|w| (w.0, w.1)) }
+pub fn front_app() -> Option<(i32, String)> { if let Some(p) = crate::hidden::pid() { return Some((p, crate::hidden::APP.into())) } front_window().map(|w| (w.0, w.1)) }
 fn front_window() -> Option<(i32, String, i64)> { unsafe {
     let info = CGWindowListCopyWindowInfo(1 | 16, 0); if info.is_null() { return None }
     let get = |d, k: &str| { let k = cfstr(k); let v = CFDictionaryGetValue(d, k); CFRelease(k); v };
@@ -45,7 +45,7 @@ pub fn picture() -> Result<String, String> {
     let _ = std::process::Command::new("/usr/bin/sips").args(["-Z", "1400", &f]).output(); Ok(f)
 }
 /// Brings an app back to the front.
-pub fn activate(pid: i32) { unsafe { let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.5); let k = cfstr("AXFrontmost"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); } }
+pub fn activate(pid: i32) { if crate::hidden::on() { return } unsafe { let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.5); let k = cfstr("AXFrontmost"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); } }
 /// Where an element is now; None when it is gone (the page changed since we looked).
 pub fn frame(e: CFTypeRef) -> Option<CGRect> { unsafe {
     let (p, s) = (attr(e, "AXPosition")?, attr(e, "AXSize")?); let mut f = CGRect::default();
