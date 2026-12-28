@@ -577,11 +577,12 @@ impl Brain {
     }
     /// Opens an address in the browser and returns its text and links. With `answer` it waits up to that many seconds for a text that is still being written.
     fn fetch(&mut self, url: &str, answer: u64) -> Result<(String, Vec<(String, String)>), String> {
-        if shop::paying_address(url) { return Err("that page is for paying".into()) } self.look(); let was = self.scr.as_ref().map(|s| (s.url.clone(), s.title.clone())); let none = Screen::none(); let t = Instant::now(); hands::run("open", url, "", &none)?; self.opened = None;
+        if shop::paying_address(url) { return Err("that page is for paying".into()) } self.look(); let was = self.scr.as_ref().map(|s| (s.url.clone(), s.title.clone())); let old = self.scr.as_ref().filter(|s| !s.url.is_empty()).map(|s| screen::whole(s.pid).0.join("\n")).unwrap_or_default(); let none = Screen::none(); let t = Instant::now(); hands::run("open", url, "", &none)?; self.opened = None;
         let (mut last, mut links, mut text, mut since) = (0, vec![], String::new(), Instant::now());
         while t.elapsed().as_secs() < 9 + answer && !stopped() {
             std::thread::sleep(Duration::from_millis(250)); self.look(); let Some(s) = self.scr.as_ref().filter(|s| !s.url.is_empty() && !s.blank && !google::sealed(&s.url) && Some((s.url.clone(), s.title.clone())) != was) else { continue }; let (p, here) = (s.pid, s.url.clone()); if self.opened.is_none() { self.opened = Some((p, s.title.clone(), here)) }
-            let (l, k) = screen::whole(p); let x = l.join("\n"); let n = x.chars().count(); if n.abs_diff(last) * 20 >= n.max(1) { since = Instant::now() } last = n; (text, links) = (x, k);
+            let (l, k) = screen::whole(p); let x = l.join("\n"); if x == old && t.elapsed().as_secs() < 5 { continue } // the new address is there, but still the page before
+            let n = x.chars().count(); if n.abs_diff(last) * 20 >= n.max(1) { since = Instant::now() } last = n; (text, links) = (x, k);
             if n > 250 && since.elapsed().as_millis() > if answer > 0 { 3000 } else { 200 } && (answer == 0 || t.elapsed().as_secs() > 5) { break }
             if answer == 0 && n > 40 && since.elapsed().as_millis() > 1500 { break } // a short page
         }
