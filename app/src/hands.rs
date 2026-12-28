@@ -103,7 +103,7 @@ pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen)
 #[cfg(test)]
 mod tests {
     use super::*; use crate::screen::{Ax, Item};
-    fn scr(app: &str, role: &str, label: &str) -> Screen { Screen { pid: 0, app: app.into(), title: String::new(), focused: String::new(), cut: false, base: 0, items: vec![Item { role: role.into(), label: label.into(), value: String::new(), frame: CGRect::default(), el: Ax(cfstr("x")) }] } }
+    fn scr(app: &str, role: &str, label: &str) -> Screen { Screen { pid: 0, app: app.into(), title: String::new(), focused: String::new(), cut: false, url: String::new(), blank: false, base: 0, items: vec![Item { role: role.into(), label: label.into(), value: String::new(), frame: CGRect::default(), el: Ax(cfstr("x")) }] } }
     #[test] fn send_delete_pay_always_ask() {
         assert_eq!(risky("click", "1", "", "none", &scr("Mail", "button", "Send")), Some("send")); assert_eq!(risky("click", "1", "", "none", &scr("Finder", "button", "Move to Trash")), Some("delete"));
         assert_eq!(risky("click", "1", "", "none", &scr("Safari", "button", "Buy now")), Some("pay")); assert_eq!(risky("press", "cmd+return", "", "none", &scr("Mail", "field", "")), Some("send"));

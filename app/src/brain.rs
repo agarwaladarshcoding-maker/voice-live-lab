@@ -16,6 +16,10 @@ static READY: AtomicBool = AtomicBool::new(false);
 /// Test runs need only a key; the user needs the whole setup.
 fn not_set_up(testing: bool, has_key: bool, ready: bool) -> bool { if testing { !has_key } else { !ready } }
 fn keep(used: Option<Instant>, now: Instant) -> bool { used.is_some_and(|t| now.saturating_duration_since(t) < KEEP) }
+/// The user's yes is for the whole request, but the click itself may only have opened the item. It must not count as the delete or the send.
+const ALLOWED: &str = " The user said yes to it. Look at the new screen: if that click only opened or selected the item, it is NOT deleted or sent yet, so do that now.";
+fn clicked(shown: &str, allowed: bool) -> String { if allowed { format!("clicked {shown} (allowed by the user; may only have opened or selected it, the screen shows which)") } else { format!("clicked {shown}") } }
+fn wants_play(words: &str) -> bool { words.to_lowercase().split(|c: char| !c.is_alphabetic()).any(|w| matches!(w, "play" | "stream" | "streaming" | "watch" | "listen")) }
 /// Is this advice for the job that is still waiting for it?
 fn wanted(waiting: Option<u64>, got: u64, stopped: bool) -> bool { waiting == Some(got) && !stopped }
 pub struct Cfg { pub only: Option<String>, pub text: Option<String>, pub pcm: Option<String>, pub dry: bool, pub mic_check: bool }
@@ -27,6 +31,12 @@ open: target = an app name, or a full https address for a website (Gmail is http
 risk: send, delete or pay if that step sends or posts something to anyone, removes something, or spends money; otherwise none. It is about that step alone: opening or selecting something you will delete later is none. Call act for such a step as usual when the user asked for it; the app itself asks the user first. \
 Do each step once. Only do what was asked. Replying means writing the draft; do not press Send unless the user said send. If a dialog is in the way, close it in the safest way. \
 If more than one item fits the user's words and you cannot tell which, or something is unclear or missing, call ask: one short sentence saying what the problem is, and 2 to 4 short choices. Do not ask when the request is clear. \
+To search the web, open the result page at once: https://www.google.com/search?q=words or https://www.youtube.com/results?search_query=words. \
+For words like latest, newest, free or cheapest, do not trust your memory: look it up and see it on the screen first. \
+For films, series, music, sport, books and software use only official places: the maker's own site or channel, or a licensed service. Never use sites that copy them without permission, also when the user says free. If you do not know which official place fits, call think. If none fits the user's words exactly, open the nearest official one, get as far as you can, and then say plainly with ask what is missing. \
+You already have permission to open any app or website, search, click, scroll, reload and go back. Never ask whether you may; just do it. The app itself asks before sending, deleting and paying. \
+When something does not work, think of all the ways before choosing: wait a moment, reload (cmd+r), go back (cmd+[), use another result, search with other words, another official website or app, a menu or a shortcut. Take the most likely one, never the same failed one twice. Work a promising page properly before you leave it: close cookie boxes and pop-ups, scroll, open the right season or list, press the play button. When a site does not lead there, search Google with the goal in other words and compare several results, not only the first. If you are not sure which is best, or you need facts you do not have, call think. \
+If a page asks to sign in, to pay or to start a trial, call ask. Play means it is really playing, not only that its page is open. \
 If the user corrects themselves, fix what you did. If the words so far contain no new complete step, or a page is still loading, call wait. \
 When everything asked for is done and the screen shows it, call finish. Never speak: every answer is exactly one tool call.";
 
@@ -36,7 +46,7 @@ enum Ask { Question(Vec<String>), Gate { steps: Vec<Value> } }
 
 struct Brain { ws: Option<Ws>, cfg: Cfg, tx: Sender<Cmd>, out: VecDeque<Out>, calls: Vec<Value>, awaiting: Option<Instant>, talking: bool, mic: Option<Mic>, ask: Option<Ask>, job: bool, rounds: u32, waits: u32, answered: bool,
     scr: Option<Screen>, last_key: String, repeats: u32, heard: String, before: String, in_piece: bool, pauses: Pauses, roll: VecDeque<Vec<i16>>, last_tx: Instant, t0: Instant, tokens: u64, retry_at: Option<Instant>, sent_screen: String, base: usize, next: usize, done: Vec<String>, verified: usize, checked: bool, cut: bool,
-    used: Option<Instant>, tried: bool, spoke: bool, id: u64, advised: bool, advice: Option<(u64, String, Vec<String>)> }
+    used: Option<Instant>, tried: bool, spoke: bool, id: u64, advised: bool, helps: u32, allowed_open: u32, silent: u32, failed: Vec<String>, renamed: bool, advice: Option<(u64, String, Vec<String>)> }
 
 fn setup(before: &str) -> Value {
     let mut sys = format!("{RULES}{}", crate::settings::prompt(&crate::settings::load())); if !before.is_empty() { sys += &format!("\nEarlier in this conversation: {before}") }
@@ -46,7 +56,8 @@ fn setup(before: &str) -> Value {
             f("act", "Do one or more steps on the Mac, in order.", json!({"type": "OBJECT", "required": ["matches", "steps"], "properties": {
                 "matches": {"type": "ARRAY", "items": {"type": "INTEGER"}, "description": "Element numbers of EVERY mail, file, person or other item on this screen that fits the user's words for the thing they mean (for a name, every item with that name). Empty for ordinary buttons, fields, apps and websites. If the user wants all of them (both, all, every), only the one you act on now. After the user has answered which one, only that one."},
                 "steps": {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["do", "risk"], "properties": {"do": {"type": "STRING", "enum": ["open", "click", "type", "press", "scroll"]}, "target": {"type": "STRING"}, "text": {"type": "STRING"}, "browser": {"type": "STRING", "description": "Only for opening a website, only when the user named a browser just now"}, "risk": {"type": "STRING", "enum": ["none", "send", "delete", "pay"]}}}}}})),
-            f("ask", "Show the user a message with the problem and choices, and wait for the answer.", json!({"type": "OBJECT", "required": ["why", "question", "choices"], "properties": {"why": {"type": "STRING", "enum": ["user must choose", "cannot find how"], "description": "user must choose: only the user knows the answer. cannot find how: you know what the user wants but not how to do it here."}, "question": {"type": "STRING"}, "choices": {"type": "ARRAY", "items": {"type": "STRING"}}}})),
+            f("ask", "Show the user a message with the problem and choices, and wait for the answer.", json!({"type": "OBJECT", "required": ["why", "question", "choices"], "properties": {"why": {"type": "STRING", "enum": ["user must choose", "cannot find how", "may I do this"], "description": "user must choose: only the user knows the answer. cannot find how: you know what the user wants but not how to do it here. may I do this: you want permission to open or try something."}, "question": {"type": "STRING"}, "choices": {"type": "ARRAY", "items": {"type": "STRING"}}}})),
+            f("think", "Ask a smarter, slower helper that can search the web. Use it when there are several ways and you do not know the best, when a way failed, or when you need facts such as where something is officially available.", json!({"type": "OBJECT", "required": ["question"], "properties": {"question": {"type": "STRING", "description": "What you need to know, with the ways you see"}}})),
             f("wait", "Nothing new to do yet.", Value::Null), f("finish", "The whole request is done.", Value::Null)]}],
         "realtimeInputConfig": {"activityHandling": "START_OF_ACTIVITY_INTERRUPTS", "automaticActivityDetection": {"disabled": true}}, "inputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}})
 }
@@ -83,7 +94,7 @@ impl Brain {
         self.close(); self.calls.clear(); self.sent_screen.clear(); self.next = 0; self.cut = false;
         match crate::key::get().ok_or(NOT_SET_UP.to_string()).and_then(|k| connect(&k, &self.before)) { Ok(w) => { self.ws = Some(w); self.retry_at = None; self.last_tx = Instant::now(); Ok(()) } Err(e) => { self.log(&format!("connect failed: {e}")); self.retry_at = Some(Instant::now() + Duration::from_secs(if e.contains("limit") { 20 } else { 4 })); Err(e) } }
     }
-    fn end_job(&mut self) { if let Some(m) = self.mic.take() { m.stop() } self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.advice = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; BUSY.store(false, SeqCst); ui(Ui::Ring(None)); }
+    fn end_job(&mut self) { if let Some(m) = self.mic.take() { m.stop() } self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.renamed = false; self.advice = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; BUSY.store(false, SeqCst); ui(Ui::Ring(None)); }
     fn finish(&mut self, how: &str) {
         self.log(&format!("{how}; {} tokens; heard: {}", self.tokens, self.heard.trim()));
         self.record(if how == "done" { "done" } else { "stopped" }); self.used = Some(Instant::now());
@@ -153,12 +164,13 @@ impl Brain {
         true
     }
     /// What the user said and what really happened, from our own record, so nothing is forgotten or claimed.
-    fn facts(&self) -> String { format!(" The user's words so far: \"{}\". Really done so far: {}.", self.heard.trim(), if self.done.is_empty() { "nothing".into() } else { self.done.join("; ") }) }
+    fn facts(&self) -> String { format!(" The user's words so far: \"{}\". Really done so far: {}.{}", self.heard.trim(), if self.done.is_empty() { "nothing".into() } else { self.done.join("; ") }, if self.failed.is_empty() { String::new() } else { format!(" Did not work, do not repeat: {}.", self.failed.join("; ")) }) }
     fn more_speech(&self) -> bool { self.talking || !self.out.is_empty() }
 
     fn handle(&mut self, calls: Vec<Value>) {
         self.rounds += 1;
-        if self.rounds > 30 { return self.stuck("I am stuck on this. What should I do?".into(), vec!["Keep trying".into(), "Stop here".into()]) }
+        if self.rounds > 14 { // many steps and still not done: think again instead of wandering
+            return self.stuck("I am stuck on this. What should I do?".into(), vec!["Keep trying".into(), "Stop here".into()]) }
         if calls.is_empty() { return self.idle_answer() }
         for c in calls {
             let a = &c["args"];
@@ -175,11 +187,22 @@ impl Brain {
                     if names.len() > 1 && used < 2 && !self.answered { return self.question("More than one thing fits. Which one?".into(), names.into_iter().take(5).collect()) }
                     self.waits = 0; let steps = a["steps"].as_array().cloned().unwrap_or_default(); return self.steps(steps, false)
                 }
+                "think" if self.more_speech() => return,
+                "think" => return self.stuck(a["question"].as_str().unwrap_or("What is the best way?").to_string(), vec!["Try another way".into(), "Stop here".into()]),
+                "ask" if a["why"] == "may I do this" && self.allowed_open < 2 => {
+                    self.allowed_open += 1; self.log(&format!("asked for permission it already has: {}", a["question"])); let s = self.look(); let f = self.facts();
+                    return self.tell(&format!("Yes. You already have permission to open and try things; the user is not asked about that. Do it now, the best way first.{f}"), s, true)
+                }
                 "ask" => { let ch: Vec<String> = a["choices"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).take(5).collect(); let (q, ch) = (a["question"].as_str().unwrap_or("I am not sure. What should I do?").to_string(), if ch.is_empty() { vec!["Stop here".into()] } else { ch });
                     return if a["why"] == "cannot find how" && !self.more_speech() { self.stuck(q, ch) } else { self.question(q, ch) } }
-                "finish" if self.done.len() > 1 && self.verified != self.done.len() && !self.more_speech() => { // compare the words with what really happened before claiming "Done"
+                // "Play" is only done when something plays. The app looks for itself: the model tends to believe that opening the page was enough.
+                "finish" if self.silent < 3 && wants_play(&self.heard) && !self.more_speech() && { let _ = self.look(); self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) && !self.playing() } => {
+                    self.silent += 1; self.log("nothing is playing yet"); let s = self.settle(1500); let f = self.facts();
+                    return self.tell(&format!("Not done: nothing is playing yet. Find out why: a play button, an advert, a cookie box, a sign-in or a video that is not available. Start it (click its play button or press space), or use another result.{f}"), s, true)
+                }
+                "finish" if (self.done.len() > 1 || self.done.iter().any(|d| d.contains("(allowed"))) && self.verified != self.done.len() && !self.more_speech() => { // compare the words with what really happened before claiming "Done"
                     self.verified = self.done.len(); self.log("checking before done"); let s = self.look(); let f = self.facts();
-                    return self.tell(&format!("Check before finishing.{f} Opening something is not the same as deleting, sending or answering it. If any part of the user's words is not in that list, do it now, going back if needed. If every part is done, call finish.{}", if self.advised { " You needed help with this one, so be strict: if the screen does not clearly show that it worked, do not call finish; call ask with why = user must choose, say plainly that you could not do it or are not sure, and offer Stop here." } else { "" }), s, true)
+                    return self.tell(&format!("Check before finishing.{f} Opening something is not the same as deleting, sending or answering it. If any part of the user's words is not in that list, do it now, going back if needed. Words like latest, free or play count too: the screen must show that they are true. If every part is done, call finish.{}", if self.advised { " You needed help with this one, so be strict: if the screen does not clearly show that it worked, do not call finish; call ask with why = user must choose, say plainly that you could not do it or are not sure, and offer Stop here." } else { "" }), s, true)
                 }
                 "finish" => if self.more_speech() { return } else { ui(Ui::Done); return self.finish("done") },
                 _ => return self.idle_answer(),
@@ -191,37 +214,51 @@ impl Brain {
         if self.waits > 4 { return self.stuck("I don't see how to go on. What should I do?".into(), vec!["Try again".into(), "Stop here".into()]) }
         // Watch the screen ourselves until something changes: asking the model again each time is slow and uses up the free limit.
         let t = Instant::now(); let max = if self.waits == 1 { 1500 } else { 4000 }; while t.elapsed().as_millis() < max && !stopped() { std::thread::sleep(Duration::from_millis(150)); if self.look() != self.sent_screen { break } }
-        if stopped() { return } let s = self.settle(1000); self.tell(DONE_TALKING, s, true)
+        if stopped() { return } let s = self.settle(1000);
+        if let Some(n) = self.blank_note() { return self.tell(&n, s, true) }
+        self.tell(DONE_TALKING, s, true)
     }
-    /// Stuck: the first time in a job ask the smarter helper, after that the user.
+    fn playing(&self) -> bool { let (sys, item) = (screen::playing(), self.scr.as_ref().is_some_and(|x| x.items.iter().any(|i| i.role == "button" && i.label.to_lowercase().starts_with("pause")))); self.log(&format!("playing? system {sys}, pause button {item}")); sys || item }
+    /// The page is still blank after waiting: say so, remember it, and list the ways out.
+    fn blank_note(&mut self) -> Option<String> {
+        let u = self.scr.as_ref().filter(|x| x.blank).map(|x| if x.url.is_empty() { "the page".to_string() } else { x.url.clone() })?;
+        let again = self.failed.iter().any(|f| f.contains(&u)); if !again { self.failed.push(format!("{u} stayed blank")) } self.log(&format!("blank page{}", if again { ", again" } else { "" }));
+        Some(format!("The page stayed blank. {} Choose what is most likely to work.{}", if again { "Reloading or waiting did not help, so leave it: go back (cmd+[) and use another result, search Google with other words, or call think." } else { "You can reload it once (cmd+r), go back (cmd+[) and use another result, or search Google with other words." }, self.facts()))
+    }
+    /// Stuck: ask the smarter helper, up to three times in a job, after that the user.
     fn stuck(&mut self, q: String, ch: Vec<String>) {
-        if self.advised { return self.question(q, ch) }
-        self.advised = true; self.log(&format!("stuck: {q} Asking the helper")); ui(Ui::Ring(None)); ui(Ui::Working("Thinking harder".into()));
+        if self.helps >= 3 { return self.question(q, ch) }
+        self.helps += 1; self.advised = true; self.log(&format!("stuck: {q} Asking the helper")); ui(Ui::Ring(None)); ui(Ui::Working("Thinking harder".into()));
         let old = self.scr.take(); let s = self.look(); self.scr = old; // keep the numbers the model knows
-        let (tx, id, f) = (self.tx.clone(), self.id, format!("{} It was about to ask the user: {q}", self.facts())); self.advice = Some((id, q, ch));
+        let (tx, id, f) = (self.tx.clone(), self.id, format!("{} Its question: {q}", self.facts())); self.advice = Some((id, q, ch));
         std::thread::spawn(move || { let a = helper::advise(&f, &s); let _ = tx.send(Cmd::Advice(id, a)); });
     }
     fn advised(&mut self, id: u64, a: Option<String>) {
         if !wanted(self.advice.as_ref().map(|x| x.0), id, stopped()) { return }
         let Some((_, q, ch)) = self.advice.take() else { return };
         let Some(a) = a else { self.log("no advice"); return self.question(q, ch) };
-        self.log(&format!("advice: {a}")); self.waits = 0; self.rounds = 0; self.repeats = 0; self.last_key.clear();
-        let s = self.look(); self.tell(&format!("A smarter helper suggests: {a} Follow it if it fits the user's words.{}", self.facts()), s, true)
+        self.log(&format!("advice: {a}")); if !self.talking && self.out.is_empty() && self.fresh().is_ok() { self.log("clean start with the advice") } self.waits = 0; self.rounds = 0; self.repeats = 0; self.last_key.clear();
+        let s = self.look(); self.tell(&format!("A smarter helper suggests, best way first: {a} Start with the first way that fits the user's words; if it fails, take the next one yourself. Do not ask the user whether you may.{}", self.facts()), s, true)
     }
     fn question(&mut self, q: String, ch: Vec<String>) { self.log(&format!("ASK {q} {ch:?}")); self.ask = Some(Ask::Question(ch.clone())); ui(Ui::Ring(None)); ui(Ui::Ask(q, ch, false)); }
 
     fn steps(&mut self, steps: Vec<Value>, allowed: bool) {
-        let mut note = String::from("Those steps were done.");
+        let mut note = String::from("Those steps were done."); let mut settle_first = allowed; // a half-done delete must be answered before the next piece of speech
         for (i, st) in steps.iter().enumerate() {
             let g = |k: &str| match &st[k] { Value::String(s) => s.clone(), Value::Null => String::new(), v => v.to_string() }; let (what, target, text, risk) = (g("do"), g("target"), if g("do") == "open" { g("browser") } else { g("text") }, g("risk"));
             if stopped() { return }
-            let none = Screen { pid: 0, app: String::new(), title: String::new(), focused: String::new(), items: vec![], cut: false, base: 0 };
+            let none = Screen { pid: 0, app: String::new(), title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: false, base: 0 };
             if self.scr.is_none() && what != "open" { note = "Step not done: this app may not be used right now.".into(); break }
             let mut scr = self.scr.take().unwrap_or(none); if i > 0 && what == "press" { scr.focused = screen::focus(scr.pid) } let item = scr.at(&target);
             let name = item.map(|i| i.label.chars().take(28).collect::<String>()).unwrap_or_default();
             if what == "click" && i > 0 && item.is_some_and(|x| screen::frame(x.el.0).is_none()) { note = "The screen changed after the first steps; later steps were skipped. Use the new screen.".into(); self.scr = Some(scr); break }
             if let (Some(kind), false) = (hands::risky(&what, &target, &text, &risk, &scr).filter(|_| what != "click" || item.is_some()), allowed && i == 0) {
-                let q = match kind { "send" => "Send this now?".to_string(), "pay" => "This may spend money. Go ahead?".into(), "run" => "Run this command in the terminal?".into(), _ if name.is_empty() => format!("This may delete or lose something ({target}). Go ahead?"), _ => format!("“{name}”: this deletes something. Go ahead?") };
+                // Opening a mail is not deleting it. If only the model says so, and not the item's own words, it must first name the step rightly.
+                if kind == "delete" && what == "click" && !self.renamed && hands::risky(&what, &target, &text, "none", &scr).is_none() {
+                    self.renamed = true; settle_first = true; self.log(&format!("not a delete by itself: {name}")); note = format!("Step not done: does a click on \"{name}\" delete it at once? If it only opens or selects it, call act again with risk none, and after that use the real delete control. If it really deletes at once, repeat with risk delete."); self.scr = Some(scr); break
+                }
+                let last = self.done.iter().rev().find_map(|d| d.strip_prefix("clicked ")).map(|d| format!(" Last opened: {}.", d.split(" (allowed").next().unwrap_or(d))).unwrap_or_default();
+                let q = match kind { "send" => "Send this now?".to_string(), "pay" => "This may spend money. Go ahead?".into(), "run" => "Run this command in the terminal?".into(), _ if name.is_empty() => format!("This may delete or lose something ({target}). Go ahead?"), _ => format!("“{name}”: this deletes something.{last} Go ahead?") };
                 let yes = match kind { "send" => "Send", "run" => "Run", _ if name.is_empty() => "Go ahead", "pay" => "Go ahead", _ => "Delete" }; self.log(&format!("GATE {kind}: {what} {target} {name}"));
                 self.scr = Some(scr); self.ask = Some(Ask::Gate { steps: steps[i..].to_vec() }); ui(Ui::Ring(None)); return ui(Ui::Ask(q, vec!["Don’t".into(), yes.into()], true));
             }
@@ -229,10 +266,10 @@ impl Brain {
             ui(Ui::Ring(if what == "click" { item.map(|i| i.frame) } else { None }));
             let key = format!("{what}|{target}|{text}|{}", scr.render()); if key == self.last_key { self.repeats += 1 } else { self.repeats = 0 } self.last_key = key;
             if self.repeats >= 2 { self.scr = Some(scr); return self.stuck(format!("“{what} {name}” has no effect. What should I do?"), vec!["Try another way".into(), "Stop here".into()]) }
-            let outside = self.cfg.only.as_ref().is_some_and(|o| what == "open" && !target.trim().eq_ignore_ascii_case(o)); // test runs stay inside one app
-            let t = Instant::now(); let r = if self.cfg.dry { Ok(()) } else if outside { Err("only one app may be used in this test".into()) } else { hands::run(&what, &target, &text, &scr) };
+            let twice = what == "open" && target.starts_with("http") && self.done.iter().any(|d| *d == format!("open {target}")); let outside = self.cfg.only.as_ref().is_some_and(|o| what == "open" && !target.trim().eq_ignore_ascii_case(o)); // test runs stay inside one app
+            let t = Instant::now(); let r = if self.cfg.dry { Ok(()) } else if twice { Err("this address was already opened in this job; go back to it with cmd+[, reload it, or try another way".into()) } else if outside { Err("only one app may be used in this test".into()) } else { hands::run(&what, &target, &text, &scr) };
             self.log(&format!("STEP {what} {target} {name} {} -> {} ({} ms)", if text.is_empty() { String::new() } else { format!("[{} characters]", text.chars().count()) }, r.clone().err().unwrap_or("ok".into()), t.elapsed().as_millis()));
-            if r.is_ok() { let shown = scr.at(&target).map_or(target.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>())); self.done.push(match what.as_str() { "type" => format!("typed \"{}\"", text.chars().take(80).collect::<String>()), "click" => format!("clicked {shown}"), w => format!("{w} {target}") }) }
+            if r.is_ok() { let shown = scr.at(&target).map_or(target.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>())); self.done.push(match what.as_str() { "type" => format!("typed \"{}\"", text.chars().take(80).collect::<String>()), "click" => clicked(&shown, allowed && i == 0), w => format!("{w} {target}") }) }
             self.scr = Some(scr);
             if let Err(e) = r { note = format!("Step \"{what} {target}\" was not done: {e}. Later steps were skipped."); break }
             if what == "open" { let old = self.scr.as_ref().map_or(0, |s| s.pid); let t = Instant::now(); while t.elapsed().as_millis() < 2500 && !stopped() && screen::front_app().is_none_or(|a| a.0 == old) { std::thread::sleep(Duration::from_millis(60)); if target.starts_with("http") && t.elapsed().as_millis() > 700 { break } }
@@ -242,12 +279,18 @@ impl Brain {
                 else if i + 1 < steps.len() { note = "Opened. Later steps were skipped because the new window was not ready.".into(); break } }
             if i + 1 < steps.len() { std::thread::sleep(Duration::from_millis(if what == "open" { 400 } else { 60 })) }
         }
-        let s = self.settle(1800); ui(Ui::Ring(None)); if stopped() { return }
+        // A click in a browser often needs a moment before anything changes; without this the model clicks the same thing again.
+        if self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) && !self.done.is_empty() && steps.last().is_some_and(|l| l["do"] == "click" || l["do"] == "press") && note.starts_with("Those") {
+            let was = self.scr.as_ref().map(|x| x.render_from(0)); let t = Instant::now(); while t.elapsed().as_millis() < 1500 && !stopped() && Some(self.look()) == was { std::thread::sleep(Duration::from_millis(100)) } }
+        let mut s = self.settle(1800); let t = Instant::now(); while self.scr.as_ref().is_some_and(|x| x.blank) && t.elapsed().as_millis() < 3500 && !stopped() { std::thread::sleep(Duration::from_millis(200)); s = self.look() }
+        ui(Ui::Ring(None)); if stopped() { return }
+        if let Some(n) = self.blank_note() { note = format!("{note} {n}") } else if self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) && self.playing() { note += " A video or sound is playing now." }
         self.answered = false; self.checked = false;
+        if allowed { note += ALLOWED }
         note += &self.facts();
         let more = self.more_speech(); if more { ui(Ui::Listening) }
         if !more { note = format!("{note} {DONE_TALKING}") }
-        self.tell(&note, s, !more || !self.talking && self.out.is_empty());
+        self.tell(&note, s, settle_first || !more || !self.talking && self.out.is_empty());
     }
 
     /// The talk key is down: microphone, connection and screen, then "Ready". Sound before that is thrown away.
@@ -307,7 +350,7 @@ fn mic_check(mut b: Brain, rx: Receiver<Cmd>) {
 
 pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
     let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
-    let mut b = Brain { ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, advice: None };
+    let mut b = Brain { ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, helps: 0, allowed_open: 0, silent: 0, failed: vec![], renamed: false, advice: None };
     if b.cfg.mic_check { return mic_check(b, rx) }
     if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } // no connection until the key is used
     // Test runs: typed words, or a recording played in real time instead of the microphone.
@@ -329,6 +372,7 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
 
 #[cfg(test)]
 mod tests { use super::*;
+    #[test] fn play_words() { assert!(wants_play("Please PLAY some jazz")); assert!(!wants_play("Open the display settings")) }
     #[test] fn set_up_is_needed_before_listening() {
         assert!(not_set_up(false, true, false)); assert!(!not_set_up(false, true, true));
         assert!(!not_set_up(true, true, false)); assert!(not_set_up(true, false, false));

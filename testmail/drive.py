@@ -25,7 +25,7 @@ hot, asked, names = [], 0, None
 for l in app.stderr:
     l = l.strip()
     if mic and l.endswith("] ready"): threading.Thread(target=talk, daemon=True).start()
-    if mic and re.search(r"\] (done;|stopped)|released before", l): time.sleep(0.5); app.terminate(); break
+    if mic and re.search(r"\] (done;|stopped)|released before", l): say(l); time.sleep(0.5); app.terminate(); break
     if " ASK " in l: names = re.findall(r'"((?:[^"\\]|\\.)*)"', l[l.rindex('["'):])
     if " GATE " in l: names = None
     if l.startswith("HOT"): hot = re.findall(r"([\d.]+),([\d.]+)", l); 
