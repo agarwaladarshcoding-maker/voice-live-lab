@@ -211,7 +211,7 @@ Other sound, measured with Bluetooth earbuds: first sound of the microphone afte
 
 | What | Before | After |
 |---|---|---|
-| First sign on the screen | when the working thread gets to it: after a job it connects anew (0.6 to 0.8 s), during a step up to 2.5 s | 2 to 17 ms, 4 presses; 13 ms while the working thread was blocked |
+| First sign on the screen | when the working thread gets to it: after a job it connects anew (0.6 to 0.8 s), during a step up to 2.5 s | 2 to 21 ms, 5 presses; 13 ms while the working thread was blocked |
 | First sound, earbuds as the Mac's microphone | 0.27 to 0.40 s when just used, 0.99 s when not (6 tries) | built-in microphone: first pieces after 0.13 to 0.15 s, real sound after 0.26 to 0.34 s |
 | Music in the earbuds while talking | they switch to talking quality | the earbuds' microphone is not opened, so they have no reason to switch; not checked by ear |
 | First word on the screen, speech begins at 0.3 s | "Open Calendar" 1.7 s; a sentence of 5 s without a pause 5.8 s | 1.1 s in both |
@@ -225,6 +225,6 @@ Other sound, measured with Bluetooth earbuds: first sound of the microphone afte
 
 **Apple's speech recognition on this Mac**, recordings in real time: `DictationTranscriber` shows words every 0.25 s, `SpeechTranscriber` once a second. Neither asked for a permission. The older `SFSpeechRecognizer` needs one and was not used.
 
-**What is left in a small job** ("Set the volume to 30 %", practice, 2 runs): key up to "Done" 1.6 and 2.0 s. Nearly all of it is Gemini: first answer 1.0 and 1.4 s after the last piece of speech, then two answers of 0.3 s each, one of them the check before "Done". The check stays.
+**What is left in a small job** ("Set the volume to 30 %" twice, a new folder once, practice, 3 jobs): key up to "Done" 1.3 to 2.0 s. Nearly all of it is Gemini: first answer 0.6 to 1.4 s after the last piece of speech, then two answers of 0.3 s each, one of them the check before "Done". The check stays.
 
 Not tested: a real person's voice with the built-in microphone, a really closed lid, other earbuds, a Mac older than macOS 26.

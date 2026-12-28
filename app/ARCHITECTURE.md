@@ -14,7 +14,7 @@
 
 ## From the key to "Done"
 
-1. **Key down.** The key itself shows "Okay, starting" (2 to 17 ms) and starts the microphone. It does not wait for the working thread, which may be busy for seconds. Music or a video is paused and other sound is muted (not paused during a call).
+1. **Key down.** The key itself shows "Okay, starting" (2 to 21 ms) and starts the microphone. It does not wait for the working thread, which may be busy for seconds. Music or a video is paused and other sound is muted (not paused during a call).
 2. **Which microphone.** The Mac's default one. When that is Bluetooth earbuds, the built-in one is used instead, only by Adaskive: it starts sooner and the earbuds need not switch to talking quality. "Listen with my earbuds" under "Usual apps" turns this off. If the built-in one gives no sound for 0.5 s (lid closed), the default one takes over, for the next 2 minutes at once.
 3. **"Ready"** comes with the first real sound of the microphone, after about 0.3 s. From then on every word is kept, also while the connection is still being made or the working thread is busy.
 4. **While talking.** Speech is cut at pauses of 0.2 s and sent. The last 4 words stand under the pill. They come from Apple's speech recognition on this Mac, a new word every 0.25 s, the first one about 0.8 s after you begin. Without it they come from Gemini after each pause. The work always uses Gemini's text.
