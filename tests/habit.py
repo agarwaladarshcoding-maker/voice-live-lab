@@ -8,7 +8,11 @@ def port():
 running, lock = set(), threading.Lock()
 def spoken(words): # VOICE=Rishi says it aloud (to the app only) instead of typing it, in one breath
     if not (v := os.environ.get("VOICE")): return ["--text", words]
-    f = tempfile.mktemp(suffix=".pcm", dir=os.environ["S"]); sp.run(["sh", here + "/../voice.sh", f, v, re.sub(r"[.,:?!]", "", words)], stdout=sp.DEVNULL, check=True); return ["--pcm", f]
+    last = None
+    for _ in range(8): # the Mac's own voice sometimes writes a file with words missing: only a length that comes twice is whole
+        f = tempfile.mktemp(suffix=".pcm", dir=os.environ["S"]); sp.run(["sh", here + "/../voice.sh", f, v, re.sub(r"[.,:?!]", "", words)], stdout=sp.DEVNULL, check=True)
+        if last == (last := os.path.getsize(f)): break
+    return ["--pcm", f]
 def start(args, **k): # each in its own group, so that whatever it starts itself dies with it
     p = sp.Popen(args, start_new_session=True, **k)
     with lock: running.add(p)
