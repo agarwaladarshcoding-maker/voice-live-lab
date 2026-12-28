@@ -1,0 +1,1314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adaskive — Yellow &amp; White Design Mock</title>
+<style>
+:root {
+  color-scheme: light dark;
+
+  /* Brand & surfaces (light) */
+  --bg: #fffef9;
+  --surface: #ffffff;
+  --surface-subtle: #f7f4ea;
+  --surface-warm: #fff5c2;
+  --yellow: #ffd426;
+  --yellow-hover: #f2c511;
+  --yellow-soft: #ffe875;
+  --desk: #fff2b2;
+  --field: #ffffff;
+
+  /* Text (high contrast, never yellow on white) */
+  --ink: #1c1914;
+  --ink-soft: #564e41;
+  --ink-on-yellow: #1c1914;
+
+  /* Borders & feedback */
+  --line: #e7dfc7;
+  --line-strong: #d4c8a6;
+  --good: #146c43;
+  --good-bg: #e7f6ee;
+  --bad: #a8261e;
+  --bad-bg: #fdeeea;
+  --focus: #1c1914;
+  --switch-on: #1f8a4c;
+  --switch-off: #c8c1ae;
+
+  /* On-screen orb preview panel */
+  --panel-bg: #1e1b14;
+  --panel-border: rgba(255, 212, 38, 0.35);
+  --panel-ink: #faf7ee;
+  --panel-choice: rgba(255, 255, 255, 0.14);
+  --orb-ring: #fffef9;
+  --orb-bg: #ffd426;
+  --orb-ink: #1c1914;
+  --orb-grey: #b8b1a0;
+
+  /* Sizing, spacing, radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --btn-h: 36px;
+
+  /* Type */
+  --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --shadow-sm: 0 1px 2px rgba(28, 25, 20, 0.05);
+  --shadow-md: 0 6px 18px rgba(28, 25, 20, 0.08);
+  --shadow-panel: 0 8px 20px rgba(28, 25, 20, 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14120d;
+    --surface: #1e1b14;
+    --surface-subtle: #252118;
+    --surface-warm: #2c2512;
+    --yellow: #ffd426;
+    --yellow-hover: #ffe05c;
+    --yellow-soft: #4d3f12;
+    --desk: #272111;
+    --field: #17150f;
+
+    --ink: #faf6eb;
+    --ink-soft: #c4bba6;
+    --ink-on-yellow: #1a1710;
+
+    --line: #393221;
+    --line-strong: #50462e;
+    --good: #6ed9a3;
+    --good-bg: #142c20;
+    --bad: #ff9c94;
+    --bad-bg: #361916;
+    --focus: #ffd426;
+    --switch-on: #34c759;
+    --switch-off: #534c3a;
+
+    --panel-bg: #0f0d09;
+    --panel-border: rgba(255, 212, 38, 0.45);
+    --panel-ink: #faf6eb;
+    --panel-choice: rgba(255, 255, 255, 0.14);
+    --orb-ring: #2c2512;
+    --orb-bg: #ffd426;
+    --orb-ink: #1a1710;
+    --orb-grey: #6e6757;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+    --shadow-panel: 0 8px 22px rgba(0, 0, 0, 0.45);
+  }
+}
+
+* { box-sizing: border-box; margin: 0; }
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Mock-only top switcher */
+.mock-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-4);
+  background: var(--surface-subtle);
+  border-bottom: 1px dashed var(--line-strong);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.mock-tag {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  padding-right: var(--space-2);
+  border-right: 1px solid var(--line-strong);
+  margin-right: 2px;
+}
+.mock-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.mock-btn:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+.mock-btn.active {
+  background: var(--yellow);
+  color: var(--ink-on-yellow);
+  border-color: var(--yellow);
+}
+
+/* App chrome */
+.app-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.brand-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--yellow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.steps i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+}
+.steps i.past {
+  background: var(--ink);
+}
+.steps i.on {
+  width: 28px;
+  background: var(--yellow);
+  box-shadow: inset 0 0 0 1px rgba(28, 25, 20, 0.18);
+}
+.step-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  min-width: 72px;
+  text-align: right;
+}
+
+/* Main scroll area */
+main {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--space-6);
+  display: flex;
+  flex-direction: column;
+}
+.screen {
+  width: 100%;
+  max-width: 1280px;
+  margin: auto;
+  display: none;
+}
+.screen.active {
+  display: block;
+}
+
+/* Typography */
+h1 {
+  font-size: 28px;
+  font-weight: 750;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  margin-bottom: var(--space-2);
+}
+h2 {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  margin-bottom: var(--space-1);
+}
+h3 {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  margin-bottom: var(--space-2);
+}
+p {
+  color: var(--ink-soft);
+  max-width: 60ch;
+}
+.small {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  margin-top: var(--space-3);
+}
+.eyebrow {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: var(--surface-warm);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  padding: 3px 10px;
+  margin-bottom: var(--space-3);
+}
+
+/* Controls */
+button {
+  font: inherit;
+  font-weight: 600;
+  min-height: var(--btn-h);
+  padding: 6px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+button:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+button.main {
+  background: var(--yellow);
+  border-color: var(--yellow);
+  color: var(--ink-on-yellow);
+  font-weight: 700;
+}
+button.main:hover:not(:disabled) {
+  background: var(--yellow-hover);
+  border-color: var(--yellow-hover);
+}
+button.plain {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+button.plain:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+input[type="text"],
+input[type="password"],
+textarea {
+  font: inherit;
+  color: var(--ink);
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  min-height: var(--btn-h);
+  width: 100%;
+}
+input[type="text"]:focus,
+input[type="password"]:focus,
+textarea:focus {
+  border-color: var(--ink);
+}
+label {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+
+/* Cards & layout helpers */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4) var(--space-5);
+  box-shadow: var(--shadow-sm);
+}
+.card + .card {
+  margin-top: var(--space-3);
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.row input {
+  flex: 1;
+  min-width: 180px;
+}
+.split {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-5);
+  align-items: start;
+}
+.visual-panel {
+  background: var(--surface-warm);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  padding: var(--space-5);
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  min-height: 22px;
+  margin-top: var(--space-2);
+  color: var(--ink-soft);
+}
+.status.ok {
+  color: var(--good);
+  background: var(--good-bg);
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+}
+.status.bad {
+  color: var(--bad);
+  background: var(--bad-bg);
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+}
+.status.pending {
+  color: var(--ink);
+  background: var(--surface-subtle);
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+}
+
+/* Orb & floating glass panel illustrations */
+.desk {
+  background: var(--desk);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  padding: var(--space-5);
+}
+.tiles-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4) var(--space-3);
+}
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.orb {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2px solid var(--orb-ring);
+  background: var(--orb-bg);
+  color: var(--orb-ink);
+  box-shadow: var(--shadow-md);
+  font-weight: 800;
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2.5px;
+  position: relative;
+  z-index: 1;
+}
+.orb.grey {
+  background: var(--orb-grey);
+}
+.orb b {
+  display: block;
+  width: 3px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--orb-ink);
+}
+.orb.wave b:nth-child(1) { height: 11px; }
+.orb.wave b:nth-child(2) { height: 18px; }
+.orb.wave b:nth-child(3) { height: 13px; }
+.orb.wave b:nth-child(4) { height: 8px; }
+.orb.dots b { width: 4px; height: 4px; }
+.glass {
+  margin-top: -6px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
+  color: var(--panel-ink);
+  font-weight: 600;
+  font-size: 12.5px;
+  padding: 8px 13px;
+  box-shadow: var(--shadow-panel);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.glass.ask {
+  flex-direction: column;
+  width: 100%;
+  max-width: 196px;
+  padding: 12px 10px 10px;
+  gap: 6px;
+}
+.glass em {
+  font-style: normal;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--yellow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: -4px;
+  flex: none;
+}
+.glass em::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--ink-on-yellow);
+}
+.choice {
+  display: block;
+  background: var(--panel-choice);
+  border-radius: 8px;
+  padding: 4px 10px;
+  align-self: stretch;
+  text-align: left;
+  font-size: 12px;
+}
+.pair {
+  display: flex;
+  gap: 6px;
+  align-self: stretch;
+}
+.pair .choice {
+  flex: 1;
+  text-align: center;
+}
+.choice.send {
+  background: var(--yellow);
+  color: var(--ink-on-yellow);
+  font-weight: 700;
+}
+.cap {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-top: 8px;
+}
+
+/* Keyboard diagram */
+.kb-wrap {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3) var(--space-4);
+}
+.kb {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 520px;
+  margin: 0 auto;
+}
+.kb rect {
+  fill: var(--surface-subtle);
+  stroke: var(--line-strong);
+  stroke-width: 1.25;
+}
+.kb text {
+  fill: var(--ink-soft);
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+.kb .hot rect {
+  fill: var(--yellow);
+  stroke: var(--ink);
+  stroke-width: 1.75;
+}
+.kb .hot text {
+  fill: var(--ink-on-yellow);
+  font-weight: 750;
+}
+
+/* Permission switch graphic */
+.perm-card {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-4);
+  align-items: center;
+}
+.sw {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  min-width: 176px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.sw .track {
+  width: 40px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background: var(--switch-on);
+  position: relative;
+  flex: none;
+}
+.sw .track::after {
+  content: "";
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  top: 3px;
+  right: 3px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+.sw.off .track {
+  background: var(--switch-off);
+}
+.sw.off .track::after {
+  right: auto;
+  left: 3px;
+}
+
+/* Usual apps grid */
+.apps-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+
+/* Example phrases */
+.say {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.say li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+/* Side-panel info list */
+.guide-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+.guide-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+}
+.num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--yellow);
+  color: var(--ink-on-yellow);
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 1px;
+}
+.guide-list strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.guide-list span {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+/* Home screen */
+.blocked-banner {
+  background: var(--bad-bg);
+  border: 1px solid var(--bad);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.blocked-banner h2 {
+  color: var(--bad);
+  font-size: 15px;
+  margin-bottom: 2px;
+}
+.blocked-banner p {
+  color: var(--ink);
+  font-size: 13px;
+}
+.home-layout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-5);
+}
+.day-group + .day-group {
+  margin-top: var(--space-4);
+}
+.log {
+  list-style: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+.log li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.log li:last-child {
+  border-bottom: 0;
+}
+.log .prompt-text {
+  color: var(--ink);
+  font-weight: 550;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.badge {
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+.badge.done {
+  background: var(--good-bg);
+  color: var(--good);
+}
+.badge.stopped {
+  background: var(--surface-subtle);
+  color: var(--ink-soft);
+}
+.badge.failed {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+.empty-box {
+  background: var(--surface-warm);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  padding: var(--space-5);
+}
+.empty-box h2 {
+  margin-bottom: 4px;
+}
+.empty-box .say {
+  grid-template-columns: 1fr;
+  margin-top: var(--space-3);
+}
+
+/* Footer bars */
+footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-6);
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0 auto 0 0;
+  cursor: pointer;
+}
+.check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--yellow);
+}
+
+/* Compact 780x600 tweaks */
+@media (max-width: 820px) {
+  main { padding: var(--space-4) var(--space-5); }
+  .app-header { padding: 10px var(--space-5); }
+  footer { padding: 10px var(--space-5); }
+  h1 { font-size: 24px; }
+  .desk { padding: var(--space-4); }
+  .visual-panel { padding: var(--space-4); }
+  .perm-card { grid-template-columns: 1fr; gap: var(--space-3); }
+  .sw { min-width: 0; width: 210px; }
+  #s6 .tiles-3 { gap: 10px 8px; }
+  #s6 .orb { width: 30px; height: 30px; font-size: 15px; }
+  #s6 .glass { padding: 5px 10px; font-size: 11.5px; }
+  #s6 .glass.ask { padding: 8px 8px 7px; gap: 4px; }
+  #s6 .choice { padding: 2px 8px; font-size: 11.5px; }
+  #s6 .cap { margin-top: 4px; font-size: 11px; }
+  #s6 .say li { padding: 7px 10px; font-size: 12.5px; }
+}
+
+/* Wide desktop layouts (1024px - 2560px+) */
+@media (min-width: 980px) {
+  main {
+    padding: var(--space-8) var(--space-12);
+  }
+  .app-header {
+    padding: var(--space-4) var(--space-12);
+  }
+  footer {
+    padding: var(--space-4) var(--space-12);
+  }
+  h1 {
+    font-size: 36px;
+  }
+  .split {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: var(--space-8);
+    align-items: center;
+  }
+  .split-top {
+    align-items: start;
+  }
+  .split-wide-right {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: var(--space-8);
+    align-items: start;
+  }
+  .home-layout {
+    grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.8fr);
+    gap: var(--space-8);
+    align-items: start;
+  }
+  .desk {
+    padding: var(--space-8) var(--space-6);
+  }
+  .visual-panel {
+    padding: var(--space-8);
+  }
+  #s1 .screen-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+    gap: var(--space-10);
+    align-items: center;
+  }
+  #s1 .copy {
+    text-align: left;
+  }
+  #s1 .copy p {
+    font-size: 16px;
+  }
+}
+
+@media (min-width: 1500px) {
+  .screen {
+    max-width: 1480px;
+  }
+  h1 {
+    font-size: 42px;
+  }
+  .desk {
+    padding: var(--space-10) var(--space-8);
+  }
+  .log li {
+    padding: 15px 20px;
+    font-size: 15px;
+  }
+}
+
+/* Calm motion */
+@media (prefers-reduced-motion: no-preference) {
+  .steps i {
+    transition: width 220ms ease, background-color 220ms ease;
+  }
+  button {
+    transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+  }
+  button:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  .orb.dots {
+    animation: orbPulse 1.6s ease-in-out infinite;
+  }
+  @keyframes orbPulse {
+    50% { transform: scale(1.06); }
+  }
+}
+</style>
+</head>
+<body>
+
+<nav class="mock-bar" aria-label="Mock screen switcher">
+  <span class="mock-tag">Mock only</span>
+  <button class="mock-btn active" data-screen="s1">1 Welcome</button>
+  <button class="mock-btn" data-screen="s2">2 Gemini key</button>
+  <button class="mock-btn" data-screen="s3">3 Helper (agy)</button>
+  <button class="mock-btn" data-screen="s4">4 Allow two things</button>
+  <button class="mock-btn" data-screen="s5">5 Usual apps</button>
+  <button class="mock-btn" data-screen="s6">6 Ready</button>
+  <button class="mock-btn" data-screen="home">7 Home</button>
+</nav>
+
+<header class="app-header">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+        <rect x="2" y="6" width="2.2" height="4" rx="1.1" fill="#1c1914"/>
+        <rect x="5.4" y="3" width="2.2" height="10" rx="1.1" fill="#1c1914"/>
+        <rect x="8.8" y="4.5" width="2.2" height="7" rx="1.1" fill="#1c1914"/>
+        <rect x="12.2" y="6.2" width="2.2" height="3.6" rx="1.1" fill="#1c1914"/>
+      </svg>
+    </span>
+    Adaskive
+  </div>
+  <div class="steps" id="stepDots" aria-label="Step 1 of 6"></div>
+  <div class="step-label" id="stepLabel">Step 1 of 6</div>
+</header>
+
+<main id="main">
+
+  <!-- 1. Welcome -->
+  <section id="s1" class="screen active" aria-labelledby="s1-title">
+    <div class="screen-inner">
+      <div class="copy">
+        <span class="eyebrow">Voice agent for your Mac</span>
+        <h1 id="s1-title">Talk to your Mac</h1>
+        <p>Hold one key, say what you want, and Adaskive does it for you: it opens things, writes and clicks. It asks before it sends or deletes anything.</p>
+        <p class="small">Setting up takes a few minutes. You only do it once.</p>
+      </div>
+      <div class="desk">
+        <div class="tiles-3">
+          <div class="tile">
+            <div class="orb wave"><b></b><b></b><b></b><b></b></div>
+            <div class="glass">Listening<em></em></div>
+            <div class="cap">You speak</div>
+          </div>
+          <div class="tile">
+            <div class="orb dots"><b></b><b></b><b></b></div>
+            <div class="glass">Opening Priya’s mail<em></em></div>
+            <div class="cap">It works</div>
+          </div>
+          <div class="tile">
+            <div class="orb">
+              <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <path d="M4.2 9.4l3.1 3.1 6.5-6.8" stroke="#1c1914" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <div class="glass">Done</div>
+            <div class="cap">You carry on</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Gemini key -->
+  <section id="s2" class="screen" aria-labelledby="s2-title">
+    <div class="split split-top">
+      <div>
+        <span class="eyebrow">Step 2</span>
+        <h1 id="s2-title">Get your Gemini key</h1>
+        <p>Gemini is Google’s AI. A key is like a password that lets Adaskive use it for you.</p>
+        <div class="card" style="margin-top: var(--space-4);">
+          <h2>1. Get a key</h2>
+          <p>The button opens Google’s page. Sign in, create a key and copy it.</p>
+          <div class="row">
+            <button type="button">Get a free key</button>
+          </div>
+        </div>
+        <form class="card" onsubmit="return false">
+          <h2>2. Paste it here</h2>
+          <div class="row">
+            <label for="key-input" style="position:absolute;width:1px;height:1px;overflow:hidden;">Gemini key</label>
+            <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+            <button type="submit" class="main">Check and save</button>
+          </div>
+          <div class="status ok" role="status">Connected. Your key is saved on this Mac.</div>
+        </form>
+        <p class="small">While you use it, the text of the window in front is sent to Google. On the free tier Google may use it to improve its products.</p>
+      </div>
+      <aside class="visual-panel" aria-label="How the key works">
+        <h2>Three quick steps</h2>
+        <ul class="guide-list">
+          <li><span class="num">1</span><div><strong>Open Google’s page</strong><span>Sign in with your Google account.</span></div></li>
+          <li><span class="num">2</span><div><strong>Create and copy a key</strong><span>Copy the full text it gives you.</span></div></li>
+          <li><span class="num">3</span><div><strong>Paste and check</strong><span>Adaskive saves it on this Mac only.</span></div></li>
+        </ul>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 3. Connect the helper (agy) -->
+  <section id="s3" class="screen" aria-labelledby="s3-title">
+    <div class="split split-top">
+      <div>
+        <span class="eyebrow">Step 3</span>
+        <h1 id="s3-title">Connect the helper</h1>
+        <p>Gemini Helium is the helper that steps in when the fast one is stuck. It runs through Google’s Antigravity app, called <b>agy</b> for short, with your Google account.</p>
+        <div class="card" style="margin-top: var(--space-4);">
+          <div class="status bad" role="status">Almost there. Choose “Sign in”, then “Check”.</div>
+          <div class="row">
+            <button type="button" class="main">Check</button>
+            <button type="button">Sign in</button>
+            <button type="button">Get it</button>
+          </div>
+          <p class="small"><b>Get it</b> opens the download page. <b>Sign in</b> opens a window with a few lines of text: follow them, then come back and press <b>Check</b>.</p>
+        </div>
+      </div>
+      <aside class="visual-panel" aria-label="Helper status overview">
+        <h2>How the helper fits in</h2>
+        <ul class="guide-list">
+          <li><span class="num">1</span><div><strong>Fast model first</strong><span>Handles everyday clicks, typing and opening apps.</span></div></li>
+          <li><span class="num">2</span><div><strong>Gemini Helium steps in</strong><span>Takes over only when the fast one is stuck.</span></div></li>
+          <li><span class="num">3</span><div><strong>Uses your Google account</strong><span>Runs through Antigravity (agy) on this Mac.</span></div></li>
+        </ul>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 4. Allow two things -->
+  <section id="s4" class="screen" aria-labelledby="s4-title">
+    <span class="eyebrow">Step 4</span>
+    <h1 id="s4-title">Allow two things</h1>
+    <p>Your Mac asks you before any app may do these. Turn on both.</p>
+    <div style="margin-top: var(--space-4);">
+      <div class="card perm-card">
+        <div>
+          <h2>Accessibility</h2>
+          <p>Lets Adaskive read the window in front, click and type. Newer Macs call it “Device Control and Data Access”.</p>
+          <div class="status ok" role="status">On</div>
+        </div>
+        <div class="sw" role="img" aria-label="A switch next to Adaskive, turned on">
+          <span>Adaskive</span>
+          <span class="track"></span>
+        </div>
+      </div>
+      <div class="card perm-card">
+        <div>
+          <h2>Microphone</h2>
+          <p>Lets it hear you, only while you hold the key.</p>
+          <div class="status pending" role="status">Not on yet</div>
+          <div class="row">
+            <button type="button" class="main">Allow the microphone</button>
+          </div>
+        </div>
+        <div class="sw off" role="img" aria-label="A switch next to Adaskive, turned off">
+          <span>Adaskive</span>
+          <span class="track"></span>
+        </div>
+      </div>
+    </div>
+    <p class="small">Come back here after you switch them on. The ticks appear by themselves.</p>
+  </section>
+
+  <!-- 5. Usual apps -->
+  <section id="s5" class="screen" aria-labelledby="s5-title">
+    <div class="split-wide-right" style="display:grid; gap: var(--space-6);">
+      <div>
+        <span class="eyebrow">Step 5 &middot; Optional</span>
+        <h1 id="s5-title">Your usual apps</h1>
+        <p>This is optional. Fill in what you like, so you can just say “open my mail”.</p>
+        <div class="card" style="margin-top: var(--space-4);">
+          <label for="phrases">Your own phrases, one on each line</label>
+          <textarea id="phrases" rows="3" placeholder="morning = open mail"></textarea>
+        </div>
+      </div>
+      <div class="card">
+        <div class="apps-grid">
+          <div><label for="app-browser">Browser</label><input id="app-browser" type="text" value="Safari" placeholder="Safari, Chrome…"></div>
+          <div><label for="app-mail">Mail</label><input id="app-mail" type="text" value="Mail" placeholder="Mail, Gmail…"></div>
+          <div><label for="app-calendar">Calendar</label><input id="app-calendar" type="text" placeholder="an app or a web address"></div>
+          <div><label for="app-messages">Messages</label><input id="app-messages" type="text" placeholder="WhatsApp, Slack…"></div>
+          <div><label for="app-notes">Notes</label><input id="app-notes" type="text" placeholder="Notes, Notion…"></div>
+          <div><label for="app-music">Music</label><input id="app-music" type="text" placeholder="Spotify, Music…"></div>
+          <div><label for="app-docs">Documents</label><input id="app-docs" type="text" placeholder="Word, Google Docs…"></div>
+          <div><label for="app-work">Main work app</label><input id="app-work" type="text" placeholder="the app you use most"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. You are ready -->
+  <section id="s6" class="screen" aria-labelledby="s6-title">
+    <div class="split-wide-right" style="display:grid; gap: var(--space-5);">
+      <div style="display:grid; gap: var(--space-3);">
+        <div>
+          <span class="eyebrow">Step 6</span>
+          <h1 id="s6-title">You are ready</h1>
+          <p>Hold the <b>right Option</b> key, speak, then let go. Any other key or a click stops it. After Finish, nothing stays on your screen.</p>
+        </div>
+        <div class="kb-wrap">
+          <svg class="kb" viewBox="0 0 520 64" role="img" aria-label="Bottom row of a keyboard. The Option key to the right of the space bar is highlighted.">
+            <g><rect x="1" y="10" width="34" height="44" rx="6"/><text x="18" y="37">fn</text></g>
+            <g><rect x="39" y="10" width="44" height="44" rx="6"/><text x="61" y="37">control</text></g>
+            <g><rect x="87" y="10" width="44" height="44" rx="6"/><text x="109" y="37">option</text></g>
+            <g><rect x="135" y="10" width="54" height="44" rx="6"/><text x="162" y="37">⌘</text></g>
+            <g><rect x="193" y="10" width="160" height="44" rx="6"/></g>
+            <g><rect x="357" y="10" width="54" height="44" rx="6"/><text x="384" y="37">⌘</text></g>
+            <g class="hot"><rect x="415" y="4" width="58" height="56" rx="8"/><text x="444" y="37">option</text></g>
+            <g><rect x="477" y="10" width="42" height="44" rx="6"/><text x="498" y="37">◂ ▸</text></g>
+          </svg>
+        </div>
+        <div>
+          <h3>Try saying</h3>
+          <ul class="say">
+            <li>“Open YouTube”</li>
+            <li>“Open Priya’s mail and reply that I will come at five”</li>
+            <li>“Open TextEdit, make a new document and type buy milk”</li>
+            <li>“Start my morning”</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="desk">
+        <div class="tiles-3">
+          <div class="tile">
+            <div class="orb dots"><b></b><b></b><b></b></div>
+            <div class="glass">Okay, starting</div>
+            <div class="cap">Waking up</div>
+          </div>
+          <div class="tile">
+            <div class="orb wave"><b></b><b></b><b></b><b></b></div>
+            <div class="glass">Ready<em></em></div>
+            <div class="cap">Hold the key and speak</div>
+          </div>
+          <div class="tile">
+            <div class="orb wave"><b></b><b></b><b></b><b></b></div>
+            <div class="glass">Listening<em></em></div>
+            <div class="cap">It hears you</div>
+          </div>
+          <div class="tile">
+            <div class="orb">?</div>
+            <div class="glass ask">Which Rahul?<span class="choice">Rahul Sharma</span><span class="choice">Rahul Verma</span></div>
+            <div class="cap">Click an answer, or say it</div>
+          </div>
+          <div class="tile">
+            <div class="orb">!</div>
+            <div class="glass ask">Send this now?<span class="pair"><span class="choice">Don’t</span><span class="choice send">Send</span></span></div>
+            <div class="cap">Nothing is sent without you</div>
+          </div>
+          <div class="tile">
+            <div class="orb grey">!</div>
+            <div class="glass">Not set up</div>
+            <div class="cap">Open Adaskive to finish</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Home -->
+  <section id="home" class="screen" aria-labelledby="home-title">
+    <h1 id="home-title">What you asked for</h1>
+
+    <div class="blocked-banner" role="status">
+      <div>
+        <h2>Adaskive cannot work yet</h2>
+        <p>Your Mac has not allowed this yet: Microphone.</p>
+      </div>
+      <button type="button" class="main" data-screen="s4">Fix it</button>
+    </div>
+
+    <div class="home-layout">
+      <div>
+        <div class="day-group">
+          <h3>Today</h3>
+          <ul class="log">
+            <li><span class="prompt-text">Open Priya’s mail and reply that I will come at five</span><span class="badge done">done</span></li>
+            <li><span class="prompt-text">Start my morning</span><span class="badge done">done</span></li>
+            <li><span class="prompt-text">Open TextEdit, make a new document and type buy milk</span><span class="badge stopped">stopped</span></li>
+          </ul>
+        </div>
+        <div class="day-group">
+          <h3>Yesterday</h3>
+          <ul class="log">
+            <li><span class="prompt-text">Open YouTube</span><span class="badge done">done</span></li>
+            <li><span class="prompt-text">Reply to Rahul about Friday</span><span class="badge failed">could not</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <aside class="empty-box" aria-label="Empty state preview">
+        <span class="eyebrow" style="margin-bottom: var(--space-2);">Empty state preview</span>
+        <h2>Nothing yet</h2>
+        <p>Hold right Option and try one of these.</p>
+        <ul class="say">
+          <li>“Open YouTube”</li>
+          <li>“Open TextEdit, make a new document and type buy milk”</li>
+          <li>“Open Priya’s mail and reply that I will come at five”</li>
+          <li>“Start my morning”</li>
+        </ul>
+      </aside>
+    </div>
+  </section>
+
+</main>
+
+<footer id="wizardbar">
+  <button type="button" id="backBtn">Back</button>
+  <div class="footer-actions">
+    <button type="button" class="plain" id="skipBtn" style="display:none;">Skip</button>
+    <button type="button" class="main" id="nextBtn">Next</button>
+  </div>
+</footer>
+
+<footer id="homebar" style="display:none;">
+  <label class="check"><input type="checkbox" checked>Start when the Mac starts</label>
+  <div class="footer-actions">
+    <button type="button" data-screen="s6">Examples</button>
+    <button type="button" data-screen="s5">Usual apps</button>
+    <button type="button" data-screen="s2">Connections</button>
+    <button type="button">Clear list</button>
+    <button type="button">Quit</button>
+  </div>
+</footer>
+
+<script>
+const order = ['s1', 's2', 's3', 's4', 's5', 's6', 'home'];
+let current = 's1';
+
+function showScreen(id) {
+  current = id;
+  for (const s of document.querySelectorAll('.screen')) {
+    s.classList.toggle('active', s.id === id);
+  }
+  for (const b of document.querySelectorAll('.mock-btn')) {
+    b.classList.toggle('active', b.dataset.screen === id);
+  }
+  const idx = order.indexOf(id);
+  const isWizard = idx >= 0 && idx < 6;
+  const dots = document.getElementById('stepDots');
+  const label = document.getElementById('stepLabel');
+  if (isWizard) {
+    dots.replaceChildren(...[0,1,2,3,4,5].map(i => {
+      const el = document.createElement('i');
+      el.className = i === idx ? 'on' : i < idx ? 'past' : '';
+      return el;
+    }));
+    dots.setAttribute('aria-label', `Step ${idx + 1} of 6`);
+    label.textContent = `Step ${idx + 1} of 6`;
+  } else {
+    dots.replaceChildren();
+    dots.removeAttribute('aria-label');
+    label.textContent = 'Home';
+  }
+  document.getElementById('wizardbar').style.display = isWizard ? 'flex' : 'none';
+  document.getElementById('homebar').style.display = isWizard ? 'none' : 'flex';
+  document.getElementById('backBtn').style.visibility = idx === 0 ? 'hidden' : 'visible';
+  document.getElementById('skipBtn').style.display = id === 's5' ? 'inline-flex' : 'none';
+  document.getElementById('nextBtn').textContent = id === 's6' ? 'Finish' : id === 's5' ? 'Save and go on' : 'Next';
+  document.getElementById('main').scrollTop = 0;
+}
+
+document.addEventListener('click', e => {
+  const trigger = e.target.closest('[data-screen]');
+  if (trigger) showScreen(trigger.dataset.screen);
+});
+document.getElementById('backBtn').onclick = () => {
+  const idx = order.indexOf(current);
+  if (idx > 0) showScreen(order[idx - 1]);
+};
+document.getElementById('skipBtn').onclick = () => showScreen('s6');
+document.getElementById('nextBtn').onclick = () => {
+  const idx = order.indexOf(current);
+  if (idx >= 0 && idx < 6) showScreen(order[idx + 1]);
+};
+
+showScreen('s1');
+</script>
+</body>
+</html>
