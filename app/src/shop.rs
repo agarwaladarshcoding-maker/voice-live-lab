@@ -77,6 +77,8 @@ pub fn profile(role: &str, label: &str) -> bool { matches!(role, "link" | "butto
 pub fn own_job(said: &str) -> bool { wants_all(said) || words(said).iter().any(|x| matches!(x.as_str(), "my" | "basket" | "cart" | "orders" | "bookings" | "tickets" | "wishlist")) }
 /// Only the basket was asked for, so the way to the till is not taken.
 pub fn only_basket(said: &str) -> bool { let w = words(said); !wants_all(said) && !w.iter().any(|x| matches!(x.as_str(), "checkout" | "pay")) && !has_words(&w, "check out") }
+/// Did they ask for the basket in so many words? Then a button that buys at once is not a way to do it.
+pub fn basket_wanted(said: &str) -> bool { only_basket(said) && words(said).iter().any(|x| matches!(x.as_str(), "basket" | "cart" | "bag" | "trolley")) }
 /// Does the user want it bought or booked, not only put aside?
 pub fn wants_all(said: &str) -> bool { let w = words(said); w.iter().any(|x| matches!(x.as_str(), "buy" | "book" | "order" | "reserve" | "purchase")) && !["don t", "do not", "stop before", "only put"].iter().any(|p| has_words(&w, p)) }
 /// Steps that belong to one person: their basket, their orders, an order, a booking.
@@ -147,12 +149,31 @@ pub struct Deal { pub item: String, pub price: String, pub size: String, pub dat
     /// Something was put into a basket or taken for a booking; whether the model was told about a difference; the question the user said yes to.
     pub taken: bool, pub told: bool, /** The job came to a step that belongs to one person. */ pub mine: bool, pub asked: String, /** Everything this job has put into the basket. */ pub basket: Vec<String>, pub pushed: bool, /** The model was sent once to find out who is signed in. */ pub who: bool,
     /// The site and its account; whether the user wants to go on without one; what the page was still doing when we stopped waiting; the last page that stayed nearly empty.
-    pub account: (String, Account), pub guest: bool, pub slow: String, pub thin: String, /** An address that never matches its page, so it is no sign of waiting. */ pub odd: String }
+    pub account: (String, Account), /** Prices read from lists; the page they were last read from; whether the model was told of a cheaper one. */ pub seen: Vec<Seen>, pub read: String, pub cheaper: bool, pub guest: bool, pub slow: String, pub thin: String, /** An address that never matches its page, so it is no sign of waiting. */ pub odd: String }
 fn put(a: &mut String, v: &serde_json::Value) -> bool { match v.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none") && !s.eq_ignore_ascii_case("unknown") && *a != **s) { Some(s) => { *a = s.chars().take(120).collect(); true } None => false } }
 impl Deal {
     /// Takes over what the model writes down. True when something is new.
     pub fn note(&mut self, v: &serde_json::Value) -> bool { let was = self.item.clone(); let new = put(&mut self.item, &v["item"]); if new && !was.is_empty() && fits(&was, &self.item) < 0.5 { (self.price, self.size, self.delivery) = Default::default() } let a = put(&mut self.price, &v["price"]); let b = put(&mut self.size, &v["size"]); let c = put(&mut self.date, &v["date"]); let d = put(&mut self.delivery, &v["delivery"]); new || a || b || c || d }
     pub fn line(&self) -> String { [("", &self.item), ("size ", &self.size), ("", &self.price), ("on ", &self.date), ("delivery ", &self.delivery)].iter().filter(|x| !x.1.is_empty() && !(x.0 == "size " && self.has_size())).map(|x| format!("{}{}", x.0, x.1)).collect::<Vec<_>>().join(", ") }
+    /// Remembers the prices on a page. `items`: (label, greyed out). A page whose address or title is that of a known thing is its own page.
+    pub fn remember(&mut self, said: &str, url: &str, title: &str, lines: &[String], links: &[(String, String)], items: &[(&str, bool)]) {
+        let page = |u: &str| u.split(['?', '#']).next().unwrap_or("").split("/ref=").next().unwrap_or("").trim_end_matches('/').to_string(); let t = title.split(" - ").next().unwrap_or("");
+        let size = wanted_size(said); let none = size.as_ref().is_some_and(|z| items.iter().any(|(l, off)| { let w = words(l); (*off || gone(l)) && w.first().is_some_and(|x| x == z || x == "size" && w.get(1) == Some(z)) }));
+        let here: Vec<usize> = self.seen.iter().enumerate().filter(|(_, s)| s.url.contains("://") && page(&s.url) == page(url)).map(|x| x.0).collect(); /* some shops tell their things apart only after the "?" */
+        let own = (here.len() == 1).then(|| here[0]).or_else(|| self.seen.iter().position(|s| same_thing(&s.name, t)));
+        if let Some(i) = own { self.seen[i].opened = true; let top = find(&self.seen[i].name, lines).unwrap_or(0); if none || lines.iter().skip(top).take(12).any(|l| gone(l) && words(l).len() <= 4) { self.seen[i].out = true } }
+        for c in cards(lines, links) { match self.seen.iter_mut().find(|s| s.name == c.name) { Some(s) => { s.price = c.price; s.shown = c.shown; s.out |= c.out } None => if self.seen.len() < 400 { self.seen.push(c) } } }
+    }
+    fn paid(&self) -> Option<i64> { amounts(&self.price).first().map(|a| a.0).or_else(|| self.seen.iter().find(|s| same_thing(&s.name, &self.item)).map(|s| s.price)) }
+    /// A cheaper thing of the same kind that nobody has looked at yet. None when that cannot be told for sure.
+    pub fn cheaper_one(&self, said: &str) -> Option<&Seen> { let k = kind(said, &self.item); let p = self.paid()?; if !cheapest(said) || k.is_empty() { return None } self.seen.iter().filter(|s| s.price < p && !s.opened && !s.out && same_kind(&k, &s.name) && !same_thing(&s.name, &self.item)).min_by_key(|s| s.price) }
+    /// It really is the cheapest of the things read: of how many. None when that was not checked.
+    pub fn is_cheapest(&self, said: &str) -> Option<usize> { let k = kind(said, &self.item); let p = self.paid()?; if k.is_empty() || !self.seen.iter().any(|s| same_thing(&s.name, &self.item)) { return None } let fit: Vec<&Seen> = self.seen.iter().filter(|s| same_kind(&k, &s.name)).collect(); (fit.len() > 1 && !fit.iter().any(|s| s.price < p && !s.out)).then_some(fit.len()) }
+    /// Takes "it is the cheapest" out of the words for the user when that was not checked. Only for a thing that is being bought; answers to plain questions stay.
+    pub fn honest(&self, said: &str, say: &str) -> String {
+        if !cheapest(said) || !cheapest(say) || self.item.is_empty() && !self.taken || self.is_cheapest(said).is_some() { return say.to_string() }
+        let kept: Vec<&str> = say.split_inclusive(". ").filter(|s| !cheapest(s)).collect(); let k = kept.concat().trim().to_string(); if k.is_empty() { "I have not checked which one costs the least.".into() } else { k }
+    }
     fn has_size(&self) -> bool { has_words(&words(&self.item), &format!("size {}", self.size.to_lowercase())) }
     /// What on this page is not as the user asked or as it was noted. Empty when everything fits.
     pub fn wrong(&self, said: &str, lines: &[String]) -> Vec<String> {
@@ -169,6 +190,26 @@ impl Deal {
         bad
     }
 }
+// ---- the cheapest ----
+/// A thing with its price, as it stood on a list. `opened`: its own page was looked at. `out`: sold out, or not in the wanted size.
+#[derive(Clone, Debug, PartialEq)] pub struct Seen { pub name: String, pub url: String, pub price: i64, pub shown: String, pub opened: bool, pub out: bool }
+pub fn cheapest(said: &str) -> bool { let w = words(said); w.iter().any(|x| x == "cheapest") || ["lowest price", "lowest priced", "least expensive", "least costly"].iter().any(|p| has_words(&w, p)) }
+fn gone(line: &str) -> bool { let w = words(line); w.len() <= 8 && ["sold out", "out of stock", "currently unavailable", "not available"].iter().any(|p| has_words(&w, p)) }
+/// The things on a list: a link with a name, and the first real price before the next link. What has no price of its own is left out, never guessed.
+pub fn cards(lines: &[String], links: &[(String, String)]) -> Vec<Seen> {
+    let link = |l: &str| links.iter().find(|x| x.0 == l && words(l).len() > 1); let mut out: Vec<Seen> = vec![];
+    for (i, l) in lines.iter().enumerate() { let Some((name, url)) = link(l) else { continue }; let card: Vec<&String> = lines[i + 1..].iter().take(12).take_while(|n| link(n).is_none()).collect();
+        let p = card.iter().find(|n| { let w = words(n); !amounts(n).is_empty() && !w.iter().any(|x| matches!(x.as_str(), "mrp" | "off" | "save" | "saving" | "emi" | "month" | "coupon" | "cashback" | "delivery" | "exchange" | "per" | "total" | "bank")) }).and_then(|n| amounts(n).into_iter().next());
+        if let Some((price, shown)) = p { if !out.iter().any(|s| s.name == *name) { out.push(Seen { name: name.clone(), url: url.clone(), price, shown, opened: false, out: card.iter().any(|n| gone(n)) }) } } }
+    out
+}
+/// The size the user named: "in size 9".
+fn wanted_size(said: &str) -> Option<String> { let w = words(said); w.iter().rposition(|x| x == "size").and_then(|i| w.get(i + 1)).cloned() }
+/// The words that say what kind of thing it is: those the user said that also stand in the name of the chosen one.
+fn kind(said: &str, item: &str) -> Vec<String> { let one = |w: &str| w.strip_suffix('s').filter(|x| x.len() > 2).unwrap_or(w).to_string(); let s: Vec<String> = words(said).iter().map(|w| one(w)).collect(); words(item).iter().map(|w| one(w)).filter(|w| s.contains(w) && w.parse::<f64>().is_err() && !matches!(w.as_str(), "the" | "a" | "an" | "in" | "and" | "for" | "of" | "with" | "size" | "one" | "pair" | "set" | "to" | "my" | "me" | "on")).collect() }
+fn same_kind(kind: &[String], name: &str) -> bool { let n = words(name); kind.iter().all(|k| n.iter().any(|w| w == k || w.strip_suffix('s') == Some(k))) }
+fn same_thing(a: &str, b: &str) -> bool { fits(a, b) >= 0.99 && fits(b, a) >= 0.6 || fits(b, a) >= 0.99 && fits(a, b) >= 0.6 }
+
 /// How many of the words of `item` stand in `line`, 0 to 1.
 fn fits(item: &str, line: &str) -> f64 { let i: Vec<String> = words(item).into_iter().filter(|w| !matches!(w.as_str(), "the" | "a" | "in" | "and" | "with" | "for" | "of" | "size")).collect(); if i.is_empty() { return 0.0 } let l = words(line); i.iter().filter(|w| l.contains(w)).count() as f64 / i.len() as f64 }
 /// The line that names the item: the one with most of its words, the first of equals.
@@ -219,6 +260,19 @@ mod tests { use super::*;
         assert!(in_basket("https://x.in/basket", &[])); assert!(in_basket("https://x.in/gp/cart/view.html", &[])); assert!(in_basket("https://x.in/p/1", &l(&["Added to cart"]))); assert!(!in_basket("https://x.in/p/1", &l(&["Kora shoes", "Please choose a size first.", "Add to basket"]))); assert!(!in_basket("https://x.in/p/1", &l(&["Your basket is empty."])));
         assert!(only_basket("Put the shoes into my basket")); assert!(!only_basket("Put it into the basket and go to checkout")); assert!(!only_basket("Buy the shoes")); assert!(wants_all("Book me a bus")); assert!(!wants_all("Put it into the basket")); assert!(!wants_all("fill the cart but do not order"));
         let mut d = Deal::default(); d.note(&serde_json::json!({"item": "Kora shoes", "price": "₹1,839"})); assert!(d.wrong("", &l(&["Kora shoes ₹1,799", "Order total: ₹1,839"])).is_empty()); // it noted the total
+    }
+    #[test] fn buy_now_is_no_way_into_the_basket() { for s in ["Put the black Kora running shoes in size 8 into my basket", "Add the lamp to my cart"] { assert!(basket_wanted(s), "{s}") } for s in ["Buy the lamp", "Add it to the cart and check out", "Put it in the basket and order it", "Recharge my phone with 299"] { assert!(!basket_wanted(s), "{s}") } }
+    #[test] fn a_cheaper_one_is_not_passed_over() {
+        let said = "Find running shoes under 2000 rupees in size 9 and put the cheapest pair into the basket"; let link = |n: &str, u: &str| (n.to_string(), format!("https://x.in/p/{u}"));
+        let links = [link("Kora running shoes, black", "kora"), link("Tez Lite running shoes, grey", "tez"), link("Veda Run 2 running shoes, blue", "veda"), link("Chalo walking shoes, brown", "chalo"), link("Gold watch, 80% off today only", "ad")];
+        let list = l(&["Gold watch, 80% off today only", "Kora running shoes, black", "₹1,799", "MRP ₹2,499", "Tez Lite running shoes, grey", "Save ₹500", "₹1,199", "Veda Run 2 running shoes, blue", "₹1,499", "Chalo walking shoes, brown", "₹999"]);
+        let mut d = Deal::default(); d.remember(said, "https://x.in/search?q=a", "Search - Shop", &list, &links, &[]); assert_eq!(d.seen.iter().map(|s| s.price).collect::<Vec<_>>(), vec![179900, 119900, 149900, 99900]);
+        d.note(&serde_json::json!({"item": "Kora running shoes, black", "price": "₹1,799", "size": "9"})); assert_eq!(d.cheaper_one(said).unwrap().name, "Tez Lite running shoes, grey"); // not the walking shoes
+        d.remember(said, "https://x.in/p/tez", "Tez Lite running shoes, grey - Shop", &l(&["Tez Lite running shoes, grey", "₹1,199"]), &[], &[("8", false), ("9 (sold out)", true)]); assert_eq!(d.cheaper_one(said).unwrap().name, "Veda Run 2 running shoes, blue"); assert_eq!(d.is_cheapest(said), None);
+        assert_eq!(d.honest(said, "It is in the basket. It is the cheapest pair."), "It is in the basket."); assert!(d.honest(said, "This is the cheapest pair.").contains("not checked")); assert!(d.cheaper_one("Put the Kora running shoes into the basket").is_none());
+        d.note(&serde_json::json!({"item": "Veda Run 2 running shoes, blue", "price": "₹1,499"})); assert!(d.cheaper_one(said).is_none()); assert_eq!(d.is_cheapest(said), Some(3)); assert_eq!(d.honest(said, "This is the cheapest pair."), "This is the cheapest pair.");
+        let mut u = Deal::default(); u.note(&serde_json::json!({"item": "Sneaker X", "price": "₹900"})); assert!(u.cheaper_one(said).is_none() && u.is_cheapest(said).is_none() && !cheapest(&u.honest(said, "Added. It is the cheapest one.")) && cheapest(&Deal::default().honest(said, "The cheapest is Veda."))); // nothing read, or another kind: never blocks, never claims
+        u.remember(said, "https://x.in/l", "List", &l(&["Kora running shoes, black", "Free delivery", "Tez Lite running shoes, grey"]), &links, &[]); assert!(u.seen.is_empty());
     }
     #[test] fn days() { for s in ["5 January", "Jan 5th", "Tue, 5 Jan 2027", "05/01/2027", "2027-01-05"] { assert_eq!(dates(s), vec![(5, 1)], "{s}") } assert!(dates("Mark 5 items").is_empty()); assert!(dates("It may rain").is_empty()) }
     #[test] fn waiting_words() { for s in ["Loading…", "Loading more…", "Please wait while we find buses", "Searching for the best fares…"] { assert!(loading(s), "{s}") } for s in ["Loading dock shelves, steel", "Searching for shoes", "Shoes"] { assert!(!loading(s), "{s}") } }
