@@ -11,4 +11,4 @@ pub fn send(line: &str) -> Result<(), String> {
     f.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())?; std::thread::sleep(std::time::Duration::from_millis(60)); Ok(())
 }
 /// The keys that mean something on a page.
-pub fn key(code: u16, flags: u64) -> Result<(), String> { match (code, flags & 0x1e0000) { (36, _) => send("return"), (53, _) => send("escape"), (0, 0x100000) => send("all"), (15, 0x100000) => send("reload"), (33, 0x100000) => send("back"), (121 | 49, 0) => send("scroll down"), (116, 0) => send("scroll up"), _ => Err("that key does nothing in this test".into()) } }
+pub fn key(code: u16, flags: u64) -> Result<(), String> { match (code, flags & 0x1e0000) { (36, _) => send("return"), (53, _) => send("escape"), (0, 0x100000) => send("all"), (15, 0x100000) => send("reload"), (33, 0x100000) => send("back"), (121 | 49, 0) => send("scroll down"), (116, 0) => send("scroll up"), (115, 0) => send("scroll top"), (119, 0) => send("scroll bottom"), _ => Err("that key does nothing in this test".into()) } }

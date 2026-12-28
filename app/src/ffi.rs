@@ -21,13 +21,18 @@ pub type AqCb = extern "C" fn(*mut c_void, *mut c_void, *mut AqBuffer, *const c_
     pub fn AXIsProcessTrusted() -> u8; pub fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef; pub fn AXUIElementSetMessagingTimeout(e: CFTypeRef, s: f32) -> i32;
     pub fn AXUIElementCopyAttributeValue(e: CFTypeRef, a: CFTypeRef, v: *mut CFTypeRef) -> i32; pub fn AXUIElementSetAttributeValue(e: CFTypeRef, a: CFTypeRef, v: CFTypeRef) -> i32;
     pub fn AXUIElementCopyMultipleAttributeValues(e: CFTypeRef, a: CFTypeRef, o: u32, v: *mut CFTypeRef) -> i32; pub fn AXUIElementPerformAction(e: CFTypeRef, a: CFTypeRef) -> i32;
+    pub fn AXUIElementCreateSystemWide() -> CFTypeRef; pub fn AXUIElementCopyElementAtPosition(e: CFTypeRef, x: f32, y: f32, out: *mut CFTypeRef) -> i32;
+    pub fn AXUIElementCopyActionNames(e: CFTypeRef, names: *mut CFTypeRef) -> i32; pub fn AXUIElementGetPid(e: CFTypeRef, pid: *mut i32) -> i32;
     pub fn AXValueGetValue(v: CFTypeRef, t: u32, o: *mut c_void) -> u8;
     pub fn CGWindowListCopyWindowInfo(o: u32, w: u32) -> CFTypeRef; pub fn CGPreflightScreenCaptureAccess() -> bool; pub fn CGRequestScreenCaptureAccess() -> bool;
+    pub fn CGGetActiveDisplayList(max: u32, ids: *mut u32, count: *mut u32) -> i32; pub fn CGDisplayBounds(d: u32) -> CGRect;
+    pub fn CGEventCreate(s: CFTypeRef) -> *mut c_void;
     pub fn CGEventTapCreate(t: u32, p: u32, o: u32, m: u64, cb: TapCb, i: *mut c_void) -> CFTypeRef; pub fn CGEventTapEnable(t: CFTypeRef, on: bool);
     pub fn CGEventGetIntegerValueField(e: *mut c_void, f: u32) -> i64; pub fn CGEventSetIntegerValueField(e: *mut c_void, f: u32, v: i64); pub fn CGEventGetFlags(e: *mut c_void) -> u64; pub fn CGEventSetFlags(e: *mut c_void, f: u64); pub fn CGEventGetLocation(e: *mut c_void) -> CGPoint;
     pub fn CGEventCreateKeyboardEvent(s: CFTypeRef, k: u16, down: bool) -> *mut c_void; pub fn CGEventCreateMouseEvent(s: CFTypeRef, t: u32, p: CGPoint, b: u32) -> *mut c_void; pub fn CGEventCreateScrollWheelEvent2(s: CFTypeRef, u: u32, n: u32, a: i32, b: i32, c: i32) -> *mut c_void;
     pub fn CGEventKeyboardSetUnicodeString(e: *mut c_void, n: usize, s: *const u16); pub fn CGEventPost(t: u32, e: *mut c_void);
 }
+extern "C" { pub fn kill(pid: i32, sig: i32) -> i32; }
 #[link(name = "PDFKit", kind = "framework")] extern "C" {}
 #[link(name = "AudioToolbox", kind = "framework")] extern "C" {
     pub fn AudioQueueNewInput(f: *const Asbd, cb: AqCb, u: *mut c_void, r: CFTypeRef, m: CFTypeRef, fl: u32, q: *mut *mut c_void) -> i32; pub fn AudioQueueAllocateBuffer(q: *mut c_void, n: u32, b: *mut *mut AqBuffer) -> i32;
