@@ -3,7 +3,7 @@ use crate::{ffi, Cmd, Ui};
 use objc2::{class, define_class, msg_send, rc::Retained, runtime::AnyObject, MainThreadOnly, MainThreadMarker};
 use objc2_app_kit::{NSEvent, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use std::{cell::RefCell, ffi::c_void, sync::{mpsc::Sender, Mutex}};
+use std::{cell::RefCell, sync::{mpsc::Sender, Mutex}};
 
 type Id = *mut AnyObject;
 /// Screen areas (top-left origin) where a click is an answer to us, not a "stop".
@@ -21,8 +21,10 @@ define_class!(#[unsafe(super(NSView))] #[thread_kind = MainThreadOnly] #[name = 
         }
     });
 
+#[repr(C)] struct CgColor { _p: [u8; 0] } // debug builds check the return type of CGColor
+unsafe impl objc2::encode::RefEncode for CgColor { const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGColor", &[])); }
 fn r(x: f64, y: f64, w: f64, h: f64) -> NSRect { NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)) }
-unsafe fn color(hex: u32, a: f64) -> Id { let f = |s: u32| ((hex >> s) & 255) as f64 / 255.0; let c: Id = msg_send![class!(NSColor), colorWithSRGBRed: f(16), green: f(8), blue: f(0), alpha: a]; let c: *const c_void = msg_send![c, CGColor]; c as Id }
+unsafe fn color(hex: u32, a: f64) -> Id { let f = |s: u32| ((hex >> s) & 255) as f64 / 255.0; let c: Id = msg_send![class!(NSColor), colorWithSRGBRed: f(16), green: f(8), blue: f(0), alpha: a]; let c: *const CgColor = msg_send![c, CGColor]; c as Id }
 unsafe fn set(o: Id, k: &str, v: Id) { let k = NSString::from_str(k); let _: () = msg_send![o, setValue: v, forKey: &*k]; }
 unsafe fn num(v: f64) -> Id { msg_send![class!(NSNumber), numberWithDouble: v] }
 unsafe fn layer(cls: &objc2::runtime::AnyClass, parent: Id, f: NSRect, radius: f64) -> Id { let l: Id = msg_send![cls, layer]; let _: () = msg_send![l, setFrame: f]; set(l, "cornerRadius", num(radius)); let _: () = msg_send![parent, addSublayer: l]; l }
