@@ -52,6 +52,7 @@ impl Partner {
     /// Started together with the researchers, so it is awake when they are back. Low: on the same findings it needed 11 s and high 29 s, with the same decision.
     pub fn decider(on: impl Fn(Option<String>) + Send + 'static) -> Option<Partner> { Partner::open(&format!("{DECIDER}\n\nNothing yet. Answer only: OK"), "gemini-helium-low", on) }
     fn open(first: &str, model: &str, on: impl Fn(Option<String>) + Send + 'static) -> Option<Partner> {
+        if !crate::settings::helper() { return None }
         let mut c = Command::new(agy()?); if let Ok(h) = std::env::var("ADA_REAL_HOME") { c.env("HOME", h); }
         let mut child = c.args(["--input-format", "stream-json", "--output-format", "stream-json"]).args(["--model", model]).args(REST).current_dir(empty_dir()?).env_remove("GEMINI_API_KEY").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let (stdin, out) = (child.stdin.take()?, child.stdout.take()?);

@@ -74,7 +74,7 @@ fn main() {
     if let (Some(p), Some(text)) = (opt("--page"), opt("--text")) { // a job on the hidden test page; the answers to questions come as numbers on the standard input
         if !hidden::set(&p) { eprintln!("--page PID:FIFO"); std::process::exit(2) } let (tx, rx) = channel(); let t = tx.clone();
         std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { if let Ok(i) = l.trim().parse() { let _ = t.send(Cmd::Answer(i)); } });
-        return brain::run(rx, tx, brain::Cfg { only: Some(hidden::APP.into()), text: Some(text), pcm: None, dry: false, mic_check: false })
+        return brain::run(rx, tx, brain::Cfg { only: Some(hidden::APP.into()), text: Some(text), pcm: None, dry: false })
     }
     unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication]; let _: bool = msg_send![app, setActivationPolicy: 1isize];
@@ -85,7 +85,7 @@ fn main() {
         DRY.store(args.iter().any(|a| a == "--dry"), SeqCst); DEAF.store(opt("--text").is_some() || opt("--pcm").is_some(), SeqCst); let on = watch(); if !on && testing { eprintln!("cannot watch the keyboard, so stopping would not work; not starting"); std::process::exit(1) }
         if !testing { window::setup(); if !on { window::show() } }
         if !on { std::thread::spawn(|| while TAP.load(SeqCst).is_null() { std::thread::sleep(std::time::Duration::from_secs(1)); on_main(|| if watch() { ui(Ui::Hint("Hold right ⌥ to talk".into())) }) }); }
-        let cfg = brain::Cfg { only: opt("--only"), text: opt("--text"), pcm: opt("--pcm"), dry: args.iter().any(|a| a == "--dry"), mic_check: args.iter().any(|a| a == "--mic-check") };
+        let cfg = brain::Cfg { only: opt("--only"), text: opt("--text"), pcm: opt("--pcm"), dry: args.iter().any(|a| a == "--dry") };
         // Practice with the real microphone and no hand on the key: --hold 2000 presses it for 2 s.
         if let Some(ms) = opt("--hold").and_then(|m| m.parse().ok()) { let tx = tx.clone(); std::thread::spawn(move || { let nap = |m| std::thread::sleep(std::time::Duration::from_millis(m)); nap(1000); HELD.store(true, SeqCst); talk::down(&tx); nap(ms); HELD.store(false, SeqCst); talk::up(&tx); nap(12000); std::process::exit(0) }); }
         std::thread::spawn(move || brain::run(rx, tx, cfg));

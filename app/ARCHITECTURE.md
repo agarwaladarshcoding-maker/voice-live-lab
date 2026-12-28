@@ -76,11 +76,12 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 
 ## Guards, in plain code
 
-- Asks first: paying, giving access, gone for good. Questions wait until the user has finished talking.
+- Asks first: paying, giving access, gone for good, and what needs your password. Questions wait until the user has finished talking.
 - Asks before everything that spends money or binds, whatever the model says: "Place order", "Buy now", "Proceed to pay", "Confirm booking", "Reserve", "Book now", "Start free trial" and the like, also in Hindi, also as a link or plain text, also when Return would press it or a web address would do it. "Continue" or "Confirm" counts too on a page with an order total.
 - Never types into fields for passwords, codes (OTP, CVV, UPI PIN) or card numbers, and never presses "Sign in" there or "Continue with Google". An Indian "PIN code" (postal code) is fine.
 - Refused, with the better way: `kill`, closing without saving, commands hidden inside `osascript`.
-- Commands cannot read keys and passwords or make themselves start by themselves.
+- Commands run in a fence: they cannot read keys and passwords or make themselves start by themselves. `osascript` cannot run inside the fence, so its text is checked instead: keys and start files are refused, a new login item asks first. A command with your password also runs outside the fence; it always asks first.
+- `agy` gets nothing unless the user has connected it.
 - Never overwrites a file. Deleting means the Bin.
 - An empty command is an error, not a success. The same command is not run twice in a row.
 
@@ -111,7 +112,7 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 
 ## Testing shops without disturbing the user
 
-`tests/pages.py` runs the real app and the real model on `tests/store.py` (a pretend shop and bus site) in a small browser that stands outside the screen (`tests/hidden.swift`). No real mouse or keyboard event is sent, so it can run while the Mac is in use. The helper (`agy`) is off there.
+`tests/pages.py` runs the real app and the real model on `tests/store.py` (a pretend shop and bus site) in a small browser that stands outside the screen (`tests/hidden.swift`). No real mouse or keyboard event is sent, so it can run while the Mac is in use. The helper (`agy`) and its researchers are off there.
 
     swiftc -O tests/hidden.swift -o $S/hidden
     S=... python3 tests/pages.py out.json app/dist/Adaskive.app/Contents/MacOS/Adaskive 3

@@ -64,7 +64,7 @@ It refused us after about 64,700 tokens in 28 s. Each turn costs roughly 3,000 t
 |---|---|
 | Reading the front window | 6–32 ms in the lab; 50–120 ms in the app |
 | Listening for real input, 10 min | 95 stop events, 8,010 movements, 2,036 scrolls; none mistaken for ours |
-| Program size | app about 660 KB; lab program used 10.7 MB of memory |
+| Program size | app about 660 KB then, about 1 MB on 28 December, plus 124 KB for the live words; lab program used 10.7 MB of memory |
 
 Web pages are **empty on the first look** and fill in after it. The app now looks again.
 
@@ -161,11 +161,11 @@ Each ran once or twice in its last form, so this shows that it can work, not how
 - long use: battery, an hour-long connection, the daily limit
 - the helper solving a hard job that the fast model could not: it was only seen to fail honestly
 
-**Privacy:** in real use, the text of the window in front goes to Google. On the free tier Google may use it to improve its products. Password fields are left out; nothing else is.
+**Privacy:** in real use, the text of the window in front goes to Google. On the free tier Google may use it to improve its products. What stands in password fields and the part of a web address after `?` are left out of that text. Files, command output and a picture of the window go along when a job needs them.
 
 ## What the codebase should look like
 
-One small Rust program, no framework, one worker thread. This is what `app/` already is:
+One small Rust program, no framework, one main work loop with a few helper threads. This is what `app/` already is:
 
 | File | Job |
 |---|---|
@@ -178,18 +178,22 @@ One small Rust program, no framework, one worker thread. This is what `app/` alr
 | `settings.rs`, `key.rs`, `history.rs` | usual apps and own phrases; the key in the Keychain; past prompts |
 | `window.rs`, `ui/app.html` | the setup window |
 | `helper.rs` | asks Gemini Helium through `agy` |
+| `shell.rs`, `files.rs`, `reader.rs` | commands in a fence; the user's files; reading web pages |
+| `shop.rs` | prices, the account, what binds the user |
+| `undo.rs`, `memory.rs` | taking back the last job; what it learned |
+| `talk.rs`, `words.rs`, `quiet.rs` | the start of talking; the live words; pausing music |
 
 Rules the experiments point to:
 1. Cut at 200 ms of quiet and hold the next piece. Never cut by the clock.
-2. Every answer is one tool call: `act`, `ask`, `wait` or `finish`. Results go back `SILENT`.
+2. Every answer is one tool call: `act`, `ask`, `wait`, `finish` and a few more (`look_up`, `research`, `think`, `undo`, `last_answer`). Results go back `SILENT`.
 3. `act` must list everything that fits. If several fit, the app asks.
-4. Send, delete, pay and terminal commands wait for a click, whatever the model says.
-5. Text, not pictures. New session after each job, so old screens don't pile up. Never reuse item numbers.
+4. Paying, giving access, passwords and what is gone for good wait for a click, whatever the model says. Sending, moving to the Bin and ordinary commands do not.
+5. Text; a picture only when the text is not enough. New session after each job, so old screens don't pile up. Never reuse item numbers.
    The app, not the model, keeps the record of what was done, and "Done" is checked against it.
 6. While a page loads, watch the screen in the app instead of asking the model again.
 7. Type only into a selected text field, and only in the app that was looked at.
 8. Tag our own input, and stop on everything else except movement and scrolling.
-9. Helium belongs in its own file and process, called only when the loop is stuck.
+9. Helium belongs in its own file and process, so the loop never waits for it.
 
 ## "I heard nothing" although it said "Ready" (28 December 2026)
 

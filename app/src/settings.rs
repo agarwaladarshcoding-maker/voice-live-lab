@@ -18,6 +18,8 @@ pub fn save(v: &Value) -> bool { std::fs::create_dir_all(dir()).is_ok() && std::
 /// The Gemini key is there, and the first start was finished (before it could be skipped, agy had to answer once).
 pub fn ready() -> bool { crate::key::get().is_some() && set_up(&load()) }
 pub fn set_up(v: &Value) -> bool { v["setup"] == "done" || v["agy"] == true }
+/// agy gets the words and the screen only when the user has connected it, not just because it is on the Mac.
+pub fn helper() -> bool { load()["agy"] == true }
 /// "Pause music while I talk" is on unless the user has switched it off.
 pub fn quiet() -> bool { load()["quiet"] != "off" }
 /// The rows for the window: key, label, hint.

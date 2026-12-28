@@ -9,8 +9,9 @@ You need Rust and Apple's command line tools.
     ./build.sh             # makes dist/Adaskive.app
     ./build.sh --install   # also puts it in /Applications
 
-Double-click the app to start it. Its window takes you through the Gemini key, the helper (`agy`), two macOS permissions
+Double-click the app to start it. Its window takes you through the Gemini key, your name, the helper (`agy`, you can skip it), two macOS permissions
 (Microphone, and Accessibility, which newer Macs call "Device Control and Data Access") and, if you like, your usual apps.
+macOS may ask later for Screen Recording (when it needs a picture of a window) and Automation (when it uses another app for you).
 Then the window closes and nothing stays on screen. Open the app again to see what you asked for. It has no Dock icon.
 
 The app is signed "ad-hoc" unless you set `ADASKIVE_SIGN` to your own signing identity.
@@ -30,6 +31,7 @@ and answers after about 40 s. Meanwhile you can use your Mac; escape stops it. H
 ## Where things are stored
 
 - Prompts with their answers, the undo record of the last job, settings and `log.txt` (what it did, for finding mistakes; it contains your words): `~/Library/Application Support/Adaskive`
+- What it remembers: `memory.jsonl` (your words, the steps, what it learned) and `notepad.md`, in the same folder
 - Gemini key: in your Mac's Keychain (item "Adaskive")
 
 ## Remove everything
@@ -37,9 +39,10 @@ and answers after about 40 s. Meanwhile you can use your Mac; escape stops it. H
 1. Quit it: `pkill -x Adaskive`
 2. Delete `/Applications/Adaskive.app` and `~/Library/Application Support/Adaskive`
 3. In Keychain Access, delete the item named "Adaskive"
-4. In System Settings > Privacy & Security, remove Adaskive from the two lists above
+4. In System Settings > Privacy & Security, remove Adaskive from every list it is in, and from General > Login Items
 
 ## Privacy
 
-While you hold the key, your voice and the text of the window in front are sent to Google. For big jobs and when the fast model is stuck, your words and
-the text also go to Google through `agy`, with your Google account. On the free tier, Google may use it to improve its products.
+While you hold the key, your voice and the text of the window in front are sent to Google. While it works, it also sends your name and usual apps, notes of
+earlier jobs, and what a job needs: text of files, what a command printed, web addresses, a picture of the window. If you have connected `agy`, your words
+and the screen text also go to Google through it, with your Google account, during longer jobs and web searches. If you skip `agy`, nothing goes there. On the free tier, Google may use it to improve its products.

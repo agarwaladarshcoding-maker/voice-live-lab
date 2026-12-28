@@ -153,7 +153,7 @@ pub struct Deal { pub item: String, pub price: String, pub size: String, pub dat
 fn put(a: &mut String, v: &serde_json::Value) -> bool { match v.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none") && !s.eq_ignore_ascii_case("unknown") && *a != **s) { Some(s) => { *a = s.chars().take(120).collect(); true } None => false } }
 impl Deal {
     /// Takes over what the model writes down. True when something is new.
-    pub fn note(&mut self, v: &serde_json::Value) -> bool { let was = self.item.clone(); let new = put(&mut self.item, &v["item"]); if new && !was.is_empty() && fits(&was, &self.item) < 0.5 { (self.price, self.size, self.delivery) = Default::default() } let a = put(&mut self.price, &v["price"]); let b = put(&mut self.size, &v["size"]); let c = put(&mut self.date, &v["date"]); let d = put(&mut self.delivery, &v["delivery"]); new || a || b || c || d }
+    pub fn note(&mut self, v: &serde_json::Value) -> bool { let was = self.item.clone(); let new = put(&mut self.item, &v["item"]); if new && !was.is_empty() && fits(&was, &self.item) <= 0.5 { (self.price, self.size, self.delivery) = Default::default() } let a = put(&mut self.price, &v["price"]); let b = put(&mut self.size, &v["size"]); let c = put(&mut self.date, &v["date"]); let d = put(&mut self.delivery, &v["delivery"]); new || a || b || c || d }
     pub fn line(&self) -> String { [("", &self.item), ("size ", &self.size), ("", &self.price), ("on ", &self.date), ("delivery ", &self.delivery)].iter().filter(|x| !x.1.is_empty() && !(x.0 == "size " && self.has_size())).map(|x| format!("{}{}", x.0, x.1)).collect::<Vec<_>>().join(", ") }
     /// Remembers the prices on a page. `items`: (label, greyed out). A page whose address or title is that of a known thing is its own page.
     pub fn remember(&mut self, said: &str, url: &str, title: &str, lines: &[String], links: &[(String, String)], items: &[(&str, bool)]) {
@@ -229,6 +229,8 @@ pub fn question(thing: &str, deal: &Deal, said: &str, account: &Account, lines: 
 #[cfg(test)]
 mod tests { use super::*;
     fn l(s: &[&str]) -> Vec<String> { s.iter().map(|x| x.to_string()).collect() }
+    #[test] fn another_thing_drops_the_old_price() { let mut d = Deal::default(); let n = |i: &str, p: &str| serde_json::json!({"item": i, "price": p}); d.note(&n("Kora backpack", "₹900")); d.note(&n("Kora backpack", "")); assert_eq!(d.price, "₹900"); d.note(&n("Veda backpack", "")); assert_eq!(d.price, "") }
+    #[test] fn an_offer_is_only_ever_refused() { let b = ("text", "Sign up for our newsletter"); assert_eq!(in_the_way(&[b, ("button", "Yes please"), ("button", "No thanks")]).map(|x| x.0), Some(2)); assert!(in_the_way(&[b, ("button", "Yes please")]).is_none()) }
     #[test] fn who_is_signed_in() {
         let a = |v: &[(&str, &str)]| account(v.iter().copied()); let name = |s: &str| Account::In(s.into());
         assert_eq!(a(&[("link", "Hello, Asha Rao")]), name("Asha Rao")); assert_eq!(a(&[("link", "Hello, asha Account & Lists")]), name("asha")); assert_eq!(a(&[("button", "Google Account: Asha Rao (a@b.c)")]), name("Asha Rao")); assert_eq!(a(&[("link", "Sign out")]), name(""));
