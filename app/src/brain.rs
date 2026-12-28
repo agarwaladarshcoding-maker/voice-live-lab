@@ -1,14 +1,24 @@
 //! Voice in, steps out. One thread owns the socket, the microphone and the work loop.
 //! Speech is cut at short pauses; the next piece waits until the last answer arrived, because new speech cancels it.
-use crate::{hands, mic::Mic, screen::{self, Screen}, stopped, ui, Cmd, Ui, BUSY};
+use crate::{hands, helper, history, mic::{self, Mic}, screen::{self, Screen}, settings, stopped, ui, Cmd, Ui, BUSY};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
-use std::{collections::VecDeque, net::TcpStream, sync::{atomic::Ordering::SeqCst, mpsc::{Receiver, Sender}}, time::{Duration, Instant}};
+use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{Receiver, Sender}}, time::{Duration, Instant}};
 use tungstenite::{client::IntoClientRequest, stream::MaybeTlsStream, Message, WebSocket};
 
 const HOST: &str = "generativelanguage.googleapis.com";
 const FRAME: usize = 320; // 20 ms
 const PAUSE: usize = 10; // 200 ms of quiet ends a piece
+const KEEP: Duration = Duration::from_secs(600); // stay connected this long after the last use
+const NOT_SET_UP: &str = "Not set up. Set it up first";
+const DONE_TALKING: &str = "The user has finished talking. Do the next step, or call finish if everything asked for is done.";
+/// Set once the first press is ready, so a test recording starts only then.
+static READY: AtomicBool = AtomicBool::new(false);
+/// Test runs need only a key; the user needs the whole setup.
+fn not_set_up(testing: bool, has_key: bool, ready: bool) -> bool { if testing { !has_key } else { !ready } }
+fn keep(used: Option<Instant>, now: Instant) -> bool { used.is_some_and(|t| now.saturating_duration_since(t) < KEEP) }
+/// Is this advice for the job that is still waiting for it?
+fn wanted(waiting: Option<u64>, got: u64, stopped: bool) -> bool { waiting == Some(got) && !stopped }
 pub struct Cfg { pub only: Option<String>, pub text: Option<String>, pub pcm: Option<String>, pub dry: bool, pub mic_check: bool }
 
 const RULES: &str = "You operate the user's Mac by calling tools. The user holds a key and talks; you get the speech in pieces while they are still talking, plus the current screen as a numbered list. Only the newest screen is valid; its numbers are new, so never use a number from an older one. \
@@ -26,7 +36,8 @@ enum Out { Start, Audio(Vec<i16>), End }
 enum Ask { Question(Vec<String>), Gate { steps: Vec<Value> } }
 
 struct Brain { ws: Option<Ws>, cfg: Cfg, tx: Sender<Cmd>, out: VecDeque<Out>, calls: Vec<Value>, awaiting: Option<Instant>, talking: bool, mic: Option<Mic>, ask: Option<Ask>, job: bool, rounds: u32, waits: u32, answered: bool,
-    scr: Option<Screen>, last_key: String, repeats: u32, heard: String, before: String, in_piece: bool, quiet: usize, floor: f32, roll: VecDeque<Vec<i16>>, last_tx: Instant, t0: Instant, tokens: u64, retry_at: Option<Instant>, sent_screen: String, base: usize, next: usize, done: Vec<String>, verified: usize, checked: bool, cut: bool }
+    scr: Option<Screen>, last_key: String, repeats: u32, heard: String, before: String, in_piece: bool, quiet: usize, floor: f32, roll: VecDeque<Vec<i16>>, last_tx: Instant, t0: Instant, tokens: u64, retry_at: Option<Instant>, sent_screen: String, base: usize, next: usize, done: Vec<String>, verified: usize, checked: bool, cut: bool,
+    used: Option<Instant>, tried: bool, spoke: bool, id: u64, advised: bool, advice: Option<(u64, String, Vec<String>)> }
 
 fn setup(before: &str) -> Value {
     let mut sys = format!("{RULES}{}", crate::settings::prompt(&crate::settings::load())); if !before.is_empty() { sys += &format!("\nEarlier in this conversation: {before}") }
@@ -63,19 +74,24 @@ impl Brain {
     fn send(&mut self, v: Value) { self.last_tx = Instant::now(); let bad = match self.ws.as_mut() { Some(w) => match w.send(Message::Text(v.to_string())) { Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => false, r => r.is_err() }, None => return }; if bad { self.lost("the connection dropped") } }
     fn lost(&mut self, why: &str) {
         self.log(&format!("lost: {why}")); self.ws = None; self.awaiting = None;
-        if why.contains("quota") || why.contains("Free limit") { self.end_job(); self.retry_at = Some(Instant::now() + Duration::from_secs(20)); ui(Ui::Problem("Free limit reached. Wait a minute.".into())); }
-        else if self.job { self.end_job(); ui(Ui::Problem("Connection lost. Please say it again.".into())); }
+        let limit = why.contains("quota") || why.contains("Free limit"); if limit { self.retry_at = Some(Instant::now() + Duration::from_secs(20)) }
+        if !self.job { return } // idle: say nothing
+        self.record(if limit { "free limit reached" } else { "connection lost" }); self.heard.clear(); self.end_job();
+        ui(Ui::Problem(if limit { "Free limit reached. Wait a minute." } else { "Connection lost. Please say it again." }.into()));
     }
-    fn fresh(&mut self) { // a new session after every job: old screens would make each answer slower and use up the free limit
-        if let Some(mut w) = self.ws.take() { let _ = w.close(None); let _ = w.flush(); }
-        self.awaiting = None; self.calls.clear(); self.sent_screen.clear(); self.next = 0; self.cut = false;
-        match crate::key::get().ok_or("Not set up. Set it up first".to_string()).and_then(|k| connect(&k, &self.before)) { Ok(w) => { self.ws = Some(w); self.retry_at = None; self.last_tx = Instant::now() } Err(e) => { self.log(&format!("connect failed: {e}")); self.retry_at = Some(Instant::now() + Duration::from_secs(if e.contains("limit") { 20 } else { 4 })); ui(Ui::Problem(e)) } }
+    fn close(&mut self) { if let Some(mut w) = self.ws.take() { let _ = w.close(None); let _ = w.flush(); } self.awaiting = None; }
+    fn fresh(&mut self) -> Result<(), String> { // a new session after every job: old screens would make each answer slower and use up the free limit
+        self.close(); self.calls.clear(); self.sent_screen.clear(); self.next = 0; self.cut = false;
+        match crate::key::get().ok_or(NOT_SET_UP.to_string()).and_then(|k| connect(&k, &self.before)) { Ok(w) => { self.ws = Some(w); self.retry_at = None; self.last_tx = Instant::now(); Ok(()) } Err(e) => { self.log(&format!("connect failed: {e}")); self.retry_at = Some(Instant::now() + Duration::from_secs(if e.contains("limit") { 20 } else { 4 })); Err(e) } }
     }
-    fn end_job(&mut self) { self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; BUSY.store(false, SeqCst); ui(Ui::Ring(None)); }
+    fn end_job(&mut self) { if let Some(m) = self.mic.take() { m.stop() } self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.advice = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; BUSY.store(false, SeqCst); ui(Ui::Ring(None)); }
     fn finish(&mut self, how: &str) {
         self.log(&format!("{how}; {} tokens; heard: {}", self.tokens, self.heard.trim()));
-        let h: String = self.heard.trim().chars().take(300).collect(); if !h.is_empty() { self.before = format!("the user asked \"{h}\" and it was {how}.") } self.heard.clear(); self.tokens = 0; self.end_job(); self.fresh();
+        self.record(if how == "done" { "done" } else { "stopped" }); self.used = Some(Instant::now());
+        let h: String = self.heard.trim().chars().take(300).collect(); if !h.is_empty() { self.before = format!("the user asked \"{h}\" and it was {how}.") } self.heard.clear(); self.tokens = 0; self.end_job(); let _ = self.fresh();
     }
+    fn record(&self, how: &str) { let words = self.heard.trim(); if self.cfg.text.is_none() && self.cfg.pcm.is_none() && !words.is_empty() { history::add(words, how) } }
+    fn fail(&mut self, why: String) { self.record(&why); self.heard.clear(); self.end_job(); ui(Ui::Problem(why)) }
 
     // ---- screen ----
     fn look(&mut self) -> String {
@@ -100,12 +116,12 @@ impl Brain {
         ui(Ui::Level((rms / 2600.0).min(1.0)));
         if loud { self.quiet = 0 } else { self.quiet += 1 }
         if self.in_piece { self.out.push_back(Out::Audio(s)); if self.quiet >= PAUSE { self.out.push_back(Out::End); self.in_piece = false } }
-        else if loud { self.in_piece = true; self.out.push_back(Out::Start); for r in self.roll.drain(..) { self.out.push_back(Out::Audio(r)) } self.out.push_back(Out::Audio(s)) }
+        else if loud { if !self.spoke { self.spoke = true; ui(Ui::Listening) } self.in_piece = true; self.out.push_back(Out::Start); for r in self.roll.drain(..) { self.out.push_back(Out::Audio(r)) } self.out.push_back(Out::Audio(s)) }
         else { self.roll.push_back(s); if self.roll.len() > 8 { self.roll.pop_front(); } }
     }
     fn pump(&mut self) {
         while let Some(o) = self.out.front() {
-            if self.ws.is_none() || matches!(o, Out::Start) && (self.awaiting.is_some() || self.ask.is_some() || !self.calls.is_empty()) { return }
+            if self.ws.is_none() || matches!(o, Out::Start) && (self.awaiting.is_some() || self.ask.is_some() || self.advice.is_some() || !self.calls.is_empty()) { return }
             match self.out.pop_front().unwrap() {
                 Out::Start => self.send(json!({"realtimeInput": {"activityStart": {}}})),
                 Out::Audio(a) => { let b: Vec<u8> = a.iter().flat_map(|v| v.to_le_bytes()).collect(); self.send(json!({"realtimeInput": {"audio": {"data": B64.encode(b), "mimeType": "audio/pcm;rate=16000"}}})) }
@@ -130,13 +146,13 @@ impl Brain {
         // It talks instead of acting, and nobody hears that: cut it off at the first sound instead of waiting seconds for the end.
         if !m["serverContent"]["modelTurn"].is_null() && self.job && !self.cut && self.calls.is_empty() && self.awaiting.is_some() {
             self.log("it started talking; cut off"); self.cut = true; self.awaiting = None;
-            if !self.more_speech() { self.waits += 1; if self.waits > 4 { self.question("I don't see how to go on. What should I do?".into(), vec!["Try again".into(), "Stop here".into()]); return true }
+            if !self.more_speech() { self.waits += 1; if self.waits > 4 { self.stuck("I don't see how to go on. What should I do?".into(), vec!["Try again".into(), "Stop here".into()]); return true }
                 let s = self.settle(600); self.tell("The user cannot hear you. Answer with exactly one tool call: act, ask, wait or finish.", s, true) }
             return true
         }
         if m["serverContent"]["turnComplete"] == true && self.cut && self.calls.is_empty() { self.cut = false; return true } // the end of the talk we cut off
         if m["serverContent"]["turnComplete"] == true && self.awaiting.is_some() { self.cut = false; let ms = self.awaiting.take().unwrap().elapsed().as_millis(); self.log(&format!("answer after {ms} ms")); let c = std::mem::take(&mut self.calls); if self.job && !stopped() { self.handle(c) } else { self.calls.clear() } }
-        if !m["goAway"].is_null() && !self.job { self.fresh() }
+        if !m["goAway"].is_null() && !self.job { self.close() } // the main loop reconnects if it was used lately
         true
     }
     /// What the user said and what really happened, from our own record, so nothing is forgotten or claimed.
@@ -145,7 +161,7 @@ impl Brain {
 
     fn handle(&mut self, calls: Vec<Value>) {
         self.rounds += 1;
-        if self.rounds > 30 { return self.question("I am stuck on this. What should I do?".into(), vec!["Keep trying".into(), "Stop here".into()]) }
+        if self.rounds > 30 { return self.stuck("I am stuck on this. What should I do?".into(), vec!["Keep trying".into(), "Stop here".into()]) }
         if calls.is_empty() { return self.idle_answer() }
         for c in calls {
             let a = &c["args"];
@@ -174,10 +190,25 @@ impl Brain {
     }
     fn idle_answer(&mut self) { // "wait": more speech is coming, or a page is loading
         if self.more_speech() { return } self.waits += 1;
-        if self.waits > 4 { return self.question("I don't see how to go on. What should I do?".into(), vec!["Try again".into(), "Stop here".into()]) }
+        if self.waits > 4 { return self.stuck("I don't see how to go on. What should I do?".into(), vec!["Try again".into(), "Stop here".into()]) }
         // Watch the screen ourselves until something changes: asking the model again each time is slow and uses up the free limit.
         let t = Instant::now(); let max = if self.waits == 1 { 1500 } else { 4000 }; while t.elapsed().as_millis() < max && !stopped() { std::thread::sleep(Duration::from_millis(150)); if self.look() != self.sent_screen { break } }
-        if stopped() { return } let s = self.settle(1000); self.tell("The user has finished talking. Do the next step, or call finish if everything asked for is done.", s, true)
+        if stopped() { return } let s = self.settle(1000); self.tell(DONE_TALKING, s, true)
+    }
+    /// Stuck: the first time in a job ask the smarter helper, after that the user.
+    fn stuck(&mut self, q: String, ch: Vec<String>) {
+        if self.advised { return self.question(q, ch) }
+        self.advised = true; self.log(&format!("stuck: {q} Asking the helper")); ui(Ui::Ring(None)); ui(Ui::Working("Thinking harder".into()));
+        let old = self.scr.take(); let s = self.look(); self.scr = old; // keep the numbers the model knows
+        let (tx, id, f) = (self.tx.clone(), self.id, format!("{} It was about to ask the user: {q}", self.facts())); self.advice = Some((id, q, ch));
+        std::thread::spawn(move || { let a = helper::advise(&f, &s); let _ = tx.send(Cmd::Advice(id, a)); });
+    }
+    fn advised(&mut self, id: u64, a: Option<String>) {
+        if !wanted(self.advice.as_ref().map(|x| x.0), id, stopped()) { return }
+        let Some((_, q, ch)) = self.advice.take() else { return };
+        let Some(a) = a else { self.log("no advice"); return self.question(q, ch) };
+        self.log(&format!("advice: {a}")); self.waits = 0; self.rounds = 0; self.repeats = 0; self.last_key.clear();
+        let s = self.look(); self.tell(&format!("A smarter helper suggests: {a} Follow it if it fits the user's words.{}", self.facts()), s, true)
     }
     fn question(&mut self, q: String, ch: Vec<String>) { self.log(&format!("ASK {q} {ch:?}")); self.ask = Some(Ask::Question(ch.clone())); ui(Ui::Ring(None)); ui(Ui::Ask(q, ch, false)); }
 
@@ -199,7 +230,7 @@ impl Brain {
             ui(Ui::Working(match what.as_str() { "open" => format!("Opening {}", target.trim_start_matches("https://").trim_start_matches("www.").split('/').next().unwrap_or("")), "click" => if name.is_empty() { "Clicking".into() } else { format!("Clicking {name}") }, "type" => "Typing".into(), "scroll" => "Scrolling".into(), _ => format!("Pressing {target}") }));
             ui(Ui::Ring(if what == "click" { item.map(|i| i.frame) } else { None }));
             let key = format!("{what}|{target}|{text}|{}", scr.render()); if key == self.last_key { self.repeats += 1 } else { self.repeats = 0 } self.last_key = key;
-            if self.repeats >= 2 { self.scr = Some(scr); return self.question(format!("“{what} {name}” has no effect. What should I do?"), vec!["Try another way".into(), "Stop here".into()]) }
+            if self.repeats >= 2 { self.scr = Some(scr); return self.stuck(format!("“{what} {name}” has no effect. What should I do?"), vec!["Try another way".into(), "Stop here".into()]) }
             let outside = self.cfg.only.as_ref().is_some_and(|o| what == "open" && !target.trim().eq_ignore_ascii_case(o)); // test runs stay inside one app
             let t = Instant::now(); let r = if self.cfg.dry { Ok(()) } else if outside { Err("only one app may be used in this test".into()) } else { hands::run(&what, &target, &text, &scr) };
             self.log(&format!("STEP {what} {target} {name} {} -> {} ({} ms)", if text.is_empty() { String::new() } else { format!("[{} characters]", text.chars().count()) }, r.clone().err().unwrap_or("ok".into()), t.elapsed().as_millis()));
@@ -217,25 +248,46 @@ impl Brain {
         self.answered = false; self.checked = false;
         note += &self.facts();
         let more = self.more_speech(); if more { ui(Ui::Listening) }
-        if !more { note += " The user has finished talking. Do the next step, or call finish if everything asked for is done." }
+        if !more { note = format!("{note} {DONE_TALKING}") }
         self.tell(&note, s, !more || !self.talking && self.out.is_empty());
+    }
+
+    /// The talk key is down: microphone, connection and screen, then "Ready". Sound before that is thrown away.
+    fn start(&mut self) -> Result<(), String> {
+        if self.cfg.pcm.is_none() { self.mic = Some(Mic::start(self.tx.clone())?) }
+        if self.ws.is_none() { self.fresh()? }
+        let s = self.look();
+        let held = |b: &Brain| b.cfg.pcm.is_some() || crate::held(); // a recording has no key
+        let t = Instant::now(); while self.mic.is_some() && !mic::ALIVE.load(SeqCst) && t.elapsed() < Duration::from_millis(1500) && !stopped() && held(self) { std::thread::sleep(Duration::from_millis(10)) }
+        // A stop or a release may have happened while this thread was busy. Then nothing is sent.
+        if stopped() { ui(Ui::Stopped); self.finish("stopped by the user before it was ready"); return Ok(()) }
+        if !held(self) { self.log("released before ready"); ui(Ui::Hint("Hold the key until it says Ready".into())); if self.heard.trim().is_empty() { self.end_job() } else { self.finish("stopped: the key was released early") } return Ok(()) }
+        if self.mic.is_some() && !mic::ALIVE.load(SeqCst) { return Err("The microphone gives no sound".into()) }
+        let note = match self.ask.take() { Some(Ask::Question(c)) => { self.answered = true; format!("The user is answering your question by voice. The choices were {c:?}.") } Some(Ask::Gate { .. }) => "The last step was NOT done; the user is talking instead.".into(), None => "The user starts talking.".into() };
+        self.tell(&note, s, false);
+        if self.job { mic::OPEN.store(true, SeqCst); READY.store(true, SeqCst); self.log("ready"); ui(Ui::Ready) } // not if sending failed
+        Ok(())
     }
 
     fn command(&mut self, c: Cmd) {
         match c {
             Cmd::TalkDown => {
-                if self.talking { return } crate::clear_stop(); self.log("key down"); if self.ws.is_none() { self.fresh(); if self.ws.is_none() { return } }
-                self.talking = true; self.job = true; BUSY.store(true, SeqCst); self.in_piece = false; self.quiet = 0; self.roll.clear(); self.rounds = 0; self.waits = 0; self.floor = 120.0; ui(Ui::Listening);
-                if self.cfg.pcm.is_none() { match Mic::start(self.tx.clone()) { Ok(m) => self.mic = Some(m), Err(e) => { self.talking = false; self.end_job(); return ui(Ui::Problem(e)) } } }
-                let note = match self.ask.take() { Some(Ask::Question(c)) => { self.answered = true; format!("The user is answering your question by voice. The choices were {c:?}.") } Some(Ask::Gate { .. }) => "The last step was NOT done; the user is talking instead.".into(), None => "The user starts talking.".into() };
-                let s = self.look(); self.tell(&note, s, false);
+                if self.talking { return } crate::clear_stop(); self.log("key down"); self.tried = true;
+                let testing = self.cfg.text.is_some() || self.cfg.pcm.is_some() || self.cfg.only.is_some();
+                if not_set_up(testing, crate::key::get().is_some(), settings::ready()) { ui(Ui::Problem(NOT_SET_UP.into())); return crate::on_main(|| crate::window::show()) }
+                self.talking = true; self.job = true; BUSY.store(true, SeqCst); self.used = Some(Instant::now()); self.spoke = false;
+                self.in_piece = false; self.quiet = 0; self.roll.clear(); self.rounds = 0; self.waits = 0; self.floor = 120.0; ui(Ui::Starting);
+                if let Err(e) = self.start() { self.fail(e) }
             }
             Cmd::TalkUp => { if !self.talking { return } self.log("key up"); self.talking = false; if let Some(m) = self.mic.take() { m.stop() } if self.in_piece { self.out.push_back(Out::End); self.in_piece = false } self.roll.clear();
-                if self.out.is_empty() && self.awaiting.is_none() && self.ask.is_none() { if self.heard.trim().is_empty() { self.end_job(); ui(Ui::Ready) } else { let s = self.settle(800); self.tell("The user has finished talking. Do the next step, or call finish if everything asked for is done.", s, true) } } }
-            Cmd::Settings => { self.log("settings saved"); if !self.job { self.fresh(); if self.ws.is_some() { ui(Ui::Ready) } } }
+                if self.advice.is_some() { ui(Ui::Working("Thinking harder".into())) }
+                else if self.out.is_empty() && self.awaiting.is_none() && self.ask.is_none() { if self.heard.trim().is_empty() { self.end_job(); ui(Ui::Hint("I heard nothing".into())) } else { let s = self.settle(800); self.tell(DONE_TALKING, s, true) } } }
+            // The new session is opened by the next press, or by the main loop if it was used lately.
+            Cmd::Settings => { self.log("settings saved"); if !self.job { self.close(); self.retry_at = None; if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } } }
             Cmd::Audio(a) => if self.talking { self.hear(a) },
-            Cmd::Text(t) => { crate::clear_stop(); if self.ws.is_none() { self.fresh() } self.job = true; self.heard = t.clone(); BUSY.store(true, SeqCst); let s = self.look(); self.tell(&format!("The user said: \"{t}\". The user has finished talking."), s, true) }
-            Cmd::Stop => { if !self.job { return } self.log("STOPPED by the user"); self.talking = false; if let Some(m) = self.mic.take() { m.stop() } self.in_piece = false; ui(Ui::Stopped); self.finish("stopped by the user before it was finished"); }
+            Cmd::Text(t) => { crate::clear_stop(); self.tried = true; self.used = Some(Instant::now()); if self.ws.is_none() { if let Err(e) = self.fresh() { return ui(Ui::Problem(e)) } } self.job = true; self.heard = t.clone(); BUSY.store(true, SeqCst); let s = self.look(); self.tell(&format!("The user said: \"{t}\". The user has finished talking."), s, true) }
+            Cmd::Stop => { if !self.job { return } self.log("STOPPED by the user"); ui(Ui::Stopped); self.finish("stopped by the user before it was finished"); }
+            Cmd::Advice(id, a) => self.advised(id, a),
             Cmd::Answer(i) => match self.ask.take() {
                 Some(Ask::Question(c)) => { let a = c.get(i).cloned().unwrap_or_default(); self.log(&format!("answer: {a}")); self.done.push(format!("the user chose \"{a}\"")); if a == "Stop here" { ui(Ui::Stopped); return self.finish("stopped by the user") } self.answered = true; self.waits = 0; self.rounds = 0; self.repeats = 0; self.last_key.clear(); ui(Ui::Working("Okay".into())); let s = self.look(); self.tell(&format!("You asked, and the user answered: \"{a}\". Carry on."), s, true) }
                 Some(Ask::Gate { steps }) => if i == 1 { self.log("user said yes"); self.steps(steps, true) } else { self.log("user said no"); ui(Ui::Stopped); self.finish("stopped: the user said no to the last step") },
@@ -248,7 +300,7 @@ impl Brain {
 fn mic_check(mut b: Brain, rx: Receiver<Cmd>) {
     b.log("hold the talk key and speak; this never connects to Google"); let (mut frames, mut peak, mut levels) = (0, 0f32, vec![]);
     for c in rx { match c {
-        Cmd::TalkDown if b.mic.is_none() => { frames = 0; peak = 0.0; levels.clear(); b.floor = 120.0; b.quiet = 0; b.roll.clear(); b.log("key down"); match Mic::start(b.tx.clone()) { Ok(m) => b.mic = Some(m), Err(e) => b.log(&e) } }
+        Cmd::TalkDown if b.mic.is_none() => { frames = 0; peak = 0.0; levels.clear(); b.floor = 120.0; b.quiet = 0; b.roll.clear(); b.log("key down"); match Mic::start(b.tx.clone()) { Ok(m) => { b.mic = Some(m); mic::OPEN.store(true, SeqCst) } Err(e) => b.log(&e) } }
         Cmd::Audio(a) if b.mic.is_some() => { if frames == 0 { b.log("first sound arrived") } frames += 1; let l = (a.iter().map(|v| (*v as f32).powi(2)).sum::<f32>() / a.len().max(1) as f32).sqrt(); peak = peak.max(l); levels.push(l as u32);
             let was = b.in_piece; b.hear(a); if b.in_piece != was { b.log(if was { "piece ended" } else { "piece started" }) } b.out.clear() }
         Cmd::TalkUp => { if let Some(m) = b.mic.take() { m.stop() } b.in_piece = false; b.log(&format!("key up: {:.2} s of sound, loudest {peak:.0}, room noise {:.0}", frames as f32 * 0.02, b.floor)); if std::env::var_os("ADA_LEVELS").is_some() { println!("{levels:?}") } }
@@ -256,22 +308,35 @@ fn mic_check(mut b: Brain, rx: Receiver<Cmd>) {
 }
 
 pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
-    ui(Ui::Starting); let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
-    let mut b = Brain { ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, quiet: 0, floor: 120.0, roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false };
+    let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
+    let mut b = Brain { ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, quiet: 0, floor: 120.0, roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, advice: None };
     if b.cfg.mic_check { return mic_check(b, rx) }
-    b.fresh(); if b.ws.is_some() { b.log("ready"); ui(Ui::Ready) }
+    if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } // no connection until the key is used
     // Test runs: typed words, or a recording played in real time instead of the microphone.
     let testing = text.is_some() || pcm.is_some(); if let Some(t) = text { let _ = tx.send(Cmd::Text(t)); }
-    if let Some(p) = pcm { std::thread::spawn(move || { let raw = std::fs::read(p).unwrap(); let s: Vec<i16> = raw.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect(); let _ = tx.send(Cmd::TalkDown); let t = Instant::now(); for (i, c) in s.chunks(FRAME).enumerate() { let due = Duration::from_millis(20 * (i as u64 + 1)); std::thread::sleep(due.saturating_sub(t.elapsed())); let _ = tx.send(Cmd::Audio(c.to_vec())); } let _ = tx.send(Cmd::TalkUp); }); }
-    let mut started = false;
+    if let Some(p) = pcm { std::thread::spawn(move || { let raw = std::fs::read(p).unwrap(); let s: Vec<i16> = raw.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect(); let _ = tx.send(Cmd::TalkDown); while !READY.load(SeqCst) { std::thread::sleep(Duration::from_millis(5)) } let t = Instant::now(); for (i, c) in s.chunks(FRAME).enumerate() { let due = Duration::from_millis(20 * (i as u64 + 1)); std::thread::sleep(due.saturating_sub(t.elapsed())); let _ = tx.send(Cmd::Audio(c.to_vec())); } let _ = tx.send(Cmd::TalkUp); }); }
     loop {
         let active = b.job || b.awaiting.is_some();
         if let Ok(c) = rx.recv_timeout(Duration::from_millis(if active { 3 } else { 400 })) { b.command(c); while let Ok(c) = rx.try_recv() { b.command(c) } }
         while b.read() {} b.pump();
         if b.awaiting.is_some_and(|t| t.elapsed().as_secs() >= 8) { b.awaiting = None; b.log("no answer in 8 s"); if b.job && !b.more_speech() { b.idle_answer() } }
         if !b.job && b.ws.is_some() && b.last_tx.elapsed().as_secs() > 95 { b.send(json!({"realtimeInput": {"audio": {"data": B64.encode([0u8; 640]), "mimeType": "audio/pcm;rate=16000"}}})) } // idle sessions are closed after 120 s
-        if b.ws.is_none() && !b.job && b.retry_at.is_none_or(|t| Instant::now() > t) { b.fresh(); if b.ws.is_some() { ui(Ui::Ready) } }
-        started |= b.job; if testing && started && !b.job { std::thread::sleep(Duration::from_millis(300)); std::process::exit(0) }
+        if !b.job { let now = Instant::now(); if !keep(b.used, now) { if b.ws.is_some() { b.log("not used for a while; disconnecting"); b.close() } } else if b.ws.is_none() && b.retry_at.is_none_or(|t| now > t) { let _ = b.fresh(); } } // silent
+        if testing && b.tried && !b.job { std::thread::sleep(Duration::from_millis(300)); std::process::exit(0) }
         if testing && b.t0.elapsed().as_secs() > 60 { b.log("test ran out of time"); std::process::exit(3) }
+    }
+}
+
+#[cfg(test)]
+mod tests { use super::*;
+    #[test] fn set_up_is_needed_before_listening() {
+        assert!(not_set_up(false, true, false)); assert!(!not_set_up(false, true, true));
+        assert!(!not_set_up(true, true, false)); assert!(not_set_up(true, false, false));
+    }
+    #[test] fn connection_is_kept_for_ten_minutes() {
+        let t = Instant::now(); assert!(!keep(None, t)); assert!(keep(Some(t), t + KEEP - Duration::from_secs(1))); assert!(!keep(Some(t), t + KEEP));
+    }
+    #[test] fn old_or_stopped_advice_is_ignored() {
+        assert!(wanted(Some(3), 3, false)); assert!(!wanted(Some(4), 3, false)); assert!(!wanted(None, 3, false)); assert!(!wanted(Some(3), 3, true));
     }
 }

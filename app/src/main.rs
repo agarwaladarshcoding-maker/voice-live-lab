@@ -4,12 +4,15 @@ use ffi::*;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
 
-#[derive(Clone, Debug)] pub enum Cmd { TalkDown, TalkUp, Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings }
+#[derive(Clone, Debug)] pub enum Cmd { TalkDown, TalkUp, Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>) }
 #[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), Ask(String, Vec<String>, bool), Done, Stopped, Problem(String), Level(f32), Ring(Option<CGRect>) }
 
 static STOP: AtomicBool = AtomicBool::new(false);
 /// True while there is something to stop: a job, a queue or a question.
 pub static BUSY: AtomicBool = AtomicBool::new(false);
+static HELD: AtomicBool = AtomicBool::new(false);
+/// Is the talk key down right now? Known even while the working thread is busy.
+pub fn held() -> bool { HELD.load(SeqCst) }
 static TX: OnceLock<Sender<Cmd>> = OnceLock::new();
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 pub fn stopped() -> bool { STOP.load(SeqCst) }
@@ -31,7 +34,7 @@ extern "C" fn tap(_: *const c_void, ty: u32, e: *mut c_void, _: *mut c_void) -> 
     if ty >= 0xfffffffe { CGEventTapEnable(TAP.load(SeqCst), true); return e }
     let (tag, key, flags) = (CGEventGetIntegerValueField(e, 42), CGEventGetIntegerValueField(e, 9), CGEventGetFlags(e));
     let tx = TX.get().unwrap();
-    if ty == 12 && key == TALK && tag != hands::TAG { let _ = tx.send(if flags & 0x40 != 0 { Cmd::TalkDown } else { Cmd::TalkUp }); return e }
+    if ty == 12 && key == TALK && tag != hands::TAG { HELD.store(flags & 0x40 != 0, SeqCst); let _ = tx.send(if flags & 0x40 != 0 { Cmd::TalkDown } else { Cmd::TalkUp }); return e }
     if !BUSY.load(SeqCst) { return e }
     let p = CGEventGetLocation(e); let on = matches!(ty, 1 | 3 | 25) && overlay::HOT.lock().unwrap().iter().any(|r| p.x >= r.origin.x && p.x <= r.origin.x + r.size.width && p.y >= r.origin.y && p.y <= r.origin.y + r.size.height);
     if stops(ty, tag, key, flags, on) { STOP.store(true, SeqCst); let _ = tx.send(Cmd::Stop); }
@@ -62,7 +65,7 @@ fn main() {
 fn demo(d: String) {
     std::thread::spawn(move || {
         let s = |x: &str| x.to_string();
-        ui(match d.as_str() { "ask" => Ui::Ask(s("I found two Rahuls. Which one?"), vec![s("Rahul Sharma: Lunch today at 1"), s("Rahul Verma: Invoice question")], false), "risk" => Ui::Ask(s("Delete “Weekly Digest”?"), vec![s("Don’t delete"), s("Delete")], true), "work" => Ui::Working(s("Opening Rahul’s mail")), "stop" => Ui::Stopped, "start" => Ui::Starting, "ready" => Ui::Ready, _ => Ui::Listening });
+        ui(match d.as_str() { "ask" => Ui::Ask(s("I found two Rahuls. Which one?"), vec![s("Rahul Sharma: Lunch today at 1"), s("Rahul Verma: Invoice question")], false), "risk" => Ui::Ask(s("Delete “Weekly Digest”?"), vec![s("Don’t delete"), s("Delete")], true), "work" => Ui::Working(s("Opening Rahul’s mail")), "stop" => Ui::Stopped, "start" => Ui::Starting, "ready" => Ui::Ready, "hint" => Ui::Hint(s("Hold right ⌥ to talk")), "notset" => Ui::Problem(s("Not set up. Set it up first")), _ => Ui::Listening });
         if d == "listen" { for i in 0..12 { ui(Ui::Level([0.3, 0.8, 0.5, 1.0][i % 4])); std::thread::sleep(std::time::Duration::from_millis(100)) } }
         std::thread::sleep(std::time::Duration::from_secs(2)); std::process::exit(0)
     });
