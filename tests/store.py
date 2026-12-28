@@ -1,6 +1,6 @@
 """A pretend shop and a pretend bus-booking site, on this Mac only. Everything in it is made up; "Place order" and "Confirm booking" only print a line.
 store.py PORT [slow=MS] [late=MS] [out] [quiet] [offer] [dearer]
-slow: every page shows its frame first and the contents MS later. late: the site itself answers MS late. out: signed out. guest: the basket works all the same. quiet: nothing says that it is loading. offer: app offer and advert in the way. dearer: the basket asks 200 more than the product page."""
+slow: every page shows its frame first and the contents MS later. late: the site itself answers MS late. out: signed out. guest: the basket works all the same. profile: the name or the sign-in button is only behind "Profile". quiet: nothing says that it is loading. offer: app offer and advert in the way. dearer: the basket asks 200 more than the product page."""
 import html, http.server, json, sys, urllib.parse
 port = int(sys.argv[1]); flags = set(sys.argv[2:]); slow, late = (next((int(f[5:]) for f in flags if f.startswith(k)), 0) for k in ("slow=", "late="))
 def say(s): print("SITE " + s, flush=True)
@@ -20,6 +20,7 @@ def over(i, text, *b): return f"<div class=over id={i} role=dialog><div><p>{text
 def frame(title, path, site="Nila Store"):
     """The frame comes at once, the contents come from /part."""
     who = ("<a href=/signin>Hello, sign in</a>" if "out" in flags else "<a href=/account>Hello, Asha Rao</a>")
+    if "profile" in flags and path != "none": who = "<a href=/account>Profile</a>"
     nav = f"<nav><b>{site}</b> <form action=/search style=display:inline><input name=q aria-label='Search the store'> <button>Search</button></form> {who} | <a href=/orders>My orders</a> | <a href=/basket>Basket</a></nav>" if site == "Nila Store" else f"<nav><b>{site}</b> {who} | <a href=/bus>Search buses</a> | <a href=/trips>My trips</a></nav>"
     boxes = ("" if site in seen else over("ck", "We use cookies and similar tools.", "Accept all", "Only necessary cookies")); seen.add(site)
     if "offer" in flags and path.startswith("list") and "offer" not in seen: seen.add("offer"); boxes = over("ap", "Shopping is better in our app! Get 10% off.", "Open the app", "Continue on website") + boxes

@@ -60,7 +60,7 @@ pub fn vague(label: &str) -> bool { let w = words(label); !w.is_empty() && w.len
 /// Is this a page where one pays or settles a booking?
 pub fn checkout<'a>(url: &str, mut lines: impl Iterator<Item = &'a str>) -> bool {
     segments(url).iter().any(|s| ["checkout", "payment", "payments", "pay", "placeorder", "place-order", "buy", "review-order", "confirm"].contains(&s.as_str()))
-        || lines.any(|l| { let w = words(l); w.len() <= 10 && ["order total", "amount payable", "total payable", "payable amount", "total amount", "grand total", "total to pay", "to pay", "pay on delivery", "cash on delivery", "payment method", "review your order", "review your booking"].iter().any(|p| has_words(&w, p)) })
+        || lines.any(|l| { let w = words(l); w.len() <= 10 && ["order total", "amount payable", "total payable", "payable amount", "total amount", "grand total", "total to pay", "to pay", "payment method", "review your order", "review your booking"].iter().any(|p| has_words(&w, p)) })
 }
 fn segments(url: &str) -> Vec<String> { let u = low(url); u.split("://").nth(1).unwrap_or("").split(['?', '#']).next().unwrap_or("").split('/').skip(1).filter(|s| !s.is_empty()).map(|s| s.trim_end_matches(".html").to_string()).collect() }
 /// An address that orders or pays just by being opened.
@@ -69,6 +69,8 @@ pub fn paying_address(url: &str) -> bool { segments(url).iter().any(|s| ["pay", 
 pub fn adds(label: &str) -> bool { let w = words(label); w.len() <= 8 && w.first().is_some_and(|f| f == "add" || f == "move" || f == "put") && w.iter().any(|x| matches!(x.as_str(), "basket" | "cart" | "bag" | "trolley")) }
 /// Is this the basket, or does the page say that the thing is in it now?
 pub fn in_basket(url: &str, lines: &[String]) -> bool { segments(url).iter().any(|s| s.split(['-', '_']).any(|w| ["basket", "cart", "bag", "checkout"].contains(&w))) || lines.iter().any(|l| { let w = words(l); w.len() <= 12 && ["added to", "is in your", "your basket", "your cart", "your bag", "shopping cart", "shopping bag"].iter().any(|p| has_words(&w, p)) && w.iter().any(|x| matches!(x.as_str(), "basket" | "cart" | "bag")) && !has_words(&w, "is empty") }) }
+/// Is this job about the user's own things, so that it matters who is signed in?
+pub fn own_job(said: &str) -> bool { wants_all(said) || words(said).iter().any(|x| matches!(x.as_str(), "my" | "basket" | "cart" | "orders" | "bookings" | "tickets" | "wishlist")) }
 /// Does the user want it bought or booked, not only put aside?
 pub fn wants_all(said: &str) -> bool { let w = words(said); w.iter().any(|x| matches!(x.as_str(), "buy" | "book" | "order" | "reserve" | "purchase")) && !["don t", "do not", "stop before", "only put"].iter().any(|p| has_words(&w, p)) }
 /// Steps that belong to one person: their basket, their orders, an order, a booking.
@@ -137,7 +139,7 @@ pub fn in_the_way(items: &[(&str, &str)]) -> Option<(usize, &'static str)> {
 #[derive(Default, Clone, Debug)]
 pub struct Deal { pub item: String, pub price: String, pub size: String, pub date: String, pub delivery: String,
     /// Something was put into a basket or taken for a booking; whether the model was told about a difference; the question the user said yes to.
-    pub taken: bool, pub told: bool, pub asked: String, /** Everything this job has put into the basket. */ pub basket: Vec<String>, pub pushed: bool,
+    pub taken: bool, pub told: bool, /** The job came to a step that belongs to one person. */ pub mine: bool, pub asked: String, /** Everything this job has put into the basket. */ pub basket: Vec<String>, pub pushed: bool, /** The model was sent once to find out who is signed in. */ pub who: bool,
     /// The site and its account; whether the user wants to go on without one; what the page was still doing when we stopped waiting; the last page that stayed nearly empty.
     pub account: (String, Account), pub guest: bool, pub slow: String, pub thin: String, /** An address that never matches its page, so it is no sign of waiting. */ pub odd: String }
 fn put(a: &mut String, v: &serde_json::Value) -> bool { match v.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none") && !s.eq_ignore_ascii_case("unknown") && *a != **s) { Some(s) => { *a = s.chars().take(120).collect(); true } None => false } }
@@ -195,7 +197,7 @@ mod tests { use super::*;
         for t in ["Place order", "Buy now", "Confirm booking", "Proceed to pay"] { for r in ["text", "row", "heading", "tab"] { assert!(binds(r, t), "{r} {t}") } }
         for b in ["Add to basket", "Add to cart", "Search", "My orders", "My bookings", "View booking", "Size 9", "Continue shopping", "Next page", "Under ₹2,000"] { assert!(!binds("button", b), "{b}") } for t in ["Your order has shipped", "How to book a table in Pune", "Reserve Bank of India raises rates", "Delivery by Friday"] { assert!(!binds("text", t), "{t}") }
         for b in ["Continue", "Confirm", "Submit", "Yes, I agree", "Proceed"] { assert!(vague(b), "{b}") } for b in ["Accept all", "Accept cookies", "Continue shopping", "Search", "Continue on website"] { assert!(!vague(b), "{b}") }
-        assert!(checkout("https://x.in/a", ["Order total: ₹99"].into_iter())); assert!(checkout("https://x.in/checkout", [].into_iter())); assert!(!checkout("https://x.in/shoes", ["Nice shoes"].into_iter()));
+        assert!(checkout("https://x.in/a", ["Order total: ₹99"].into_iter())); assert!(checkout("https://x.in/checkout", [].into_iter())); assert!(!checkout("https://x.in/shoes", ["Nice shoes"].into_iter())); assert!(!checkout("https://www.amazon.in/s", ["Pay On Delivery", "Eligible for Pay On Delivery"].into_iter()));
         assert!(paying_address("https://x.in/pay")); assert!(paying_address("https://x.in/buy/7?a=1")); assert!(!paying_address("https://x.in/how-to-buy-shoes")); assert!(!paying_address("https://pay.google.com/"));
         assert!(personal("button", "Add to Cart")); assert!(personal("link", "My orders")); assert!(!personal("link", "Basket weaving for all")); assert!(!personal("button", "Search"));
     }

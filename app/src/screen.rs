@@ -50,6 +50,8 @@ pub fn picture() -> Result<String, String> {
 }
 /// Brings an app back to the front.
 pub fn activate(pid: i32) { if crate::hidden::on() { return } unsafe { let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.5); let k = cfstr("AXFrontmost"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); } }
+/// What an element is called right now; a button may have become another one since we looked.
+pub fn name(e: CFTypeRef) -> String { let n = ["AXTitle", "AXDescription"].iter().filter_map(|a| attr(e, a)).map(|v| text(v.0)).find(|t| !t.trim().is_empty()); clean(&n.unwrap_or_else(|| { let mut o = vec![]; child_text(e, 0, &mut o); o.join(", ") }), 90) }
 /// Where an element is now; None when it is gone (the page changed since we looked).
 pub fn frame(e: CFTypeRef) -> Option<CGRect> { unsafe {
     let (p, s) = (attr(e, "AXPosition")?, attr(e, "AXSize")?); let mut f = CGRect::default();
