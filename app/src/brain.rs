@@ -97,7 +97,9 @@ struct Brain { big: Big, ws: Option<Ws>, cfg: Cfg, tx: Sender<Cmd>, out: VecDequ
     /// The look-up that is running: its number, where, what. The app and window title to come back to.
     finding: Option<(u64, String, String)>, finds: u64, work: Option<(i32, String)>,
     /// What the app really changed in the last job; the report of an undo in this job; the last answer the user saw in this job.
-    undo: undo::Record, undid: String, shown: String }
+    undo: undo::Record, undid: String, shown: String,
+    /// An undo was asked for, but the user was still talking.
+    undo_waits: bool }
 
 fn setup(before: &str) -> Value {
     let mut sys = format!("{RULES}{}{}", settings::place(), crate::settings::prompt(&crate::settings::load())); if !before.is_empty() { sys += &format!("\nEarlier in this conversation: {before}") }
@@ -157,7 +159,7 @@ impl Brain {
         self.close(); self.calls.clear(); self.sent_screen.clear(); self.next = 0; self.cut = false;
         match crate::key::get().ok_or(NOT_SET_UP.to_string()).and_then(|k| connect(&k, &format!("{}{}", self.before, { let r = memory::recent(6); if r.is_empty() { String::new() } else { format!("\nNewest jobs before this one, finished, never do them again unless asked; use them only to understand words like again, same or yesterday:\n{r}") } }))) { Ok(w) => { self.ws = Some(w); self.retry_at = None; self.last_tx = Instant::now(); Ok(()) } Err(e) => { self.log(&format!("connect failed: {e}")); self.retry_at = Some(Instant::now() + Duration::from_secs(if e.contains("limit") { 20 } else { 4 })); Err(e) } }
     }
-    fn end_job(&mut self) { self.hang_up(); self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.advice = None; self.news = false; self.thought = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.goal.clear(); self.goal_at = 0; self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.waiting.clear(); self.idle_done = false; self.plan.clear(); self.learned.clear(); self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; self.undid.clear(); self.shown.clear(); self.undo.job(self.id); BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None)); }
+    fn end_job(&mut self) { self.hang_up(); self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.advice = None; self.news = false; self.thought = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.goal.clear(); self.goal_at = 0; self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.waiting.clear(); self.idle_done = false; self.plan.clear(); self.learned.clear(); self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; self.undid.clear(); self.shown.clear(); self.undo_waits = false; self.undo.job(self.id); BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None)); }
     fn finish(&mut self, how: &str) {
         self.log(&format!("{how}; {} tokens; heard: {}", self.tokens, self.heard.trim()));
         self.record(if how == "done" { "done" } else { "stopped" }); self.used = Some(Instant::now());
@@ -183,7 +185,7 @@ impl Brain {
     /// Undo from the app's own record. What it says comes from what really happened, never from the model.
     fn take_back(&mut self) -> String {
         if self.cfg.dry && !files::practice() { return "This is a practice run, so nothing was undone.".into() }
-        ui(Ui::Ring(None)); ui(Ui::Working("Undoing".into())); BUSY.store(true, SeqCst); let t = Instant::now(); let s = self.undo.undo(); self.log(&format!("UNDO in {} ms: {s}", t.elapsed().as_millis())); self.done.push(format!("undo: {s}")); s
+        ui(Ui::Ring(None)); ui(Ui::Working("Undoing".into())); BUSY.store(true, SeqCst); let t = Instant::now(); let s = self.undo.undo(); self.undo_waits = false; self.waiting.clear(); self.log(&format!("UNDO in {} ms: {s}", t.elapsed().as_millis())); self.done.push(format!("undo: {s}")); s
     }
     fn fail(&mut self, why: String) { self.record(&why); self.heard.clear(); self.end_job(); ui(Ui::Problem(why)) }
 
@@ -271,6 +273,11 @@ impl Brain {
         if self.rounds > if self.plan.is_empty() { 14 } else { 30 } { // many steps and still not done: think again instead of wandering
             return self.stuck("I am stuck on this. What should I do?".into(), vec!["Keep trying".into(), "Stop here".into()]) }
         if calls.is_empty() { return self.idle_answer() }
+        // The undo comes first: a new change would replace the record of the job that has to be taken back. And it must not be forgotten.
+        if self.undo_waits && calls.iter().any(|c| ["act", "finish"].iter().any(|n| c["name"] == *n)) && !calls.iter().any(|c| c["name"] == "undo") {
+            if self.more_speech() { return self.log("nothing else before the undo") }
+            self.undo_waits = false; self.waiting.clear(); self.log("the undo is still missing"); let s = self.look(); let f = self.facts();
+            return self.tell(&format!("Nothing was done just now: you wanted to call undo, and it has not happened yet.{f} The user has finished talking. If their words still ask for it, call undo now, with more = true when they also want something else. If they changed their mind, go on without it."), s, true) }
         let mut calls = calls; calls.sort_by_key(|c| c["name"] != "research"); let only = calls.iter().all(|c| c["name"] == "research"); // researchers first: they take longest
         for c in calls {
             let a = &c["args"]; self.learn(a); self.say.clear(); if let Some(x) = a["answer"].as_str().map(str::trim).filter(|x| !x.is_empty()) { self.kept = x.split("<ctrl").next().unwrap_or("").trim().to_string() }
@@ -287,7 +294,8 @@ impl Brain {
                     if names.len() > 1 && used < 2 && !self.answered { return self.question("More than one thing fits. Which one?".into(), names.into_iter().take(5).collect()) }
                     self.waits = 0; let steps = a["steps"].as_array().cloned().unwrap_or_default(); return self.steps(steps, false)
                 }
-                "undo" | "last_answer" if self.more_speech() => return self.log("first the user finishes talking"),
+                "undo" if self.more_speech() => { self.undo_waits = true; self.waiting = "taking the last job back (call undo then)".into(); return self.log("the undo waits until the user has finished talking") }
+                "last_answer" if self.more_speech() => return self.log("first the user finishes talking"),
                 "undo" if self.undid.is_empty() => { let more = a["more"] == true; let s = self.take_back(); if stopped() || !more { return { self.answer(s); self.finish("done") } }
                     self.undid = s; let s = self.settle(600); let f = self.facts(); return self.tell(&format!("The undo is over; the user will be shown exactly what is back and what is not, so do not repeat it. Now do the rest of what they asked, then call finish.{f}"), s, true) }
                 "undo" => { let s = self.look(); let f = self.facts(); return self.tell(&format!("That was undone already in this job; do not call undo again.{f}"), s, true) }
@@ -623,7 +631,7 @@ fn mic_check(mut b: Brain, rx: Receiver<Cmd>) {
 
 pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
     let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
-    let mut b = Brain { big: Big::default(), ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, helps: 0, allowed_open: 0, silent: 0, failed: vec![], advice: None, partner: None, epoch: 0, thinking: None, news: false, thought: None, home: None, rest: None, goal: String::new(), goal_at: 0, ran: None, empty: 0, talks: 0, say: String::new(), kept: String::new(), owed: false, showing: false, waiting: String::new(), idle_done: false, plan: String::new(), learned: vec![], looked: vec![], recalled: String::new(), finding: None, finds: 0, work: None, undo: undo::Record::new(None), undid: String::new(), shown: String::new() };
+    let mut b = Brain { big: Big::default(), ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, helps: 0, allowed_open: 0, silent: 0, failed: vec![], advice: None, partner: None, epoch: 0, thinking: None, news: false, thought: None, home: None, rest: None, goal: String::new(), goal_at: 0, ran: None, empty: 0, talks: 0, say: String::new(), kept: String::new(), owed: false, showing: false, waiting: String::new(), idle_done: false, plan: String::new(), learned: vec![], looked: vec![], recalled: String::new(), finding: None, finds: 0, work: None, undo: undo::Record::new(None), undid: String::new(), shown: String::new(), undo_waits: false };
     memory::ON.store(b.cfg.text.is_none() && b.cfg.pcm.is_none(), SeqCst); b.undo = undo::Record::new(memory::dir());
     if b.cfg.mic_check { return mic_check(b, rx) }
     if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } // no connection until the key is used

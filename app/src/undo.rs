@@ -209,7 +209,7 @@ mod tests { use super::*; use crate::files::change; use std::fs;
     }
     impl Drop for Room { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.d); } }
     /// Removes from the Bin what undo put there, known by its inode, so tests leave nothing behind.
-    fn sweep(n: &str, ino: u64) { let b = PathBuf::from(std::env::var("HOME").unwrap()).join(".Trash"); let p = b.join(n); if fs::symlink_metadata(&p).is_ok_and(|m| m.ino() == ino) { if p.is_dir() { let _ = fs::remove_dir_all(&p); } else { let _ = fs::remove_file(&p); } } }
+    fn sweep(n: &str, ino: u64) { let b = PathBuf::from(std::env::var("HOME").unwrap()).join(".Trash"); let p = b.join(n); assert_eq!(super::tests::ino(&p), ino); if p.is_dir() { fs::remove_dir_all(&p).unwrap() } else { fs::remove_file(&p).unwrap() } }
     fn ino(p: &Path) -> u64 { fs::symlink_metadata(p).unwrap().ino() }
 
     #[test] fn everything_goes_back_in_reverse_order() {

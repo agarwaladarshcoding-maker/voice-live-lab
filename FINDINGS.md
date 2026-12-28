@@ -206,3 +206,27 @@ Played speech that begins right after "Ready", practice runs:
 Causes: (1) sound within 0.12 s of "Ready" was dropped up to the next pause, on purpose; one sentence without a pause was lost whole. (2) Sound during connecting (0.3 to 0.9 s) was thrown away. (3) The detector could take a voice that starts at once for room noise. (4) If the text came after the key was released, it also said "I heard nothing".
 
 Other sound, measured with Bluetooth earbuds: first sound of the microphone after 0.6 to 0.9 s; the way back to music takes about 4.5 s. A mute set before the switch is lost while talking and comes back afterwards, so the Mac stayed silent. Now muted after the switch: on while talking, off after, still off 7 s later. Chrome: paused at key down, playing again at key up (1 run). Spotify and Music: not tested.
+
+## The last answer again, and undo (28 December 2026)
+
+Practice runs with made-up files in a temporary folder; the file steps really happened there. Each ran once.
+
+| Words | Result |
+|---|---|
+| Typed: "Put all the screenshots on my desktop into a new folder called Shots" | 4 files moved, 5 changes on record |
+| Typed: "What did you say?" | shown again after 0.3 s, no search |
+| Typed: "Undo that, please." | 4 files back, new folder in the Bin; undo itself 52 ms |
+| Typed: "Put it back." after that | "That is already undone. Nothing was changed now." |
+| Typed: "Oh no, I didn't want that. Move those screenshots back to where they were before." | 4 files back |
+| Typed: "Undo that", one name taken and one click on "Send" on the record | 3 back, 1 left alone, says that Send cannot be undone |
+| Computer voice: "Undo that." | 4 files back 0.35 s after the key was released |
+| Computer voice: "What did you say?" | shown 0.5 s after the key was released |
+| Computer voice: "Undo that." pause "And then open Safari." | first version: **forgot the undo and said "Done"**. Now the app keeps it in mind: undone 1 s after the key, then Safari (1 run) |
+
+The Bin: a small signed test app without any permission could put its own things in the Bin and take them out again, also after a restart, although it may not list the Bin.
+
+The window's page, in headless Chrome with an answer full of HTML and script: shown as text, nothing ran.
+
+Tests in code: name taken, file changed, moved or replaced since, half a group, a stop in the middle of the undo, undo twice, emptied Bin, folder no longer empty.
+
+**Not tested:** taking out text in a real app, dark mode and volume on the real Mac (both would have disturbed the user), a real person's voice, the page in the app's own window.

@@ -41,6 +41,25 @@ Example: "Go over the Tata Motors stock and tell me yes or no. Also compare it w
 
 While only researchers work, the user can go on using the Mac; escape stops it. During real steps any key or click stops it.
 
+## The last answer again
+
+Every answer is kept with its prompt in `prompts.jsonl`, at most 500 prompts, on this Mac only. "What did you say?" or "show me that again" shows the newest one at once, without a new search. The window shows answers under their prompts, as plain text only. Lines from before this have no answer and still load. "Clear" deletes the answers too.
+
+## Undo the last job
+
+"Undo that", "put it back". The model only understands the wish; what happens and what is said about it comes from plain code (`undo.rs`).
+
+1. **Record.** Each real change is written to `undo.jsonl` in the moment it happened, so half a group is known too. Only the last job that changed something is kept; the first change of the next job replaces it. Opening, scrolling and looking are not changes. "Clear" deletes it.
+2. **Back, newest first.** Moved and renamed things go back, things in the Bin come out, copies and new folders go to the Bin. A new folder only when it is empty.
+3. **Never overwrites.** The system itself refuses a name that is taken, in the same moment.
+4. **Changed since?** Each file is compared by its number on the disk, size and time of change, a folder with all that is in it (up to 100,000 things). Anything different, moved or gone is left alone, and the answer says so.
+5. **Text in an app:** the app's own undo, only when the same app and field are in front, no key was pressed and nothing was done since. It stops when the text is exactly as before; if it cannot get there, it puts everything on again. The text itself is only in memory, so after a restart this is not possible.
+6. **Dark mode and volume** go back when they are still as the app set them.
+7. **Cannot be undone, and it says so:** clicks (also Send), keys, menu commands, Shortcuts, all other commands.
+8. **Twice:** the second time it says that it is already undone. Something that was left alone is tried again. There is no way to undo the undo.
+
+An undo asked for in the middle of a longer sentence waits until the user has finished talking, and then comes before everything else.
+
 ## Guards, in plain code
 
 - Asks first: paying, giving access, a password, gone for good. Questions wait until the user has finished talking.
@@ -61,7 +80,7 @@ While only researchers work, the user can go on using the Mac; escape stops it. 
 
 ## Files
 
-`brain.rs` connection, work loop, big jobs. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `screen.rs` reading the window. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
+`brain.rs` connection, work loop, big jobs. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `undo.rs` the record of changes and the way back. `history.rs` prompts and answers. `screen.rs` reading the window. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
 
 ## Known limits
 
@@ -69,4 +88,6 @@ While only researchers work, the user can go on using the Mac; escape stops it. 
 - `agy` loads the user's own tool servers too; one of them sometimes makes it fail at the start, which is why there is a second try.
 - The live words come from Gemini after each pause, not letter by letter.
 - Earbuds need about 0.7 s before the microphone gives sound. Their mute is separate for music and for talking, so they are muted only after the switch.
+- Undo goes back one job, not more. A file moved with a terminal command (`mv`) instead of the file tools is not on the record.
+- Practice runs: `ADA_FILES=folder` stands for the home folder, and file steps really happen there; `ADA_MEMORY=folder` holds the notes, answers and undo record.
 - Missing: working in drawing apps, knowing which account is signed in, waiting minutes for something, buying steps on slow shops.
