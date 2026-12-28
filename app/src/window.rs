@@ -157,7 +157,7 @@ fn action(a: Value) { unsafe {
             AXIsProcessTrustedWithOptions(d as _); visit(AX_PANE)
         }
         "mic" => match mic_status() {
-            0 => { std::thread::spawn(|| { let (tx, _rx) = std::sync::mpsc::channel(); if let Ok(m) = Mic::start(tx) { std::thread::sleep(std::time::Duration::from_secs(1)); m.stop() } }); }
+            0 => { std::thread::spawn(|| { let (tx, _rx) = std::sync::mpsc::channel(); if let Ok(m) = Mic::open(tx, None) { std::thread::sleep(std::time::Duration::from_secs(1)); m.stop() } }); }
             3 => {}
             _ => visit(MIC_PANE),
         },

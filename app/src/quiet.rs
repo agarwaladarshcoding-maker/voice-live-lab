@@ -10,13 +10,21 @@ use std::{ffi::{c_char, c_void}, ptr, sync::Mutex, thread::JoinHandle};
 extern "C" { fn dlopen(p: *const c_char, f: i32) -> *mut c_void; fn dlsym(h: *mut c_void, s: *const c_char) -> *mut c_void; }
 const fn code(s: &[u8; 4]) -> u32 { u32::from_be_bytes(*s) }
 const ANY: u32 = code(b"glob"); const OUT: u32 = code(b"outp");
-static WORDS: Mutex<String> = Mutex::new(String::new());
+/// What was said: Gemini's text, and what this Mac understood by itself, which is there earlier.
+static WORDS: Mutex<[String; 2]> = Mutex::new([String::new(), String::new()]);
 /// The muted device, and the thread that pauses the player; it says whether there was one.
 static HELD: Mutex<Option<(Option<u32>, JoinHandle<bool>)>> = Mutex::new(None);
 
 unsafe fn get(o: u32, what: &[u8; 4], scope: u32) -> Option<u32> { let (mut v, mut n) = (0u32, 4u32); (AudioObjectGetPropertyData(o, &Addr { what: code(what), scope, element: 0 }, 0, ptr::null(), &mut n, &mut v as *mut u32 as _) == 0).then_some(v) }
 unsafe fn mute(dev: u32, on: u32) -> bool { AudioObjectSetPropertyData(dev, &Addr { what: code(b"mute"), scope: OUT, element: 0 }, 0, ptr::null(), 4, &on as *const u32 as _) == 0 }
 unsafe fn bluetooth(dev: u32) -> bool { get(dev, b"tran", ANY).is_some_and(|t| t == code(b"blue") || t == code(b"blea")) }
+/// Is the Mac's default microphone the one of Bluetooth earbuds?
+pub fn earbuds_listen() -> bool { unsafe { get(1, b"dIn ", ANY).is_some_and(|d| bluetooth(d)) } }
+/// The unique name of the Mac's own microphone, which never changes, if it is there.
+pub fn built_in_mic() -> Option<&'static str> { unsafe {
+    const NAME: &str = "BuiltInMicrophoneDevice"; let (mut id, mut n) = (0u32, 4u32); let s = crate::ffi::cfstr(NAME); // uidd: from the unique name to the device
+    let r = AudioObjectGetPropertyData(1, &Addr { what: code(b"uidd"), scope: ANY, element: 0 }, 8, &s as *const _ as _, &mut n, &mut id as *mut u32 as _); crate::ffi::CFRelease(s); (r == 0 && id != 0 && get(id, b"livn", ANY) == Some(1)).then_some(NAME)
+}}
 /// Apps that use sound now: name, plays, listens.
 unsafe fn apps() -> Vec<(String, bool, bool)> {
     let a = Addr { what: code(b"prs#"), scope: ANY, element: 0 }; let mut n = 0u32; if AudioObjectGetPropertyDataSize(1, &a, 0, ptr::null(), &mut n) != 0 { return vec![] }
@@ -41,7 +49,7 @@ fn player(command: u32) -> bool { unsafe {
     std::mem::transmute::<*mut c_void, extern "C" fn(u32, *const c_void) -> bool>(f)(command, ptr::null())
 }}
 pub fn on() {
-    let mut h = HELD.lock().unwrap(); if h.is_some() { return } WORDS.lock().unwrap().clear();
+    let mut h = HELD.lock().unwrap(); if h.is_some() || !crate::held() { return } *WORDS.lock().unwrap() = Default::default(); // the key may be up again already
     let dev = unsafe { get(1, b"dOut", ANY).filter(|d| !bluetooth(*d) && get(*d, b"mute", OUT) == Some(0) && mute(*d, 1)) }; // already muted by the user: stays so
     *h = Some((dev, std::thread::spawn(|| pausable(&unsafe { apps() }, crate::screen::playing) && player(1))));
 }
@@ -49,10 +57,11 @@ pub fn on() {
 /// a mute set before they switch would stay on afterwards. So they are muted only now, and unmuted on the same side when the key comes up.
 pub fn again() { if let Some((dev, _)) = &mut *HELD.lock().unwrap() { unsafe { if let Some(n) = get(1, b"dOut", ANY) { if get(n, b"mute", OUT) == Some(0) && mute(n, 1) { *dev = Some(n) } } } } }
 /// What the user has said so far. When it is about playing itself, the old music does not come back on top.
-pub fn heard(words: &str) { *WORDS.lock().unwrap() = words.into() }
-/// The key is up. Called by the key itself, so it is at once even when the worker is busy, and again by the worker, which does no harm.
+pub fn heard(words: &str) { WORDS.lock().unwrap()[0] = words.into() }
+pub fn seen(words: &str) { WORDS.lock().unwrap()[1] = words.into() }
+/// The key is up and the microphone is off.
 pub fn off() {
-    let Some((dev, paused)) = HELD.lock().unwrap().take() else { return }; let (sound, play) = keeps(&WORDS.lock().unwrap());
+    let Some((dev, paused)) = HELD.lock().unwrap().take() else { return }; let (sound, play) = keeps(&WORDS.lock().unwrap().join(" "));
     if let (Some(d), true) = (dev, sound) { unsafe { mute(d, 0); } }
     std::thread::spawn(move || if paused.join().unwrap_or(false) && play { player(0); });
 }

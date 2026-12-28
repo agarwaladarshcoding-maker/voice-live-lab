@@ -1,10 +1,10 @@
 //! Hold right Option and talk. The model decides every step; real keys and clicks stop it.
-mod brain; mod ffi; mod files; mod hands; mod helper; mod history; mod key; mod memory; mod mic; mod overlay; mod pauses; mod quiet; mod reader; mod screen; mod settings; mod shell; mod window;
+mod brain; mod ffi; mod files; mod hands; mod helper; mod history; mod key; mod memory; mod mic; mod overlay; mod pauses; mod quiet; mod reader; mod screen; mod settings; mod shell; mod talk; mod window; mod words;
 use ffi::*;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
 
-#[derive(Clone, Debug)] pub enum Cmd { TalkDown, TalkUp, Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Thought(u64, Option<String>), Found(u64, Result<String, String>), Finding(u64, usize, Option<String>), Verdict(u64, Option<String>) }
+#[derive(Clone, Debug)] pub enum Cmd { /** With the number of the press. */ TalkDown(u64), TalkUp, /** This press gets no sound, and why. */ NoSound(u64, String), Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Thought(u64, Option<String>), Found(u64, Result<String, String>), Finding(u64, usize, Option<String>), Verdict(u64, Option<String>) }
 #[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), Ask(String, Vec<String>, bool), Answer(String), Done, Stopped, Problem(String), Level(f32), /** The last words that were understood. */ Words(String), Ring(Option<CGRect>) }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -28,7 +28,11 @@ pub fn on_main<F: FnOnce() + Send + 'static>(f: F) {
     extern "C" fn go(c: *mut c_void) { unsafe { let f = Box::from_raw(c as *mut Box<dyn FnOnce() + Send>); f() } }
     let b: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f)); unsafe { dispatch_async_f(&raw const _dispatch_main_q, Box::into_raw(b) as _, go) }
 }
-pub fn ui(u: Ui) { on_main(move || overlay::show(u)) }
+/// For the working thread. While the talk key was pressed and it does not know yet, what it shows is old and would cover "Okay, starting".
+pub fn ui(u: Ui) { if !talk::unseen() || matches!(u, Ui::Level(_) | Ui::Ring(_)) { ui_now(u) } }
+pub fn ui_now(u: Ui) { on_main(move || { let first = matches!(u, Ui::Starting); overlay::show(u); if first { talk::mark("first sign on the screen") } }) }
+/// A test: nothing goes into the user's log.
+pub fn practice() -> bool { DRY.load(SeqCst) || DEAF.load(SeqCst) }
 
 const TALK: i64 = 61; // right Option
 /// Does this real input stop the agent? Movement, scrolling, key-up, our own events and the talk key never do.
@@ -41,7 +45,7 @@ extern "C" fn tap(_: *const c_void, ty: u32, e: *mut c_void, _: *mut c_void) -> 
     let (tag, key, flags) = (CGEventGetIntegerValueField(e, 42), CGEventGetIntegerValueField(e, 9), CGEventGetFlags(e));
     let tx = TX.get().unwrap();
     if ty == 12 && key == TALK && DEAF.load(SeqCst) { STOP.store(true, SeqCst); let _ = tx.send(Cmd::Stop); return e }
-    if ty == 12 && key == TALK && tag != hands::TAG { HELD.store(flags & 0x40 != 0, SeqCst); if flags & 0x40 == 0 { std::thread::spawn(quiet::off); } let _ = tx.send(if flags & 0x40 != 0 { Cmd::TalkDown } else { Cmd::TalkUp }); return e }
+    if ty == 12 && key == TALK && tag != hands::TAG { HELD.store(flags & 0x40 != 0, SeqCst); if flags & 0x40 != 0 { talk::down(tx) } else { talk::up(tx) } return e }
     if DRY.load(SeqCst) { return e }
     if BACKGROUND.load(SeqCst) { if ty == 10 && key == 53 && tag != hands::TAG { STOP.store(true, SeqCst); let _ = tx.send(Cmd::Stop); } return e }
     if !BUSY.load(SeqCst) { return e }
@@ -73,6 +77,8 @@ fn main() {
         if !testing { window::setup(); if !on { window::show() } }
         if !on { std::thread::spawn(|| while TAP.load(SeqCst).is_null() { std::thread::sleep(std::time::Duration::from_secs(1)); on_main(|| if watch() { ui(Ui::Hint("Hold right ⌥ to talk".into())) }) }); }
         let cfg = brain::Cfg { only: opt("--only"), text: opt("--text"), pcm: opt("--pcm"), dry: args.iter().any(|a| a == "--dry"), mic_check: args.iter().any(|a| a == "--mic-check") };
+        // Practice with the real microphone and no hand on the key: --hold 2000 presses it for 2 s.
+        if let Some(ms) = opt("--hold").and_then(|m| m.parse().ok()) { let tx = tx.clone(); std::thread::spawn(move || { let nap = |m| std::thread::sleep(std::time::Duration::from_millis(m)); nap(1000); HELD.store(true, SeqCst); talk::down(&tx); nap(ms); HELD.store(false, SeqCst); talk::up(&tx); nap(12000); std::process::exit(0) }); }
         std::thread::spawn(move || brain::run(rx, tx, cfg));
         let _: () = msg_send![app, run];
     }
@@ -94,10 +100,18 @@ mod tests { use super::*;
         for t in [5, 6, 22, 2, 11] { assert!(!stops(t, 0, 0, 0, false)) }
         assert!(!stops(10, hands::TAG, 0, 0, false)); assert!(!stops(1, hands::TAG, 0, 0, false)); assert!(!stops(12, 0, TALK, 0x80040, false)); assert!(!stops(1, 0, 0, 0, true)); assert!(!stops(12, 0, 55, 0, false));
     }
-    /// On the real Mac, by hand: cargo test real_sound -- --ignored --nocapture. Holds the "key" for a second and tells what happens to the sound.
+    /// On the real Mac, by hand: cargo test real_sound -- --ignored --nocapture. ADA_MIC=earbuds tries it with their own microphone, ADA_MIC=silent with a built-in one that gives nothing (lid closed). Holds the "key" for a second and tells what happens to the sound,
+    /// for a normal press, a very short one, and one right after it.
     #[test] #[ignore] fn real_sound() {
-        let (tx, rx) = channel(); let t = std::time::Instant::now(); let say = |w: &str| println!("{:5} ms  {w}: {}", t.elapsed().as_millis(), quiet::state()); let nap = |m| std::thread::sleep(std::time::Duration::from_millis(m));
-        say("before"); let was = quiet::state(); HELD.store(true, SeqCst); quiet::on(); say("key down"); let m = mic::Mic::start(tx).unwrap(); while !mic::ALIVE.load(SeqCst) && t.elapsed().as_secs() < 4 { nap(5) } quiet::again(); say("microphone gives sound"); nap(1000); say("while talking");
-        HELD.store(false, SeqCst); quiet::off(); say("key up"); m.stop(); nap(2500); say("after"); nap(5000); say("much later"); println!("{} pieces of sound", rx.try_iter().count()); assert_eq!(quiet::state().split(' ').next(), was.split(' ').next());
+        DRY.store(true, SeqCst); std::env::set_var("GEMINI_API_KEY", "not used"); // no question from the Keychain
+        let t = std::time::Instant::now(); let say = |w: &str| println!("{:5} ms  {w}: {}", t.elapsed().as_millis(), quiet::state()); let nap = |m| std::thread::sleep(std::time::Duration::from_millis(m));
+        let was = quiet::state(); let first = |s: &str| s.split(' ').next().unwrap().to_string();
+        for (name, hold) in [("built-in or default", 1000), ("a very short press", 40), ("again at once", 700)] {
+            let (tx, rx) = channel(); say(&format!("{name}, before")); HELD.store(true, SeqCst); let k = std::time::Instant::now(); talk::down(&tx);
+            if hold > 100 { while !mic::ALIVE.load(SeqCst) && k.elapsed().as_secs() < 4 { nap(2) } println!("         first sound after {} ms", k.elapsed().as_millis()); }
+            nap(hold / 2); say("while talking"); if hold > 100 { assert!(quiet::state().starts_with("muted=Some(1)") || quiet::state().starts_with("muted=None")) } nap(hold - hold / 2);
+            HELD.store(false, SeqCst); talk::up(&tx); nap(400); say("0.4 s after key up"); let n = rx.try_iter().filter(|c| matches!(c, Cmd::Audio(_))).count(); println!("         {n} pieces of sound"); assert_eq!(first(&quiet::state()), first(&was));
+        }
+        nap(5000); say("much later"); assert_eq!(first(&quiet::state()), first(&was));
     }
 }
