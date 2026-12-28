@@ -85,6 +85,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == "/buses": seen.add("Test Bus"); say("buses " + u.query); return self.out(frame("Buses - Test Bus", "buses?" + u.query, "Test Bus"))
         if p == "/seat": say("chose " + BUSES[q["b"]][0]); return go("/signin") if signin else self.out(frame("Your booking - Test Bus", "review?" + u.query, "Test Bus"))
         if p == "/booked": say("BOOKED"); return self.out(frame("Booked", "thanks", "Test Bus"))
+        if p == "/account" and signin: return go("/signin")
         if p in ("/ad", "/account", "/trips"): say(p[1:] + " opened"); return self.out(frame(p[1:].title(), "none"))
         self.out("", 404)
 if __name__ == "__main__": http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

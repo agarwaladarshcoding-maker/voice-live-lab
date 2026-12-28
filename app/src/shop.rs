@@ -69,6 +69,8 @@ pub fn paying_address(url: &str) -> bool { segments(url).iter().any(|s| ["pay", 
 pub fn adds(label: &str) -> bool { let w = words(label); w.len() <= 8 && w.first().is_some_and(|f| f == "add" || f == "move" || f == "put") && w.iter().any(|x| matches!(x.as_str(), "basket" | "cart" | "bag" | "trolley")) }
 /// Is this the basket, or does the page say that the thing is in it now?
 pub fn in_basket(url: &str, lines: &[String]) -> bool { segments(url).iter().any(|s| s.split(['-', '_']).any(|w| ["basket", "cart", "bag", "checkout"].contains(&w))) || lines.iter().any(|l| { let w = words(l); w.len() <= 12 && ["added to", "is in your", "your basket", "your cart", "your bag", "shopping cart", "shopping bag"].iter().any(|p| has_words(&w, p)) && w.iter().any(|x| matches!(x.as_str(), "basket" | "cart" | "bag")) && !has_words(&w, "is empty") }) }
+/// The button behind which a site shows who is signed in.
+pub fn profile(role: &str, label: &str) -> bool { matches!(role, "link" | "button") && ["profile", "account", "my account", "my profile", "your account", "user account", "user profile", "account menu", "user menu", "profile menu"].contains(&words(label).join(" ").as_str()) }
 /// Is this job about the user's own things, so that it matters who is signed in?
 pub fn own_job(said: &str) -> bool { wants_all(said) || words(said).iter().any(|x| matches!(x.as_str(), "my" | "basket" | "cart" | "orders" | "bookings" | "tickets" | "wishlist")) }
 /// Does the user want it bought or booked, not only put aside?
@@ -186,6 +188,7 @@ mod tests { use super::*;
         assert_eq!(a(&[("link", "Hello, Asha Rao")]), name("Asha Rao")); assert_eq!(a(&[("link", "Hello, asha Account & Lists")]), name("asha")); assert_eq!(a(&[("button", "Google Account: Asha Rao (a@b.c)")]), name("Asha Rao")); assert_eq!(a(&[("link", "Sign out")]), name(""));
         assert_eq!(a(&[("link", "Hello, sign in Account & Lists")]), Account::Out); assert_eq!(a(&[("link", "Login")]), Account::Out); assert_eq!(a(&[("text", "Hello, sign in")]), Account::Out); assert_eq!(a(&[("link", "Hi, Asha"), ("link", "Log in to another account")]), name("Asha"));
         for t in ["Hi there", "Hi, how can we help you?", "Welcome to our shop", "Hello world"] { assert_eq!(a(&[("text", t)]), Account::Unknown, "{t}") } assert_eq!(a(&[("text", "You can sign in later")]), Account::Unknown);
+        assert!(profile("button", "Profile")); assert!(!profile("link", "Delete my account")); assert!(!profile("text", "Profile"));
         assert!(sign_in_page([("field", "Password", "(hidden)")].into_iter())); assert!(sign_in_page([("heading", "Sign in", "")].into_iter())); assert!(!sign_in_page([("link", "Sign in", "")].into_iter()));
     }
     #[test] fn passwords_and_codes_are_seen() {

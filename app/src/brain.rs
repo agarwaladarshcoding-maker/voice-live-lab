@@ -213,6 +213,12 @@ impl Brain {
         if a == Account::Unknown { if self.deal.account.0 == site { return self.deal.account.1.clone() } return a }
         if self.deal.account != (site.clone(), a.clone()) { self.log(&format!("account on {site}: {}", a.shown())); self.deal.account = (site, a.clone()) } a
     }
+    /// The page only has a button such as "Profile": opens it, reads who is signed in, and goes back.
+    fn open_profile(&mut self, n: usize) -> Account {
+        let Some(x) = self.scr.as_ref() else { return Account::Unknown }; let (url, num) = (x.url.clone(), (x.base + n + 1).to_string()); self.log("looks behind the profile button who is signed in"); ui(Ui::Working("Looking who is signed in".into()));
+        if hands::run("click", &num, "", x).is_err() { return Account::Unknown } std::thread::sleep(Duration::from_millis(300)); self.ready(1800); let a = self.account();
+        if a != Account::Out && !stopped() { if let Some(s) = self.scr.as_ref() { let _ = hands::run("press", if s.url == url { "escape" } else { "cmd+[" }, "", s); } std::thread::sleep(Duration::from_millis(300)); self.ready(1800); } a
+    }
     fn signed_out(&mut self) { let site = self.scr.as_ref().map(|s| s.site().to_string()).unwrap_or_default(); self.log("signed out, so it stops here"); self.question(format!("You are not signed in on {site}. Please sign in there yourself, then click “I have signed in”."), vec!["I have signed in".into(), "Go on without an account".into(), "Stop here".into()]) }
     /// What the user must hear at the end: the thing, its price, the account, and what is not as they asked.
     fn receipt(&mut self) -> String {
@@ -544,7 +550,9 @@ impl Brain {
             let sign = pressed && item.is_some_and(|x| matches!(x.role.as_str(), "button" | "link") && shop::signs_in(&x.label)) && scr.items.iter().any(|i| i.role == "field" && shop::secret_field(&i.label, &i.value));
             let who = if own { self.scr = Some(scr); let a = self.account(); scr = self.scr.take().unwrap_or(Screen::none()); a } else { Account::Unknown };
             if own { self.deal.mine = true } if sign || own && who == Account::Out && !self.deal.guest { self.scr = Some(scr); return self.signed_out() }
-            if own && who == Account::Unknown && !self.deal.who && !self.deal.guest && !scr.url.is_empty() { self.deal.who = true; self.log("the page does not say who is signed in"); note = "Not done yet: this page does not show whose account it is. If it has an account, profile or menu button, open that first and see whether a name or a sign-in button is there. If there is no such button, just do the step again.".into(); self.scr = Some(scr); break }
+            if let (true, Account::Unknown, false, Some(n)) = (own && !self.deal.guest, &who, self.deal.who, scr.items.iter().position(|x| shop::profile(&x.role, &x.label))) {
+                self.deal.who = true; self.scr = Some(scr); let a = self.open_profile(n); if stopped() { return } if a == Account::Out { return self.signed_out() }
+                note = format!("Not done yet: the app first looked who is signed in ({}) and came back. Look at the page again, choose the size or date again if it is not (selected) any more, then do that step.", a.shown()); break }
             if basket { // the page itself says what is taken; the model's own notes only fill the gaps
                 self.scr = Some(scr); let l = self.page_lines(); scr = self.scr.take().unwrap_or(Screen::none()); if self.deal.item.is_empty() { if let Some(h) = scr.items.iter().find(|i| i.role == "heading") { self.deal.item = h.label.clone() } }
                 if let Some(p) = shop::find(&self.deal.item, &l).and_then(|i| shop::price_at(i, &l)) { self.deal.price = p.1 } let line = self.deal.line();
