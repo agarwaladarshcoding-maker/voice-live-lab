@@ -94,6 +94,98 @@ pub fn read() -> Option<Screen> {
     }
 }
 unsafe fn window(ax: CFTypeRef) -> Option<Ax> { attr(ax, "AXFocusedWindow").or_else(|| attr(ax, "AXMainWindow")).or_else(|| attr(ax, "AXWindows").and_then(|l| (CFGetTypeID(l.0) == CFArrayGetTypeID() && CFArrayGetCount(l.0) > 0).then(|| Ax(CFRetain(CFArrayGetValueAtIndex(l.0, 0)))))) }
+// ---- what is open on top: menus, pop-overs, dialogs ----
+/// Places of the list that open menus and dialogs may take when the page needs the rest.
+const PAGE_KEEPS: usize = 60;
+/// How many of the overlay's and of the page's items are kept.
+fn shares(over: usize, page: usize) -> (usize, usize) { let o = over.min((MAX_ITEMS - page.min(MAX_ITEMS)).max(MAX_ITEMS - PAGE_KEEPS)); (o, page.min(MAX_ITEMS - o)) }
+/// Is this an open menu or dialog? An ordinary list never is: a whole page can be one.
+fn on_top(role: &str, sub: &str) -> bool { matches!(role, "AXMenu" | "AXPopover" | "AXSheet" | "AXDialog" | "AXListBox") || matches!(sub, "AXApplicationDialog" | "AXDialog" | "AXApplicationAlertDialog") }
+pub fn string_of(e: CFTypeRef, name: &str) -> Option<String> { attr(e, name).map(|v| text(v.0)).filter(|s| !s.is_empty()) }
+pub fn truth(e: CFTypeRef, name: &str) -> bool { attr(e, name).is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 }) }
+fn elements(e: CFTypeRef, name: &str) -> Vec<Ax> { unsafe { attr(e, name).filter(|l| CFGetTypeID(l.0) == CFArrayGetTypeID()).map(|l| (0..CFArrayGetCount(l.0)).map(|i| Ax(CFRetain(CFArrayGetValueAtIndex(l.0, i)))).collect()).unwrap_or_default() } }
+fn same(a: &[Ax], e: CFTypeRef) -> bool { a.iter().any(|x| unsafe { CFEqual(x.0, e) != 0 }) }
+fn overlaps(a: &CGRect, b: &CGRect) -> bool { a.origin.x < b.origin.x + b.size.width && a.origin.x + a.size.width > b.origin.x && a.origin.y < b.origin.y + b.size.height && a.origin.y + a.size.height > b.origin.y }
+/// The roots of what is open over the page, found within `ms`. The newest is at the end of a page, so the search goes level by level, last child first.
+unsafe fn overlays(app: CFTypeRef, win: CFTypeRef, ms: u128) -> Vec<Ax> {
+    let t = Instant::now(); let mut out: Vec<Ax> = vec![]; let main = frame(win);
+    let add = |out: &mut Vec<Ax>, e: Ax| if out.len() < 6 && !same(out, e.0) && unsafe { CFEqual(e.0, win) == 0 } && frame(e.0).is_some_and(|f| f.size.width > 3.0 && f.size.height > 3.0) { out.push(e) };
+    for e in elements(app, "AXChildren") { if string_of(e.0, "AXRole").as_deref() == Some("AXMenu") { add(&mut out, e) } } // a right-click menu
+    if let Some(f) = attr(app, "AXFocusedUIElement") {
+        for m in elements(f.0, "AXShownMenuUIElement").into_iter().chain(attr(f.0, "AXShownMenuUIElement")) { if string_of(m.0, "AXRole").as_deref() == Some("AXMenu") { add(&mut out, m) } }
+        if truth(f.0, "AXExpanded") { for l in elements(f.0, "AXLinkedUIElements") { add(&mut out, l) } } // the list of an open combo box
+    }
+    // Extra little windows of the same app: menus and pop-ups are some.
+    let mut ahead = true;
+    for w in elements(app, "AXWindows") {
+        if t.elapsed().as_millis() > ms { break } if CFEqual(w.0, win) != 0 { ahead = false; continue }
+        let dialog = matches!(string_of(w.0, "AXSubrole").as_deref(), Some("AXDialog" | "AXSystemDialog")); let small = frame(w.0).zip(main).is_some_and(|(a, b)| a.size.width * a.size.height < b.size.width * b.size.height * 0.5);
+        if ahead && (dialog || small) { add(&mut out, w) }
+    }
+    let mut queue = std::collections::VecDeque::from([Ax(CFRetain(win))]); let mut seen = 0;
+    while let Some(e) = queue.pop_front() {
+        seen += 1; if seen > 1500 || t.elapsed().as_millis() > ms { break }
+        let role = string_of(e.0, "AXRole").unwrap_or_default();
+        if CFEqual(e.0, win) == 0 {
+            let group = matches!(role.as_str(), "AXGroup" | "AXMenu" | "AXPopover" | "AXSheet" | "AXDialog" | "AXListBox");
+            if group && on_top(&role, &string_of(e.0, "AXSubrole").unwrap_or_default()) { if frame(e.0).zip(main).is_some_and(|(f, b)| overlaps(&f, &b)) { add(&mut out, e) } continue }
+            if matches!(role.as_str(), "AXStaticText" | "AXImage" | "AXTextField" | "AXList" | "AXTable") { continue }
+        }
+        queue.extend(elements(e.0, "AXChildren").into_iter().rev().take(60));
+    }
+    out
+}
+
+/// A choice in an open menu or list: its words, the element, and whether it can be chosen.
+fn choice_of(e: CFTypeRef) -> Option<(String, Ax, bool)> {
+    let mut l = ["AXTitle", "AXValue", "AXDescription"].iter().find_map(|a| string_of(e, a).filter(|s| !s.trim().is_empty())).unwrap_or_default(); if l.is_empty() { let mut o = vec![]; child_text(e, 0, &mut o); l = o.join(" ") }
+    let l = clean(&l, 90); let on = attr(e, "AXEnabled").is_none_or(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 }); (!l.is_empty()).then(|| (l, Ax(unsafe { CFRetain(e) }), on))
+}
+fn gather(root: Ax, list: bool, t: Instant, out: &mut Vec<(String, Ax, bool)>) {
+    let mut stack = vec![(root, list, 0)]; let mut seen = 0;
+    while let Some((e, listed, depth)) = stack.pop() {
+        seen += 1; if seen > 800 || out.len() >= 150 || t.elapsed().as_millis() > 350 { break }
+        let role = string_of(e.0, "AXRole").unwrap_or_default();
+        // In a list every row is a choice; groups that only hold rows are opened up.
+        if role == "AXMenuItem" || listed && depth > 0 && matches!(role.as_str(), "AXStaticText" | "AXRow" | "AXCell" | "AXRadioButton" | "AXButton" | "AXLink" | "AXGroup") && (role != "AXGroup" || elements(e.0, "AXChildren").len() <= 1) { if let Some(c) = choice_of(e.0) { if !same_choice(out, &c) { out.push(c) } } continue }
+        if depth < 8 { let listed = listed || matches!(role.as_str(), "AXList" | "AXListBox"); for k in elements(e.0, "AXChildren").into_iter().rev() { stack.push((k, listed, depth + 1)) } }
+    }
+}
+fn same_choice(a: &[(String, Ax, bool)], c: &(String, Ax, bool)) -> bool { a.iter().any(|x| unsafe { CFEqual(x.1.0, c.1.0) != 0 }) }
+/// The choices a native pop-up button holds in its menu, without opening it.
+pub fn menu_of(e: CFTypeRef) -> Vec<(String, Ax, bool)> { let mut out = vec![]; let t = Instant::now(); for m in elements(e, "AXChildren") { if string_of(m.0, "AXRole").as_deref() == Some("AXMenu") { gather(m, false, t, &mut out) } } out }
+/// Every choice that is open now, for the drop-down `control`. Lists of the page are in it too: the caller keeps only what is new.
+pub fn options(pid: i32, control: CFTypeRef) -> Vec<(String, Ax, bool)> { unsafe {
+    let mut out = menu_of(control); let a = app(pid); let Some(win) = window(a.0) else { return out }; let t = Instant::now();
+    for r in overlays(a.0, win.0, 120) { let list = string_of(r.0, "AXRole").as_deref() == Some("AXList"); gather(r, list, t, &mut out) }
+    // A list box of a web page is an AXList; portals sit at the end of the page, so look from there.
+    let mut stack = vec![win]; let mut seen = 0;
+    while let Some(e) = stack.pop() {
+        seen += 1; if seen > 2500 || t.elapsed().as_millis() > 350 { break }
+        if matches!(string_of(e.0, "AXRole").as_deref(), Some("AXList" | "AXListBox")) { gather(e, true, t, &mut out); continue }
+        stack.extend(elements(e.0, "AXChildren"));
+    }
+    out
+}}
+
+/// Would a real event at `p` land in the app `pid`: in its front window, or in a menu or pop-up of it?
+pub fn reachable(pid: i32, p: CGPoint) -> bool { unsafe {
+    let info = CGWindowListCopyWindowInfo(1 | 16, 0); if info.is_null() { return false }
+    let get = |d, k: &str| { let k = cfstr(k); let v = CFDictionaryGetValue(d, k); CFRelease(k); v };
+    let num = |v: CFTypeRef| { let mut n = 0f64; if !v.is_null() { CFNumberGetValue(v, 13, &mut n as *mut _ as _); } n };
+    let windows: Vec<(i64, i64, CGRect)> = (0..CFArrayGetCount(info)).filter_map(|i| {
+        let d = CFArrayGetValueAtIndex(info, i); let b = get(d, "kCGWindowBounds"); if b.is_null() || { let a = get(d, "kCGWindowAlpha"); !a.is_null() && num(a) == 0.0 } { return None }
+        Some((num(get(d, "kCGWindowOwnerPID")) as i64, num(get(d, "kCGWindowLayer")) as i64, CGRect { origin: CGPoint { x: num(get(b, "X")), y: num(get(b, "Y")) }, size: CGSize { width: num(get(b, "Width")), height: num(get(b, "Height")) } }))
+    }).collect(); CFRelease(info);
+    let a = app(pid); let main = window(a.0).and_then(|w| frame(w.0));
+    hit_ok(&windows, p, pid as i64, std::process::id() as i64, main)
+}}
+/// `windows`: (owner, layer, place), front first. Our own are looked through, as are other apps' floating ones (the Dock keeps an unseen one over everything).
+fn hit_ok(windows: &[(i64, i64, CGRect)], p: CGPoint, pid: i64, me: i64, main: Option<CGRect>) -> bool {
+    let has = |f: &CGRect| p.x >= f.origin.x && p.x < f.origin.x + f.size.width && p.y >= f.origin.y && p.y < f.origin.y + f.size.height;
+    windows.iter().find(|w| w.0 != me && (w.0 == pid || w.1 == 0) && has(&w.2)).is_some_and(|w| w.0 == pid && (w.1 > 0 || main.is_none_or(|m| has(&m) || w.2.size.width * w.2.size.height < m.size.width * m.size.height * 0.5)))
+}
+
 fn read_once() -> Option<(Screen, bool)> { unsafe {
     let (pid, app) = front_app()?;
     let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.6);
@@ -108,43 +200,48 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
     let names: Vec<CFTypeRef> = ATTRS.iter().map(|a| cfstr(a)).collect();
     let attrs = CFArrayCreate(ptr::null(), names.as_ptr(), names.len() as isize, &kCFTypeArrayCallBacks as *const _ as _);
     let (mut items, mut focused, mut cut, mut seen, t, mut bounds): (Vec<Item>, String, bool, usize, Instant, Option<CGRect>) = (vec![], String::new(), false, 0, Instant::now(), None);
-    let mut stack = vec![(win, false)]; // depth first keeps reading order; bool: a parent already carries this text
+    // What is open on top is read by itself and put first, so a menu at the end of a busy page is not cut off.
+    let open = overlays(ax.0, win.0, 120); let mut page_items: Vec<Item> = vec![]; let mut main_win = Some(win);
+    for over in [false, true] {
+    let (mut stack, t) = if !over { (main_win.take().into_iter().map(|w| (w, false)).collect::<Vec<_>>(), t) } else { page_items = std::mem::take(&mut items); seen = 0; (open.iter().rev().map(|e| (Ax(CFRetain(e.0)), false)).collect(), Instant::now()) };
+    // depth first keeps reading order; bool: a parent already carries this text
     while let Some((e, covered)) = stack.pop() {
+        if !over && same(&open, e.0) { continue }
         seen += 1;
-        if items.len() >= MAX_ITEMS || seen > 4000 || t.elapsed().as_millis() > 700 { cut = true; break }
+        if items.len() >= MAX_ITEMS || seen > 4000 || t.elapsed().as_millis() > if over { 300 } else { 700 } { cut = true; break }
         let mut v = ptr::null(); if AXUIElementCopyMultipleAttributeValues(e.0, attrs, 0, &mut v) != 0 || v.is_null() { continue }
         let v = Ax(v); let at = |i| CFArrayGetValueAtIndex(v.0, i);
         let (role, sub) = (text(at(0)), text(at(6)));
         let mut f = CGRect::default();
         let framed = AXValueGetValue(at(4), 1, &mut f.origin as *mut _ as _) != 0 && AXValueGetValue(at(5), 2, &mut f.size as *mut _ as _) != 0;
-        if web.is_none() && role == "AXWebArea" && framed { web = Some(f);
+        if !over && web.is_none() && role == "AXWebArea" && framed { web = Some(f);
             let is = |a: &str, want: bool| attr(e.0, a).is_some_and(|v| (CFEqual(v.0, kCFBooleanTrue) != 0) == want);
             if is("AXLoaded", false) { busy = Some(("the page to load".into(), 20000)) } else if is("AXElementBusy", true) { busy = Some(("the page to finish".into(), 8000)) }
             // The address is the new one, but the page is still the old one: the site has not answered yet.
             else if let Some(u) = attr(e.0, "AXURL") { let here = if CFGetTypeID(u.0) == CFURLGetTypeID() { string(CFURLGetString(u.0)) } else { text(u.0) }; if std::env::var_os("ADA_EVENTS").is_some() { eprintln!("  page {here}, window {url}, progress {:?}", attr(e.0, "AXLoadingProgress").map(|v| { let mut n = 0f64; CFNumberGetValue(v.0, 13, &mut n as *mut _ as _); n })) } if elsewhere(&here, &url) { busy = Some((ANSWER.into(), 15000)) } } }
         if web.is_some() && busy.is_none() && matches!(role.as_str(), "AXBusyIndicator" | "AXProgressIndicator") && framed && f.size.width > 3.0 { busy = Some(("the page to finish".into(), 4000)) } // a turning wheel; some pages also draw ratings with it, so not for long
         if bounds.is_none() && framed { bounds = Some(f) }
-        let visible = !framed || bounds.is_none_or(|b| f.origin.x < b.origin.x + b.size.width && f.origin.x + f.size.width > b.origin.x && f.origin.y < b.origin.y + b.size.height && f.origin.y + f.size.height > b.origin.y);
+        let visible = over || !framed || bounds.is_none_or(|b| f.origin.x < b.origin.x + b.size.width && f.origin.x + f.size.width > b.origin.x && f.origin.y < b.origin.y + b.size.height && f.origin.y + f.size.height > b.origin.y);
         if framed && f.size.width > 0.0 && !visible {
             if let (Some(_), Some(b)) = (web, bounds) { let (y, end) = (f.origin.y, b.origin.y + b.size.height); if y >= end && y + f.size.height < end + b.size.height * 0.85 && below.as_ref().is_none_or(|x| x.0 < y) { below = Some((y, Ax(CFRetain(e.0)))) } }
             continue }
         let kind = match role.as_str() {
             "AXButton" | "AXMenuButton" | "AXPopUpButton" | "AXDisclosureTriangle" => "button", "AXLink" => "link", "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField" => "field",
-            "AXCheckBox" | "AXSwitch" => "checkbox", "AXRadioButton" | "AXTab" => "tab", "AXSlider" => "slider", "AXRow" | "AXCell" | "AXMenuItem" => "row", "AXStaticText" => "text", "AXHeading" => "heading", _ => "" };
+            "AXCheckBox" | "AXSwitch" => "checkbox", "AXRadioButton" | "AXTab" => "tab", "AXSlider" => "slider", "AXRow" | "AXCell" => "row", "AXMenuItem" => "menu item", "AXStaticText" => "text", "AXHeading" => "heading", _ => "" };
         let mut child_covered = covered;
-        if !kind.is_empty() && framed && f.size.width > 3.0 && f.size.height > 3.0 && !(covered && matches!(kind, "text" | "row" | "heading")) {
+        if !kind.is_empty() && framed && f.size.width > 3.0 && f.size.height > 3.0 && !(covered && matches!(kind, "text" | "row" | "menu item" | "heading")) {
             let raw = text(at(3)); let secret = sub == "AXSecureTextField";
             let mut label = [text(at(1)), text(at(2)), text(at(7))].into_iter().find(|s| !s.trim().is_empty()).unwrap_or_default();
             if label.is_empty() && matches!(kind, "text" | "heading") { label = raw.clone() }
             if label.is_empty() && kind != "field" && kind != "text" { let mut o = vec![]; child_text(e.0, 0, &mut o); label = o.join(", ") }
             let value = if secret { "(hidden)".into() } else if matches!(kind, "field") { clean(&raw, 200) } else if role == "AXPopUpButton" { clean(&raw, 60) } else { String::new() };
             let v = at(3); let on = matches!(kind, "tab" | "checkbox") && !v.is_null() && (CFEqual(v, kCFBooleanTrue) != 0 || CFGetTypeID(v) == CFNumberGetTypeID() && { let mut n = 0i64; CFNumberGetValue(v, 4, &mut n as *mut _ as _); n == 1 });
-            let off = kind == "button" || kind == "tab" || kind == "checkbox"; let off = off && { let v = at(9); !v.is_null() && CFGetTypeID(v) == CFGetTypeID(kCFBooleanTrue) && CFEqual(v, kCFBooleanTrue) == 0 };
+            let off = matches!(kind, "button" | "tab" | "checkbox" | "menu item"); let off = off && { let v = at(9); !v.is_null() && CFGetTypeID(v) == CFGetTypeID(kCFBooleanTrue) && CFEqual(v, kCFBooleanTrue) == 0 };
             let label = clean(&label, 90);
             let is_focus = focused_el.as_ref().is_some_and(|x| CFEqual(x.0, e.0) != 0);
             let twin = kind == "link" && items.last().is_some_and(|p: &Item| p.role == "link" && p.label == label);
             if twin { child_covered = true } else if !label.is_empty() || kind == "field" {
-                child_covered = matches!(kind, "row" | "link" | "button" | "heading") || covered;
+                child_covered = matches!(kind, "row" | "menu item" | "link" | "button" | "heading") || covered;
                 if web.is_some() && (busy.is_none()) && matches!(kind, "text" | "heading" | "button") && crate::shop::loading(&label) { busy = Some((format!("“{label}” to go away"), 20000)) }
                 if !url.is_empty() && web.is_none() && kind == "button" && matches!(label.as_str(), "Stop" | "Stop loading this page" | "Stop loading") { busy = Some(("the page to load".into(), 20000)) } // the reload button of the browser while it loads
                 items.push(Item { role: kind.into(), label, value, frame: f, el: Ax(CFRetain(e.0)), on, off });
@@ -152,10 +249,12 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
             }
         }
         let kids = at(8);
-        if matches!(role.as_str(), "AXGroup" | "AXScrollArea" | "AXWebArea") && f.size.width > 300.0 && f.size.height > 200.0 && (CFGetTypeID(kids) != CFArrayGetTypeID() || CFArrayGetCount(kids) == 0) { hollow = true }
+        if !over && matches!(role.as_str(), "AXGroup" | "AXScrollArea" | "AXWebArea") && f.size.width > 300.0 && f.size.height > 200.0 && (CFGetTypeID(kids) != CFArrayGetTypeID() || CFArrayGetCount(kids) == 0) { hollow = true }
         if CFGetTypeID(kids) == CFArrayGetTypeID() { for i in (0..CFArrayGetCount(kids)).rev() { stack.push((Ax(CFRetain(CFArrayGetValueAtIndex(kids, i))), child_covered)) } }
     }
+    }
     for n in names { CFRelease(n) } CFRelease(attrs);
+    let (o, p) = shares(items.len(), page_items.len()); cut |= o < items.len() || p < page_items.len(); items.truncate(o); items.extend(page_items.into_iter().take(p));
     let within = |w: &CGRect, i: &Item| { let (x, y) = (i.frame.origin.x + i.frame.size.width / 2.0, i.frame.origin.y + i.frame.size.height / 2.0); x > w.origin.x && x < w.origin.x + w.size.width && y > w.origin.y && y < w.origin.y + w.size.height }; let inside = |w: &CGRect| items.iter().filter(|i| within(w, i)).count();
     let thin = !cut && !url.is_empty() && web.as_ref().is_some_and(|w| { let p: Vec<&Item> = items.iter().filter(|i| within(w, i)).collect(); p.len() < 15 && !p.iter().any(|i| i.role == "heading" || i.role == "text" && i.label.chars().count() > 24) });
     let blank = items.is_empty() || !cut && !url.is_empty() && web.as_ref().is_none_or(|w| inside(w) == 0);
@@ -266,5 +365,19 @@ mod tests { use super::*;
     #[test] fn an_old_page_under_a_new_address() { assert!(elsewhere("https://a.com/list?x=1", "https://a.com/p/7")); assert!(!elsewhere("https://www.a.com/p/", "https://a.com/p")); assert!(!elsewhere("", "https://a.com")) }
     #[test] fn tabs_are_found_by_window_title() { assert!(same_title("Inbox (2) - me - Google Chrome", "Inbox (2) - me")); assert!(!same_title("Inbox - Google Chrome", "YouTube")); assert!(!same_title("Inbox", "")) }
     #[test] fn menu_commands_by_name() { let n = ["File > Export…", "File > Share > Mail", "Edit > Copy", "View > Copy"]; assert_eq!(pick(&n, "file > export"), Ok(0)); assert_eq!(pick(&n, "Mail"), Ok(1)); assert!(pick(&n, "Copy").is_err()); assert!(pick(&n, "Nope").is_err()) }
+    #[test] fn open_menus_never_crowd_out_the_page() {
+        assert_eq!(shares(0, 90), (0, 90)); assert_eq!(shares(0, 7), (0, 7)); assert_eq!(shares(12, 90), (12, 78)); assert_eq!(shares(90, 90), (30, 60)); assert_eq!(shares(80, 10), (80, 10)); assert_eq!(shares(90, 0), (90, 0)); assert_eq!(shares(50, 45), (45, 45));
+        for (o, p) in [(0, 0), (31, 59), (200, 200), (45, 61)] { let (a, b) = shares(o, p); assert!(a + b <= MAX_ITEMS && b >= p.min(PAGE_KEEPS), "{o} {p}") }
+    }
+    #[test] fn an_ordinary_list_is_no_menu() {
+        for (r, s) in [("AXList", ""), ("AXList", "AXContentList"), ("AXGroup", ""), ("AXGroup", "AXLandmarkNavigation"), ("AXTable", "")] { assert!(!on_top(r, s), "{r} {s}") }
+        for (r, s) in [("AXMenu", ""), ("AXGroup", "AXApplicationDialog"), ("AXGroup", "AXApplicationAlertDialog"), ("AXGroup", "AXDialog"), ("AXSheet", ""), ("AXPopover", "")] { assert!(on_top(r, s), "{r} {s}") }
+    }
+    #[test] fn a_point_must_lie_in_the_app_looked_at() {
+        let r = |x: f64, y: f64, w: f64, h: f64| CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } }; let p = |x, y| CGPoint { x, y }; let main = r(0.0, 0.0, 800.0, 600.0);
+        let w = [(9, 25, r(0.0, 0.0, 2000.0, 2000.0)), (1, 3, r(0.0, 0.0, 2000.0, 2000.0)), (5, 101, r(700.0, 500.0, 200.0, 200.0)), (7, 0, r(100.0, 100.0, 100.0, 100.0)), (5, 0, main), (5, 0, r(900.0, 0.0, 800.0, 600.0))];
+        let ok = |q| hit_ok(&w, q, 5, 1, Some(main));
+        assert!(ok(p(10.0, 10.0))); assert!(ok(p(850.0, 650.0))); assert!(!ok(p(150.0, 150.0)), "another app covers it"); assert!(!ok(p(1000.0, 100.0)), "another window of the app"); assert!(!ok(p(1900.0, 1900.0)));
+    }
     #[test] fn playing_is_seen() { assert!(plays("   pid 5(Google Chrome): [0x1] 00:01 NoDisplaySleepAssertion named: \"Video Wake Lock\"")); assert!(!plays("   pid 5(Google Chrome): [0x1] 00:01 NoIdleSleepAssertion named: \"WebRTC\"")) }
 }

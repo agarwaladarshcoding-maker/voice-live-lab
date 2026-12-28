@@ -40,6 +40,81 @@ pub fn parse_key(s: &str) -> Option<(u16, u64)> {
 
 fn same_app(scr: &Screen) -> Result<(), String> { if crate::screen::front_app().is_some_and(|a| a.0 == scr.pid) { Ok(()) } else { Err("a different app came to the front".into()) } }
 
+fn centre(f: CGRect) -> CGPoint { CGPoint { x: f.origin.x + f.size.width / 2.0, y: f.origin.y + f.size.height / 2.0 } }
+const GONE: &str = "the screen changed and that element is gone; look at the new screen";
+/// Where element `n` is now, if it has not moved more than `slack` points since we looked.
+fn place(scr: &Screen, n: &str, slack: f64) -> Result<CGRect, String> {
+    let it = scr.at(n).ok_or("that number is not on the newest screen; use the newest list")?; let f = crate::screen::frame(it.el.0).ok_or(GONE)?;
+    if (f.origin.x - it.frame.origin.x).abs() > slack || (f.origin.y - it.frame.origin.y).abs() > slack { return Err("that element has moved; look at the new screen".into()) } Ok(f)
+}
+/// A real event lands on whatever is there, so another app's window must not cover the spot.
+fn clear(scr: &Screen, p: CGPoint) -> Result<(), String> { if crate::screen::reachable(scr.pid, p) { Ok(()) } else { Err("that spot is not in the front window or one of its menus".into()) } }
+/// A real click on a point (words found in a picture), only inside the app that was looked at.
+pub fn click_at(p: CGPoint, scr: &Screen) -> Result<(), String> {
+    if stopped() { return Err("stopped by the user".into()) } same_app(scr)?; if !crate::hidden::on() { clear(scr, p)? } mouse_click(p); Ok(())
+}
+fn mouse(t: u32, p: CGPoint) { unsafe { post(CGEventCreateMouseEvent(ptr::null(), t, p, 0)) } }
+fn pointer(or: CGPoint) -> CGPoint { unsafe { let e = CGEventCreate(ptr::null()); if e.is_null() { return or } let p = CGEventGetLocation(e); CFRelease(e); p } }
+fn between(a: CGPoint, b: CGPoint, i: u32, n: u32) -> CGPoint { let k = i as f64 / n as f64; CGPoint { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k } }
+
+#[derive(Debug, PartialEq, Clone, Copy)] enum Ev { Mouse(u32, CGPoint), Escape }
+/// The held button. However we leave, it comes up; if the drag was not finished, Escape goes first so nothing is dropped.
+struct Held<'a> { out: &'a mut dyn FnMut(Ev), at: CGPoint, done: bool }
+impl Drop for Held<'_> { fn drop(&mut self) { if !self.done { (self.out)(Ev::Escape) } (self.out)(Ev::Mouse(2, self.at)) } }
+fn drag(from: CGPoint, to: CGPoint, out: &mut dyn FnMut(Ev), halt: &dyn Fn() -> Option<String>) -> Result<(), String> {
+    if let Some(e) = halt() { return Err(e) }
+    out(Ev::Mouse(5, from)); out(Ev::Mouse(1, from)); let mut held = Held { out, at: from, done: false };
+    for i in 1..=12 { if let Some(e) = halt() { return Err(e) } held.at = between(from, to, i, 12); (held.out)(Ev::Mouse(6, held.at)) }
+    if let Some(e) = halt() { return Err(e) } held.done = true; Ok(())
+}
+
+fn norm(s: &str) -> String { s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ") }
+/// Words of an option; "9.5" stays one word, so "9" is not "9.5".
+fn tokens(s: &str) -> Vec<String> { s.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '.').map(|w| w.trim_matches('.')).filter(|w| !w.is_empty()).map(String::from).collect() }
+/// Which option is meant: the same words, else the only one with them as whole words, else the only one containing them.
+fn choice(options: &[&str], want: &str) -> Option<usize> {
+    let w = norm(want); if w.is_empty() { return None } if let Some(i) = options.iter().position(|o| norm(o) == w) { return Some(i) }
+    let t = tokens(&w); let only = |f: &dyn Fn(&str) -> bool| { let v: Vec<usize> = (0..options.len()).filter(|i| f(options[*i])).collect(); (v.len(), v.first().copied()) };
+    match only(&|o| !t.is_empty() && tokens(o).windows(t.len()).any(|x| x == t.as_slice())) { (1, i) => i, (0, _) => match only(&|o| norm(o).contains(&w) && !w.chars().all(|c| c.is_ascii_digit() || c == '.')) { (1, i) => i, _ => None }, _ => None }
+}
+fn select(number: &str, want: &str, scr: &Screen) -> Result<(), String> {
+    let it = scr.at(number).ok_or("select needs the number of a drop-down on the newest screen")?;
+    if it.off { return Err(format!("“{}” is greyed out; choose another one", it.label)) }
+    let want = norm(want); if want.is_empty() { return Err("select needs the words of the option in text".into()) }
+    same_app(scr)?;
+    if crate::hidden::on() { let p = centre(place(scr, number, 400.0)?); return crate::hidden::send(&format!("select {} {} {want}", p.x, p.y)) }
+    let el = it.el.0; let value = || crate::screen::string_of(el, "AXValue"); let expanded = || crate::screen::truth(el, "AXExpanded");
+    let press = |e: CFTypeRef| unsafe { let k = cfstr("AXPress"); let r = AXUIElementPerformAction(e, k); CFRelease(k); r == 0 };
+    // A native pop-up button lists its choices without being opened.
+    if crate::screen::string_of(el, "AXRole").as_deref() == Some("AXPopUpButton") {
+        let all = crate::screen::menu_of(el); let names: Vec<&str> = all.iter().map(|o| o.0.as_str()).collect();
+        if let Some(i) = choice(&names, &want) {
+            if !all[i].2 { return Err(format!("“{}” cannot be chosen now", all[i].0)) }
+            let was = value(); if was.as_deref().is_some_and(|v| norm(v) == norm(&all[i].0)) { return Ok(()) }
+            if press(all[i].1.0) { if was.is_none() { return Ok(()) } for _ in 0..6 { if value() != was { return Ok(()) } ms(50) } } // else it did nothing; open it
+        }
+    }
+    let open = expanded(); let before = if open { vec![] } else { crate::screen::options(scr.pid, el) };
+    if !open { let p = centre(place(scr, number, 400.0)?); clear(scr, p)?; mouse_click(p) }
+    let (t, mut seen) = (std::time::Instant::now(), Vec::<String>::new()); let mut opened = open;
+    while t.elapsed().as_millis() < 1500 {
+        if stopped() { return Err("stopped by the user".into()) } same_app(scr)?;
+        // Only what was not there before it was opened: a list that is part of the page is no choice of this drop-down.
+        let now: Vec<_> = crate::screen::options(scr.pid, el).into_iter().filter(|o| !before.iter().any(|b| unsafe { CFEqual(b.1.0, o.1.0) != 0 })).collect();
+        let names: Vec<&str> = now.iter().map(|o| o.0.as_str()).collect(); opened |= !now.is_empty() || expanded();
+        if !now.is_empty() { seen = names.iter().map(|s| s.to_string()).collect() }
+        if let Some(i) = choice(&names, &want) {
+            let o = &now[i]; if !o.2 { key(53, 0); return Err(format!("“{}” cannot be chosen now", o.0)) }
+            if press(o.1.0) { ms(80); return Ok(()) }
+            let p = crate::screen::frame(o.1.0).map(centre); if let Some(p) = p.filter(|p| clear(scr, *p).is_ok()) { mouse_click(p); ms(80); return Ok(()) }
+            key(53, 0); return Err("that option could not be pressed".into())
+        }
+        ms(80);
+    }
+    if opened { key(53, 0); }
+    Err(if seen.is_empty() { "no options showed; click it and look at the screen".into() } else { format!("no single option “{want}”; it has: {}", seen.iter().take(12).cloned().collect::<Vec<_>>().join(", ")) })
+}
+
 pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), String> {
     if stopped() { return Err("stopped by the user".into()) }
     match what {
@@ -61,7 +136,7 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             let before = crate::screen::frame(it.el.0).ok_or(gone)?;
             unsafe {
                 if it.role == "field" { let k = cfstr("AXFocused"); let r = AXUIElementSetAttributeValue(it.el.0, k, kCFBooleanTrue); CFRelease(k); if r == 0 { ms(40); if crate::screen::attr(it.el.0, "AXFocused").is_some_and(|v| CFEqual(v.0, kCFBooleanTrue) != 0) { return Ok(()) } } }
-                else if it.role != "row" && it.role != "text" { let k = cfstr("AXPress"); let r = AXUIElementPerformAction(it.el.0, k); CFRelease(k); if r == 0 { return Ok(()) } }
+                else if !matches!(it.role.as_str(), "row" | "menu item" | "text") { let k = cfstr("AXPress"); let r = AXUIElementPerformAction(it.el.0, k); CFRelease(k); if r == 0 { return Ok(()) } }
             }
             // A real click lands on whatever is there now, so only click if the element has not moved or gone.
             let f = crate::screen::frame(it.el.0).ok_or(gone)?; if (f.origin.y - before.origin.y).abs() > 2.0 || (f.origin.y - it.frame.origin.y).abs() > 400.0 { return Err(gone.into()) }
@@ -72,6 +147,18 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             let f = crate::screen::frame(it.el.0).ok_or("that element is gone; look at the new screen")?; if (f.origin.y - it.frame.origin.y).abs() > 400.0 { return Err("the screen changed; look at the new screen".into()) }
             other_click(CGPoint { x: f.origin.x + f.size.width / 2.0, y: f.origin.y + f.size.height / 2.0 }, what == "right click"); Ok(())
         }
+        "hover" => {
+            same_app(scr)?; let p = centre(place(scr, target, 400.0)?);
+            if crate::hidden::on() { return crate::hidden::send(&format!("hover {} {}", p.x, p.y)) }
+            clear(scr, p)?; let from = pointer(p); for i in 1..=3 { if stopped() { return Err("stopped by the user".into()) } mouse(5, between(from, p, i, 3)); ms(25) } Ok(()) // the pointer stays there
+        }
+        "drag" => {
+            same_app(scr)?; let (a, b) = (centre(place(scr, target, 8.0)?), centre(place(scr, text, 8.0)?));
+            if crate::hidden::on() { return crate::hidden::send(&format!("drag {} {} {} {}", a.x, a.y, b.x, b.y)) }
+            clear(scr, a)?; clear(scr, b)?;
+            drag(a, b, &mut |e| match e { Ev::Escape => { key(53, 0); ms(25) } Ev::Mouse(t, p) => { mouse(t, p); ms(if t == 1 { 80 } else { 16 }) } }, &|| if stopped() { Some("stopped by the user".into()) } else { same_app(scr).err() })
+        }
+        "select" => select(target, text, scr),
         "type" => {
             same_app(scr)?; if scr.at(target).is_some_and(|i| i.role == "field" && shop::secret_field(&i.label, &i.value)) || crate::screen::focus(scr.pid) == "secret" { return Err(SECRET.into()) }
             // If the model names the field, select it ourselves: that saves a step and never types into the wrong one.
@@ -101,7 +188,7 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
 pub const SECRET: &str = "passwords, codes and card numbers are typed by the user, never by you";
 /// Would this press Return or Space where it can pay? In a field it sends the form; a search field is fine.
 fn enter(scr: &Screen, focused: &str) -> Option<&'static str> {
-    let grave = || scr.items.iter().find_map(|i| if shop::binds(&i.role, &i.label) { Some("pay") } else if i.role == "button" { grave(&i.label) } else { None });
+    let grave = || scr.items.iter().find_map(|i| if shop::binds(&i.role, &i.label) { Some("pay") } else if matches!(i.role.as_str(), "button" | "menu item") { grave(&i.label) } else { None });
     if !focused.starts_with("field") { return grave() }
     let search = |l: &str| { let l = l.to_lowercase(); ["search", "find", "looking for", "address and"].iter().any(|k| l.contains(k)) }; let named = focused.strip_prefix("field ").unwrap_or("");
     let harmless = if named.trim_matches('"').is_empty() { scr.items.iter().filter(|i| i.role == "field").all(|i| search(&i.label)) } else { search(named) }; if harmless || scr.url.is_empty() { None } else { grave() }
@@ -117,15 +204,37 @@ fn grave(label: &str) -> Option<&'static str> {
     if any(PAY) { return Some("pay") } if any(ALLOW) && !any(&["cookie", "cookies"]) { return Some("authorize") } None
 }
 /// Does this step delete something (into a Bin)? It is not asked about, but it must be settled before the next one.
-pub fn deletes(what: &str, target: &str, scr: &Screen) -> bool { what == "trash" || what == "click" && scr.at(target).is_some_and(|i| !matches!(i.role.as_str(), "row" | "text" | "heading") && words_of(&i.label).iter().any(|w| DELETE.contains(&w.as_str()))) || what == "press" && matches!(parse_key(target), Some((51 | 117, f)) if f & 0x100000 != 0) }
+pub fn deletes(what: &str, target: &str, scr: &Screen) -> bool {
+    let gone = |l: &str| words_of(l).iter().any(|w| DELETE.contains(&w.as_str()));
+    what == "trash" || what == "click" && scr.at(target).is_some_and(|i| !matches!(i.role.as_str(), "row" | "text" | "heading") && gone(&i.label)) || what == "press" && matches!(parse_key(target), Some((51 | 117, f)) if f & 0x100000 != 0) || what == "drag" && scr.items.iter().any(|i| bin(&i.label)) // where it goes is not known here, so a Bin on screen is enough
+}
+fn bin(l: &str) -> bool { words_of(l).iter().any(|w| w == "bin" || w == "trash") }
+/// The same, knowing where a drag ends and which option is chosen.
+pub fn deletes_with(what: &str, target: &str, text: &str, scr: &Screen) -> bool {
+    let gone = |l: &str| words_of(l).iter().any(|w| DELETE.contains(&w.as_str()));
+    match what { "drag" => scr.at(text).is_some_and(|i| gone(&i.label)), "select" => gone(text), _ => deletes(what, target, scr) }
+}
+/// What pressing a thing of this kind and name would do, if the user has to say yes first.
+fn pressing(role: &str, label: &str, scr: &Screen) -> Option<&'static str> {
+    if !matches!(role, "row" | "text" | "heading" | "field" | "tab") { if let Some(k) = grave(label) { return Some(k) } }
+    (shop::binds(role, label) || !scr.url.is_empty() && matches!(role, "button" | "link" | "menu item") && shop::vague(label) && shop::checkout(&scr.url, scr.items.iter().map(|i| i.label.as_str()))).then_some("pay")
+}
+/// The same rules for words found in a picture and clicked.
+pub fn risky_words(words: &str, scr: &Screen) -> Option<&'static str> { pressing("button", words, scr) }
+/// A control that is slid or swiped to pay.
+fn slides(label: &str) -> bool { let w = words_of(label); let any = |l: &[&str]| w.iter().any(|x| l.contains(&x.as_str())); any(&["slide", "swipe"]) && (any(PAY) || any(&["payment", "book", "confirm"])) }
 /// The one fixed safety check. Returns what is about to happen if the user has to say yes first.
 pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen) -> Option<&'static str> {
+    if what == "hover" { return None }
     if what == "run" { return crate::shell::heavy(target).or_else(|| { let l = target.to_lowercase(); (l.contains("osascript") && (l.contains("javascript") || ["keystroke", "key code", "click "].iter().any(|k| l.contains(k)) && scr.items.iter().any(|i| shop::binds(&i.role, &i.label))) || l.split(|c: char| c.is_whitespace() || c == '\'' || c == '"').any(|w| w.starts_with("http") && shop::paying_address(w))).then_some("pay") }) }
     if what == "open" && shop::paying_address(target) { return Some("pay") }
     if let Some(k) = ["pay", "authorize", "forever"].into_iter().find(|k| *k == declared) { return Some(k) }
     let it = scr.at(target); let keys = if what == "press" { parse_key(target) } else { None };
-    if matches!(what, "click" | "double click") && it.is_some_and(|i| !matches!(i.role.as_str(), "row" | "text" | "heading" | "field" | "tab")) { if let Some(k) = grave(&it?.label) { return Some(k) } }
-    if matches!(what, "click" | "double click") && it.is_some_and(|i| shop::binds(&i.role, &i.label) || !scr.url.is_empty() && matches!(i.role.as_str(), "button" | "link") && shop::vague(&i.label) && shop::checkout(&scr.url, scr.items.iter().map(|i| i.label.as_str()))) { return Some("pay") }
+    if matches!(what, "click" | "double click") { if let Some(k) = it.and_then(|i| pressing(&i.role, &i.label, scr)) { return Some(k) } }
+    if what == "select" { return pressing("button", text, scr).or_else(|| it.and_then(|i| pressing(&i.role, &i.label, scr))) }
+    if what == "drag" { // dropping on the Bin can be undone, so where it lands only counts when it is something else
+        let to = scr.at(text).filter(|i| !bin(&i.label));
+        return [it, to].into_iter().flatten().find_map(|i| if slides(&i.label) { Some("pay") } else { pressing(&i.role, &i.label, scr) }) }
     if matches!(what, "type" | "fill") && text.contains('\n') && !scr.url.is_empty() { if let Some(k) = enter(scr, &it.map_or(scr.focused.clone(), |i| format!("{} \"{}\"", i.role, i.label))) { return Some(k) } } // a new line in a form sends it
     if what == "menu" { return grave(target.rsplit('>').next().unwrap_or("")) }
     if matches!(what, "type" | "fill") {
@@ -136,6 +245,48 @@ pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen)
     // Return or space outside a text field presses a button we can't be sure of: ask if a grave one is on screen.
     if matches!(keys, Some((36, _))) || matches!(keys, Some((49, _))) && !scr.focused.starts_with("field") { return enter(scr, &scr.focused) }
     None
+}
+
+// ---- does it send something to people? ----
+const WRITES: [&str; 7] = ["type a message", "message", "type to", "reply", "write a message", "send a message", "imessage"];
+fn message_box(name: &str) -> bool { let l = name.trim().to_lowercase(); !l.contains("search") && WRITES.iter().any(|p| l.starts_with(p)) }
+fn send_button(label: &str) -> bool {
+    let l = norm(label);
+    ["send", "send now", "send message", "post", "reply all", "tweet", "publish"].contains(&l.as_str()) || l.starts_with("send ") && !["feedback", "report", "diagnostic", "crash", "code", "otp", "verification"].iter().any(|k| l.contains(k))
+}
+/// The person or group named in a label such as "Type a message to Bhaiya".
+fn named(label: &str) -> Option<String> {
+    let l = label.trim().trim_end_matches(['…', '.', ':']);
+    let p = ["type a message to group ", "type a message to ", "write a message to ", "send a message to ", "send message to ", "type to group ", "type to ", "send to ", "reply to ", "message to ", "imessage with ", "message "].iter().find(|p| l.to_ascii_lowercase().starts_with(**p))?;
+    let rest = l[p.len()..].trim(); (!rest.is_empty() && !["body", "input", "box", "text", "field", "requests"].contains(&rest.to_lowercase().as_str())).then(|| rest.chars().take(60).collect())
+}
+/// Whom a step on this screen writes to: from a label, else the heading above, else the window.
+fn whom(at: Option<usize>, label: &str, scr: &Screen) -> String {
+    let above = &scr.items[..at.unwrap_or(scr.items.len()).min(scr.items.len())];
+    named(label).or_else(|| scr.items.iter().filter(|i| i.role == "field" && message_box(&i.label)).find_map(|i| named(&i.label)))
+        .or_else(|| above.iter().rev().chain(scr.items.iter()).find(|i| i.role == "heading").map(|i| i.label.clone())).unwrap_or_else(|| scr.title.clone())
+}
+/// An AppleScript that tells Messages or Mail to send; then whom to.
+fn script_sends(command: &str) -> Option<String> {
+    let s = command.replace("\\\"", "\""); let l = s.to_ascii_lowercase();
+    if !l.contains("osascript") || !["\"messages\"", "\"mail\"", "com.apple.mobilesms", "com.apple.ichat", "com.apple.mail"].iter().any(|a| l.contains(a)) { return None }
+    // Words inside quotes are the text of a message or a search, not the command; with escaped quotes we can't tell, so all of it counts.
+    let bare = if command.contains("\\\"") { l.clone() } else { l.split('"').step_by(2).collect::<Vec<_>>().join(" ") };
+    if !bare.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "send") { return None }
+    Some(["address:", "buddy ", "participant ", "recipient ", "chat "].iter().find_map(|k| { let rest = &s[l.find(k)? + k.len()..]; let rest = &rest[..rest.find('\n').unwrap_or(rest.len())]; let q = rest.find('"')?; if q > 12 { return None } rest[q + 1..].split('"').next().filter(|x| !x.is_empty()).map(String::from) }).unwrap_or_default())
+}
+/// Does this step send or post something to people? To whom, or "" when that is not known.
+pub fn sends(what: &str, target: &str, _text: &str, scr: &Screen) -> Option<String> {
+    match what {
+        "click" | "double click" => { let it = scr.at(target).filter(|i| matches!(i.role.as_str(), "button" | "link" | "menu item") && send_button(&i.label))?; Some(whom(scr.items.iter().position(|i| std::ptr::eq(i, it)), &it.label, scr)) }
+        "press" => {
+            if !matches!(parse_key(target), Some((36, f)) if f & 0xe0000 == 0) { return None } // shift+return is a new line
+            let name = scr.focused.strip_prefix("field ")?.trim_matches('"'); if !message_box(name) { return None }
+            Some(whom(scr.items.iter().position(|i| i.role == "field" && i.label == name), name, scr))
+        }
+        "run" => script_sends(target),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +327,50 @@ mod tests {
     #[test] fn deleting_is_noticed() { assert!(deletes("click", "1", &scr("Mail", "button", "Delete"))); assert!(!deletes("click", "1", &scr("Mail", "row", "Delete me later"))) }
     #[test] fn old_numbers_are_refused() {
         let mut s = scr("Mail", "button", "Archive"); s.base = 40; assert!(s.at("1").is_none()); assert_eq!(s.at("41").map(|i| i.label.as_str()), Some("Archive")); assert!(s.at("42").is_none());
+    }
+    #[test] fn choosing_dragging_and_picture_words_ask() {
+        let p = |items: &[(&str, &str)]| page("https://x.in/a", items);
+        let s = p(&[("button", "Delivery"), ("row", "order 12 invoice.pdf"), ("row", "Trash"), ("slider", "Slide to pay ₹99"), ("button", "Reports"), ("button", "Swipe to confirm")]);
+        let r = |w: &str, a: &str, b: &str| risky(w, a, b, "none", &s);
+        assert_eq!(r("select", "1", "Express"), None); assert_eq!(r("select", "1", "Pay on delivery"), Some("pay")); assert_eq!(r("select", "1", "Delete forever"), Some("forever")); assert_eq!(risky("select", "1", "Monthly", "none", &p(&[("button", "Subscribe")])), Some("pay"));
+        assert_eq!(r("drag", "2", "3"), None); assert_eq!(r("drag", "2", "5"), None); assert_eq!(r("drag", "4", "5"), Some("pay")); assert_eq!(r("drag", "6", "5"), Some("pay")); assert_eq!(r("drag", "5", "4"), Some("pay"));
+        assert_eq!(risky("hover", "4", "", "pay", &s), None); assert_eq!(r("click", "4", ""), Some("pay")); assert_eq!(risky("click", "1", "", "none", &p(&[("menu item", "Empty Trash")])), Some("forever"));
+        assert!(deletes("click", "1", &p(&[("menu item", "Delete")]))); assert!(deletes("drag", "2", &s)); assert!(!deletes("drag", "1", &p(&[("button", "Save")]))); let d = |w: &str, t: &str| deletes_with(w, "2", t, &s); assert!(d("drag", "3")); assert!(!d("drag", "5")); assert!(d("select", "Delete")); assert!(!d("select", "Blue"));
+        assert_eq!(risky_words("Buy now", &s), Some("pay")); assert_eq!(risky_words("Empty Trash", &s), Some("forever")); assert_eq!(risky_words("Continue", &p(&[])), None); assert_eq!(risky_words("Continue", &p(&[("text", "Order total: ₹99")])), Some("pay")); assert_eq!(risky_words("Send", &s), None);
+    }
+    #[test] fn sending_is_noticed() {
+        let mut s = page("https://web.x.com/", &[("heading", "Chats"), ("heading", "Bhaiya"), ("field", "Search or start new chat"), ("field", "Type a message"), ("button", "Send"), ("button", "Send feedback"), ("button", "Sent"), ("button", "Post"), ("text", "Send"), ("link", "Send money"), ("button", "Sender options"), ("button", "Postpone"), ("button", "Send verification code")]);
+        let c = |s: &Screen, n: &str| sends("click", n, "", s);
+        assert_eq!(c(&s, "5"), Some("Bhaiya".into())); assert_eq!(c(&s, "8"), Some("Bhaiya".into())); assert_eq!(c(&s, "10"), Some("Bhaiya".into())); assert_eq!(sends("double click", "5", "", &s), Some("Bhaiya".into()));
+        for n in ["1", "4", "6", "7", "9", "11", "12", "13", "99"] { assert_eq!(c(&s, n), None, "{n}") }
+        for l in ["Send now", "Send message", "Reply all", "Tweet", "Publish", "Send (⌘Enter)"] { assert!(sends("click", "1", "", &page("", &[("button", l)])).is_some(), "{l}") }
+        for l in ["Reply", "Share", "Send crash report", "Publisher", "Posts"] { assert_eq!(sends("click", "1", "", &page("", &[("button", l)])), None, "{l}") }
+        for l in ["Type a message to Bhaiya", "Message Bhaiya", "Type to Bhaiya…", "Reply to Bhaiya"] { s.focused = format!("field \"{l}\""); assert_eq!(sends("press", "return", "", &s), Some("Bhaiya".into()), "{l}") }
+        s.focused = "field \"Type to group Family\"".into(); assert_eq!(sends("press", "cmd+return", "", &s), Some("Family".into())); assert_eq!(sends("press", "shift+return", "", &s), None); assert_eq!(sends("press", "tab", "", &s), None);
+        for l in ["Search or start new chat", "Search messages", "Message search", "Address", ""] { s.focused = format!("field \"{l}\""); assert_eq!(sends("press", "return", "", &s), None, "{l}") }
+        s.focused = "button".into(); assert_eq!(sends("press", "return", "", &s), None);
+        let mut bare = page("", &[("field", "iMessage")]); bare.focused = "field \"iMessage\"".into(); assert_eq!(sends("press", "enter", "", &bare), Some(String::new())); bare.title = "Family".into(); assert_eq!(sends("press", "enter", "", &bare), Some("Family".into()));
+        let run = |c: &str| sends("run", c, "", &bare);
+        assert_eq!(run(r#"osascript -e 'tell application "Messages" to send "on my way" to buddy "+911234567890"'"#), Some("+911234567890".into()));
+        assert_eq!(run(r#"osascript -e "tell application \"Messages\" to send \"hi\" to participant \"Bhaiya\" of account 1""#), Some("Bhaiya".into()));
+        assert_eq!(run("osascript -e 'tell application \"Mail\"' -e 'set m to make new outgoing message' -e 'make new to recipient at m with properties {address:\"a@b.com\"}' -e 'send m' -e 'end tell'"), Some("a@b.com".into()));
+        for c in [r#"osascript -e 'tell application "Mail" to get subject of messages of inbox'"#, r#"osascript -e 'tell application "Mail" to get sender of message 1 of inbox'"#, r#"osascript -e 'tell application "Mail" to get messages of inbox whose subject contains "send"'"#, r#"osascript -e 'tell application "Notes" to make new note with properties {body:"send it"}'"#, r#"osascript -e 'display notification "send" with title "Mail"'"#, "ls send", "grep -r \"Mail\" send"] { assert_eq!(run(c), None, "{c}") }
+        assert_eq!(sends("type", "1", "hello\n", &bare), None); assert_eq!(sends("hover", "1", "", &s), None);
+    }
+    #[test] fn a_stopped_drag_is_cancelled_before_the_button_comes_up() {
+        let (a, b) = (CGPoint { x: 0.0, y: 0.0 }, CGPoint { x: 120.0, y: 60.0 }); let mut got = vec![];
+        assert!(drag(a, b, &mut |e| got.push(e), &|| None).is_ok()); assert_eq!(got.len(), 15); assert_eq!(got[1], Ev::Mouse(1, a)); assert_eq!(got[14], Ev::Mouse(2, b)); assert!(!got.contains(&Ev::Escape));
+        let (mut got, n) = (vec![], std::cell::Cell::new(0)); assert!(drag(a, b, &mut |e| got.push(e), &|| { n.set(n.get() + 1); (n.get() > 4).then(|| "stopped".to_string()) }).is_err());
+        let end = &got[got.len() - 2..]; assert_eq!(end[0], Ev::Escape); assert!(matches!(end[1], Ev::Mouse(2, p) if p.x == 30.0));
+        let mut got = vec![]; assert!(drag(a, b, &mut |e| got.push(e), &|| Some("no".into())).is_err()); assert!(got.is_empty());
+    }
+    #[test] fn options_are_matched_strictly() {
+        let o = ["9", "9.5", "19", "Size 10 - sold out", "Express delivery", "Standard delivery"];
+        assert_eq!(choice(&o, "9"), Some(0)); assert_eq!(choice(&o, "9.5"), Some(1)); assert_eq!(choice(&o, "express"), Some(4)); assert_eq!(choice(&o, "10"), Some(3)); assert_eq!(choice(&o, "delivery"), None); assert_eq!(choice(&o, "1"), None); assert_eq!(choice(&o, "expr"), Some(4)); assert_eq!(choice(&o, ""), None); assert_eq!(choice(&o, "pickup"), None);
+    }
+    #[test] fn new_verbs_need_numbers_from_the_newest_screen() {
+        let s = page("https://x.in/a", &[("button", "A")]);
+        for w in ["hover", "drag", "select"] { assert!(run(w, "7", "x", &s).is_err(), "{w}") }
     }
     #[test] fn keys() { assert_eq!(parse_key("Cmd + T"), Some((17, 0x100000))); assert_eq!(parse_key("return"), Some((36, 0))); assert_eq!(parse_key("hello"), None) }
 }
