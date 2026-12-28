@@ -1,6 +1,6 @@
 //! Voice in, steps out. One thread owns the socket, the microphone and the work loop.
 //! Speech is cut at short pauses; the next piece waits until the last answer arrived, because new speech cancels it.
-use crate::{files, hands, helper::{self, Partner}, history, memory, mic, pauses::{Now, Pauses}, quiet, reader, screen::{self, Screen}, settings, shell, stopped, talk, ui, undo, words, Cmd, Ui, BUSY};
+use crate::{files, hands, helper::{self, Partner}, history, memory, mic, pauses::{Now, Pauses}, quiet, reader, screen::{self, Screen}, settings, shell, shop::{self, Account, Deal}, stopped, talk, ui, undo, words, Cmd, Ui, BUSY};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{Receiver, Sender}}, time::{Duration, Instant}};
@@ -63,7 +63,7 @@ For words like latest, newest, free or cheapest, do not trust your memory: look 
 For films, series, music, sport, books and software use only official places: the maker's own site or channel, or a licensed service. Never use sites that copy them without permission, also when the user says free. If you do not know which official place fits, call think. If none fits the user's words exactly, open the nearest official one, get as far as you can, and then say plainly with ask what is missing. \
 You already have permission to open any app or website, search, click, scroll, reload and go back. Never ask whether you may; just do it. The app itself asks before paying, authorising and what is gone forever; so never ask for a yes yourself. \
 When something does not work, think of all the ways before choosing: wait a moment, reload (cmd+r), go back (cmd+[), use another result, search with other words, another official website or app, a menu, a shortcut, or look_up. Take the most likely one, never the same failed one twice. Work a promising page properly before you leave it: close cookie boxes and pop-ups, scroll, open the right season or list, press the play button. When a site does not lead there, search Google with the goal in other words and compare several results, not only the first. If you are not sure which is best, or you need facts you do not have, call think. \
-If a page asks to sign in, to pay or to start a trial, call ask. Play means it is really playing, not only that its page is open. \
+If a page asks to sign in or to start a trial, call ask. Shops and bookings: use the shop's own search, price filter and sorting; for the cheapest, sort by price. Open the product and see that the wanted size or date can be had: (not available) and sold out cannot be chosen, so without asking take the next one that fits all the user's words. Choose size, date and number first, see (selected), then put it into the basket once, never twice. Write the facts of the one you chose into order exactly as the page shows them, and correct them when the page shows something else. Then open the basket and compare item, size, date and price with the user's words. Sponsored things are adverts. In a list that loads more, scroll until you find it or the app says that nothing new came. The user signs in and types passwords and codes themselves. When the user wants to buy or book, go on up to the last button and click it too: the app stops there by itself and asks them. Play means it is really playing, not only that its page is open. \
 A partner who thinks slower but better works beside you and sends advice during the job; prefer it to your own guess. \
 If the user corrects themselves (the PNGs, no, the JPEGs), only the last version counts; fix what you did. A person's name belongs to a chat, mail or contact, never to a search for files. If they say again, same or like last time, look at the older jobs first. If the words so far contain no new complete step, or a page is still loading, call wait. \
 When the goal is reached and the screen or a count shows it, call finish without an answer: the app shows Done. Write an answer only when they asked for something to know, when a count or result matters that they cannot see (140 screenshots are in the Bin), or when a part could not be done. Never speak: every answer is exactly one tool call.";
@@ -99,7 +99,9 @@ struct Brain { big: Big, ws: Option<Ws>, cfg: Cfg, tx: Sender<Cmd>, out: VecDequ
     /// What the app really changed in the last job; the report of an undo in this job; the last answer the user saw in this job.
     undo: undo::Record, undid: String, shown: String,
     /// An undo was asked for, but the user was still talking.
-    undo_waits: bool }
+    undo_waits: bool,
+    /// Shops and bookings: the thing chosen, the account, what the page was still doing.
+    deal: Deal }
 
 fn setup(before: &str) -> Value {
     let mut sys = format!("{RULES}{}{}", settings::place(), crate::settings::prompt(&crate::settings::load())); if !before.is_empty() { sys += &format!("\nEarlier in this conversation: {before}") }
@@ -110,6 +112,7 @@ fn setup(before: &str) -> Value {
                 "goal": {"type": "STRING", "description": "In the first call of a job, and when the user changes what they want: what is different at the end, short"},
                 "plan": {"type": "STRING", "description": "Only for a job with several parts: the parts still to do after these steps, in order, short. Say none when nothing is left."},
                 "learned": {"type": "STRING", "description": "Only when the screen shows a fact you need later: that fact, short"},
+                "order": {"type": "OBJECT", "description": "Only for shopping and booking, as soon as you have chosen one thing: its facts as the page shows them", "properties": {"item": {"type": "STRING", "description": "its full name"}, "price": {"type": "STRING"}, "size": {"type": "STRING"}, "date": {"type": "STRING", "description": "only the day of a journey, a visit or an event, never the delivery day"}, "delivery": {"type": "STRING"}}},
                 "matches": {"type": "ARRAY", "items": {"type": "INTEGER"}, "description": "Element numbers of EVERY mail, file, person or other item on this screen that fits the user's words for the thing they mean (for a name, every item with that name). Empty for ordinary buttons, fields, apps and websites. If the user wants all of them (both, all, every), only the one you act on now. After the user has answered which one, only that one."},
                 "steps": {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["do", "risk"], "properties": {"do": {"type": "STRING", "enum": ["open", "click", "double click", "right click", "fill", "type", "press", "scroll", "menu", "move", "copy", "folder", "trash", "shortcut", "run"]}, "target": {"type": "STRING", "description": "open: app name or web address. click, double click, right click, fill: element number. press: the key. scroll: up or down. menu: the command. move, copy, trash: the file, or a group with a star. run: the command. folder: the new folder. shortcut: its name. type: empty."}, "text": {"type": "STRING", "description": "fill and type: exactly the characters to write, never a description of the step. move and copy: the new place or name. Otherwise leave it out."}, "browser": {"type": "STRING", "description": "Only for opening a website, only when the user named a browser just now"}, "risk": {"type": "STRING", "enum": ["none", "pay", "authorize", "forever"]}}}}}})),
             f("ask", "Show the user a message with the problem and choices, and wait for the answer.", json!({"type": "OBJECT", "required": ["why", "question", "choices"], "properties": {"why": {"type": "STRING", "enum": ["user must choose", "cannot find how", "may I do this"], "description": "user must choose: only the user knows the answer. cannot find how: you know what the user wants but not how to do it here. may I do this: you want permission to open or try something."}, "question": {"type": "STRING"}, "choices": {"type": "ARRAY", "items": {"type": "STRING"}}}})),
@@ -167,7 +170,7 @@ impl Brain {
     fn connected(&mut self, w: Result<Ws, String>) -> Result<(), String> {
         match w { Ok(w) => { self.ws = Some(w); self.retry_at = None; self.last_tx = Instant::now(); Ok(()) } Err(e) => { self.log(&format!("connect failed: {e}")); self.retry_at = Some(Instant::now() + Duration::from_secs(if e.contains("limit") { 20 } else { 4 })); Err(e) } }
     }
-    fn end_job(&mut self) { self.hang_up(); self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.advice = None; self.news = false; self.thought = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.goal.clear(); self.goal_at = 0; self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.waiting.clear(); self.idle_done = false; self.plan.clear(); self.learned.clear(); self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; self.undid.clear(); self.shown.clear(); self.undo_waits = false; self.undo.job(self.id); BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None)); }
+    fn end_job(&mut self) { self.hang_up(); self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.advice = None; self.news = false; self.thought = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.goal.clear(); self.goal_at = 0; self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.waiting.clear(); self.idle_done = false; self.plan.clear(); self.learned.clear(); self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; self.undid.clear(); self.shown.clear(); self.undo_waits = false; self.undo.job(self.id); self.deal = Deal::default(); BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None)); }
     fn finish(&mut self, how: &str) {
         self.log(&format!("{how}; {} tokens; heard: {}", self.tokens, self.heard.trim()));
         self.record(if how == "done" { "done" } else { "stopped" }); self.used = Some(Instant::now());
@@ -177,6 +180,7 @@ impl Brain {
         if !words.is_empty() { history::add(words, how, &self.shown); memory::add(&self.note(how)); memory::notepad(&self.note(how), &self.looked) } }
     fn note<'a>(&'a self, how: &'a str) -> memory::Job<'a> { memory::Job { words: self.heard.trim(), how, did: &self.done, failed: &self.failed, learned: &self.learned, place: self.scr.as_ref().map(|s| format!("{} {}", s.app, s.url).trim().to_string()).unwrap_or_default() } }
     fn learn(&mut self, a: &Value) {
+        if self.deal.note(&a["order"]) { self.deal.told = false; self.log(&format!("order: {}", self.deal.line())) }
         if let Some(g) = a["goal"].as_str().map(str::trim).filter(|g| !g.is_empty() && *g != self.goal && (self.goal.is_empty() || self.heard.len() > self.goal_at)) { self.goal_at = self.heard.len(); self.goal = if self.goal.is_empty() || a["instead"] == true || self.done.is_empty() && self.big.asks.is_empty() { g.chars().take(300).collect() } else { let old: Vec<&str> = self.goal.split("; and: ").collect(); format!("{}; and: {}", old[old.len().saturating_sub(2)..].join("; and: "), g.chars().take(200).collect::<String>()) }; self.log(&format!("goal: {}", self.goal)) }
         if let Some(l) = a["learned"].as_str().map(str::trim).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("none")) { let l: String = l.chars().take(300).collect(); if !self.learned.contains(&l) { self.log(&format!("learned: {l}")); self.learned.push(l) } }
         if let Some(p) = a["plan"].as_str() { let p = p.trim(); self.plan = if p.trim_end_matches('.').eq_ignore_ascii_case("none") { String::new() } else { p.chars().take(400).collect() }; if !self.plan.is_empty() { self.log(&format!("plan: {}", self.plan)) } }
@@ -205,6 +209,51 @@ impl Brain {
     }
     /// Look until two looks agree (at most `max` ms).
     fn settle(&mut self, max: u64) -> String { let t = Instant::now(); let mut a = self.look(); loop { std::thread::sleep(Duration::from_millis(90)); if stopped() { return a } let b = self.look(); if a == b && !b.contains("nothing readable") || t.elapsed().as_millis() as u64 > max { return b } a = b } }
+    /// Waits until a page is really there: as long as it says that it is loading, is empty, or still changes. Other apps settle as before.
+    fn ready(&mut self, max: u64) -> String {
+        let t = Instant::now(); let mut a = self.look(); if self.scr.as_ref().is_none_or(|s| s.url.is_empty()) { return self.settle(max) }
+        // Digits do not count: a clock or a countdown on the page never stands still.
+        let shape = |s: &str| s.lines().map(|l| l.trim_start_matches(|c: char| c.is_ascii_digit()).chars().filter(|c| !c.is_ascii_digit()).collect::<String>()).collect::<Vec<_>>(); let (mut still, mut said) = (Instant::now(), false); self.deal.slow.clear();
+        loop {
+            std::thread::sleep(Duration::from_millis(100)); if stopped() { return a } let b = self.look(); if shape(&a) != shape(&b) { still = Instant::now() } a = b;
+            let ms = t.elapsed().as_millis() as u64; let Some(s) = self.scr.as_ref() else { return a };
+            let why = s.busy.clone().filter(|b| b.0 != screen::ANSWER || self.deal.odd != s.url).or_else(|| s.blank.then(|| ("the page to show something".to_string(), 5000))).or_else(|| (s.thin && self.deal.thin != s.url).then(|| ("the rest of the page".to_string(), 6000)));
+            match why {
+                Some((w, long)) if ms < long => if ms > 700 && !said { said = true; self.log(&format!("waiting for {w}")); ui(Ui::Working(format!("Waiting for {}", if w.starts_with('“') { "the page to load" } else { &w }))) },
+                why => { if let (Some((w, long)), true) = (&why, s.busy.is_some()) { self.deal.slow = format!(" The page is still not ready after {} s; the app waited for {w}. Call wait to give it more time, or reload it once.", long / 1000) } else if s.thin { self.deal.thin = s.url.clone() } if why.as_ref().is_some_and(|w| w.0 == screen::ANSWER) { self.deal.odd = s.url.clone() }
+                    if still.elapsed().as_millis() > 250 || ms > 8000 { if ms > 1500 { self.log(&format!("page ready after {ms} ms")) } return a } }
+            }
+        }
+    }
+    /// Closes cookie boxes, app offers and adverts that lie over the page, with their safest button.
+    fn clear_way(&mut self, mut s: String) -> (String, String) {
+        let mut note = String::new();
+        for _ in 0..3 { let Some((i, what)) = self.scr.as_ref().filter(|s| !s.url.is_empty()).and_then(|s| shop::in_the_way(&s.labels().collect::<Vec<_>>())) else { break }; if stopped() { break }
+            let Some(x) = self.scr.as_ref() else { break }; let label = x.items[i].label.clone(); if hands::risky("click", &(x.base + i + 1).to_string(), "", "none", x).is_some() || hands::run("click", &(x.base + i + 1).to_string(), "", x).is_err() { break }
+            self.log(&format!("closed {what}: {label}")); note += &format!(" The app closed {what} for you."); s = self.ready(1000); }
+        (s, note)
+    }
+    /// All the text of the page in front, also what is below the window.
+    fn page_lines(&self) -> Vec<String> { self.scr.as_ref().map(|s| { let (l, _) = screen::whole(s.pid); if l.is_empty() { s.items.iter().map(|i| i.label.clone()).collect() } else { l } }).unwrap_or_default() }
+    /// Who is signed in on this site: from the screen, else from what this job saw before on the same site.
+    fn account(&mut self) -> Account {
+        let Some(s) = self.scr.as_ref().filter(|s| !s.url.is_empty()) else { return Account::Unknown }; let site = s.site().to_string(); let mut a = shop::account(s.labels()); if a == Account::Unknown && shop::sign_in_page(s.items.iter().map(|i| (i.role.as_str(), i.label.as_str(), i.value.as_str()))) { a = Account::Out }
+        if a == Account::Unknown { if self.deal.account.0 == site { return self.deal.account.1.clone() } return a }
+        if self.deal.account != (site.clone(), a.clone()) { self.log(&format!("account on {site}: {}", a.shown())); self.deal.account = (site, a.clone()) } a
+    }
+    /// The page only has a button such as "Profile": opens it, reads who is signed in, and goes back.
+    fn open_profile(&mut self, n: usize) -> Account {
+        let Some(x) = self.scr.as_ref() else { return Account::Unknown }; let (url, num) = (x.url.clone(), (x.base + n + 1).to_string()); self.log("looks behind the profile button who is signed in"); ui(Ui::Working("Looking who is signed in".into()));
+        if hands::run("click", &num, "", x).is_err() { return Account::Unknown } std::thread::sleep(Duration::from_millis(300)); self.ready(1800); let a = self.account();
+        if a != Account::Out && !stopped() { if let Some(s) = self.scr.as_ref() { let _ = hands::run("press", if s.url == url { "escape" } else { "cmd+[" }, "", s); } std::thread::sleep(Duration::from_millis(300)); self.ready(1800); } a
+    }
+    fn signed_out(&mut self) { let site = self.scr.as_ref().map(|s| s.site().to_string()).unwrap_or_default(); self.log("signed out, so it stops here"); self.question(format!("You are not signed in on {site}. Please sign in there yourself, then click “I have signed in”."), vec!["I have signed in".into(), "Go on without an account".into(), "Stop here".into()]) }
+    /// What the user must hear at the end: the thing, its price, the account, and what is not as they asked.
+    fn receipt(&mut self) -> String {
+        if !self.deal.taken || self.deal.item.is_empty() { return String::new() } let a = self.account(); let l = self.page_lines(); let bad = self.deal.wrong(&self.heard, &l);
+        let mut all = self.deal.basket.clone(); all.pop(); all.push(self.deal.line()); let seen = shop::in_basket(self.scr.as_ref().map_or("", |s| &s.url), &l);
+        format!("{}: {}. Account: {}.{}", if seen { "In the basket" } else { "I clicked “Add”, but I have not seen it in the basket" }, all.join("; "), a.shown(), if bad.is_empty() { String::new() } else { format!(" But: {}.", bad.join("; ")) })
+    }
     fn tell(&mut self, note: &str, scr: String, ask: bool) {
         let same = scr == self.sent_screen; if !same { self.base = self.next; self.next += self.scr.as_ref().map_or(0, |s| s.items.len()) }
         let old = if ask && self.recalled.is_empty() && self.heard.split_whitespace().count() > 1 { let t = Instant::now(); let r = memory::related(&self.heard); if !r.is_empty() { self.log(&format!("remembers an older job ({} µs)", t.elapsed().as_micros())) } r } else { String::new() };
@@ -271,7 +320,7 @@ impl Brain {
         true
     }
     /// What the user said and what really happened, from our own record, so nothing is forgotten or claimed.
-    fn facts(&self) -> String { format!(" The user's words so far: \"{}\". Really done so far: {}.{}", self.heard.trim(), if self.done.is_empty() { "nothing".into() } else { self.done.join("; ") }, if self.failed.is_empty() { String::new() } else { format!(" Did not work, do not repeat: {}.", self.failed.join("; ")) }) + &[("The goal you wrote", self.goal.clone()), ("Waits until the user has finished talking", self.waiting.clone()), ("Still to do, by your own plan", self.plan.clone()), ("Facts you found", self.learned.join("; ")), ("Researchers in the background", self.big.board()), ("Looked up already", self.looked.join("; "))].iter().filter(|x| !x.1.is_empty()).map(|x| format!(" {}: {}.", x.0, x.1)).collect::<String>() }
+    fn facts(&self) -> String { format!(" The user's words so far: \"{}\". Really done so far: {}.{}", self.heard.trim(), if self.done.is_empty() { "nothing".into() } else { self.done.join("; ") }, if self.failed.is_empty() { String::new() } else { format!(" Did not work, do not repeat: {}.", self.failed.join("; ")) }) + &[("The goal you wrote", self.goal.clone()), ("Waits until the user has finished talking", self.waiting.clone()), ("Still to do, by your own plan", self.plan.clone()), ("Facts you found", self.learned.join("; ")), ("The thing chosen, on your notepad", self.deal.line()), ("Signed in on this site", if self.deal.account.1 == Account::Unknown { String::new() } else { self.deal.account.1.shown() }), ("Researchers in the background", self.big.board()), ("Looked up already", self.looked.join("; "))].iter().filter(|x| !x.1.is_empty()).map(|x| format!(" {}: {}.", x.0, x.1)).collect::<String>() }
     fn only_looked(&self) -> bool { self.done.iter().all(|d| d.strip_prefix("run ").is_some_and(|c| shell::only_reads(c.split(" (it printed").next().unwrap_or("")))) }
     fn more_speech(&self) -> bool { self.talking || !self.out.is_empty() }
 
@@ -330,6 +379,16 @@ impl Brain {
                     self.silent += 1; self.log("nothing is playing yet"); let s = self.settle(1500); let f = self.facts();
                     return self.tell(&format!("Not done: nothing is playing yet. Find out why: a play button, an advert, a cookie box, a sign-in or a video that is not available. Start it (click its play button or press space), or use another result.{f}"), s, true)
                 }
+                // It stops one step early and leaves the last button to the user: go there, so that the fixed question with item, total and account comes.
+                "finish" if !self.deal.pushed && self.deal.asked.is_empty() && !self.more_speech() && shop::wants_all(&self.heard) && { let _ = self.look(); self.scr.as_ref().is_some_and(|s| !s.url.is_empty() && s.items.iter().any(|i| !i.off && shop::binds(&i.role, &i.label))) } && { let l = self.page_lines(); shop::checkout(&self.scr.as_ref().map(|s| s.url.clone()).unwrap_or_default(), l.iter().map(String::as_str)) } => {
+                    self.deal.pushed = true; self.log("one step before the question"); let s = self.look(); let f = self.facts();
+                    return self.tell(&format!("Not finished: compare the page with the user's words, and if it is right, click the last button yourself with act. Nothing is ordered by that: the app stops there and asks the user.{f}"), s, true)
+                }
+                // The thing in the basket must be the one the user asked for, at that price.
+                "finish" if self.deal.taken && !self.deal.told && !self.more_speech() && { let _ = self.look(); self.scr.as_ref().is_some_and(|s| !s.url.is_empty()) } && { let l = self.page_lines(); let mut bad = self.deal.wrong(&self.heard, &l); if !shop::in_basket(self.scr.as_ref().map_or("", |s| &s.url), &l) { bad.push("the basket itself has not been seen yet".into()) } self.waiting = bad.join("; "); !bad.is_empty() } => {
+                    self.deal.told = true; let bad = std::mem::take(&mut self.waiting); self.log(&format!("not as asked: {bad}")); let s = self.look(); let f = self.facts();
+                    return self.tell(&format!("Not done yet: compared with the page in front, {bad}. If you are not on the basket or the summary, open it and look. If a wrong thing was taken, put it right. If the shop simply asks another price or has another date, change nothing more and call finish with exactly that in answer.{f}"), s, true)
+                }
                 "finish" if self.big.verdict.is_empty() && !self.idle_done && self.done.is_empty() && !self.more_speech() && a["answer"].as_str().unwrap_or("").trim().is_empty() => {
                     self.idle_done = true; self.log("nothing was done yet"); let s = self.look(); let f = self.facts();
                     return self.tell(&format!("Not done: nothing was done or answered yet.{f} Do it now, or tell the user plainly in answer why it is not needed or not possible."), s, true)
@@ -347,7 +406,7 @@ impl Brain {
                     self.verified = self.done.len(); self.log("checking before done"); let s = self.look(); let f = self.facts();
                     return self.tell(&format!("Check before finishing.{f} Opening something is not the same as deleting, sending or answering it. Compare with the goal, for the whole group and not only one of it. If any part is missing, do it now, going back if needed. Words like latest, free or play count too: the screen must show that they are true. If every part is done, call finish.{}", if self.advised { " You needed help with this one, so be strict: if the screen does not clearly show that it worked, do not call finish; call ask with why = user must choose, say plainly that you could not do it or are not sure, and offer Stop here." } else { "" }), s, true)
                 }
-                "finish" => if self.more_speech() { return } else { let undone = !self.undid.is_empty(); let say = if self.big.verdict.is_empty() { std::mem::take(&mut self.kept) } else { std::mem::take(&mut self.big.verdict) }; let say = if self.undid.is_empty() { say } else { let u = std::mem::take(&mut self.undid); let l = say.to_lowercase(); if say.is_empty() || ["undo", "undid", "back"].iter().any(|k| l.contains(k)) { u } else { format!("{u}\n{say}") } }; // about the undo only the record speaks
+                "finish" => if self.more_speech() { return } else { let undone = !self.undid.is_empty(); let say = if self.big.verdict.is_empty() { std::mem::take(&mut self.kept) } else { std::mem::take(&mut self.big.verdict) }; let r = self.receipt(); let say = if r.is_empty() { say } else { r }; let say = if self.undid.is_empty() { say } else { let u = std::mem::take(&mut self.undid); let l = say.to_lowercase(); if say.is_empty() || ["undo", "undid", "back"].iter().any(|k| l.contains(k)) { u } else { format!("{u}\n{say}") } }; // about the undo only the record speaks
                     let say = if !undone && !self.done.is_empty() && !asks(&self.heard) && only_confirms(&say) { self.log(&format!("only Done instead of: {say}")); String::new() } else { say }; if say.is_empty() { ui(Ui::Done) } else { self.answer(say) } if a["result"] == "just done" { self.go_home() } return self.finish("done") },
                 _ => return self.idle_answer(),
             }
@@ -360,9 +419,9 @@ impl Brain {
         if self.waits > 4 { return self.stuck("I don't see how to go on. What should I do?".into(), vec!["Try again".into(), "Stop here".into()]) }
         // Watch the screen ourselves until something changes: asking the model again each time is slow and uses up the free limit.
         let t = Instant::now(); let max = if self.waits == 1 { 1500 } else { 4000 }; while t.elapsed().as_millis() < max && !stopped() { std::thread::sleep(Duration::from_millis(150)); if self.look() != self.sent_screen { break } }
-        if stopped() { return } let s = self.settle(1000);
+        if stopped() { return } let s = self.ready(1000); let (s, way) = self.clear_way(s);
         if let Some(n) = self.blank_note() { return self.tell(&n, s, true) }
-        self.tell(DONE_TALKING, s, true)
+        let slow = self.deal.slow.clone(); self.tell(&format!("{DONE_TALKING}{way}{slow}"), s, true)
     }
     fn playing(&self) -> bool { let (sys, item) = (screen::playing(), self.scr.as_ref().is_some_and(|x| x.items.iter().any(|i| i.role == "button" && i.label.to_lowercase().starts_with("pause")))); self.log(&format!("playing? system {sys}, pause button {item}")); sys || item }
     /// The page is still blank after waiting: say so, remember it, and list the ways out.
@@ -467,7 +526,7 @@ impl Brain {
     fn browse(&mut self, url: &str, name: &str) {
         if self.cfg.dry { return self.found(name, Err("this is a practice run, no pages are opened".into())) }
         let was = self.look(); if self.work.is_none() { self.work = self.scr.as_ref().map(|s| (s.pid, s.title.clone())) }
-        let none = Screen { pid: 0, app: String::new(), title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: false, base: 0 }; let t = Instant::now();
+        let none = Screen::none(); let t = Instant::now();
         if let Err(e) = hands::run("open", url, "", &none) { return self.found(name, Err(e)) }
         let (mut last, mut links) = (0, vec![]); let mut text = String::new();
         while t.elapsed().as_secs() < 9 && !stopped() {
@@ -496,6 +555,7 @@ impl Brain {
     // ---- the partner ----
     /// Starts agy when it is not running. It gets ready in the background; nothing waits for it.
     fn wake(&mut self) {
+        if crate::hidden::on() { return } // tests do not use up the user's limit at agy
         if self.partner.as_ref().is_some_and(|p| p.turns > 25 && self.thinking.is_none()) { self.partner = None } // a long talk makes it slow
         if self.partner.is_some() || self.rest.is_some_and(|t| Instant::now() < t) { return } self.epoch += 1; let (tx, e) = (self.tx.clone(), self.epoch);
         self.partner = Partner::start(move |a| { let _ = tx.send(Cmd::Thought(e, a)); }); self.thinking = self.partner.is_some().then_some(None); if self.partner.is_some() { self.log("partner starting") }
@@ -526,24 +586,44 @@ impl Brain {
         for (i, st) in steps.iter().enumerate() {
             let g = |k: &str| match &st[k] { Value::String(s) => s.clone(), Value::Null => String::new(), v => v.to_string() }; let (what, target, text, risk) = (g("do"), if g("do") == "run" { let t = g("target"); if t.trim().is_empty() { g("text") } else { t }.replace("osacript", "osascript") } else { g("target") }, match g("do").as_str() { "open" => g("browser"), "fill" | "move" | "copy" => g("text"), "type" => words(&g("target"), &g("text")), _ => String::new() }, g("risk"));
             if stopped() { return }
-            let none = Screen { pid: 0, app: String::new(), title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: false, base: 0 };
+            let none = Screen::none();
             if self.scr.is_none() && !["open", "move", "copy", "folder", "trash", "shortcut", "run"].contains(&what.as_str()) { note = "Step not done: this app may not be used right now.".into(); break }
             let mut scr = self.scr.take().unwrap_or(none); if i > 0 && what == "press" { scr.focused = screen::focus(scr.pid) } let item = scr.at(&target);
             let name = item.map(|i| i.label.chars().take(28).collect::<String>()).unwrap_or_default();
             if what == "click" && i > 0 && item.is_some_and(|x| screen::frame(x.el.0).is_none()) { note = "The screen changed after the first steps; later steps were skipped. Use the new screen.".into(); self.scr = Some(scr); break }
             if hands::deletes(&what, &target, &scr) { settle_first = true }
-            if let (Some(kind), false) = (hands::risky(&what, &target, &text, &risk, &scr).filter(|_| what != "click" || item.is_some()), allowed && i == 0) {
+            // On a page: whose basket, order or booking is it? Nobody's: stop. Signing in, passwords and codes are always the user's.
+            let pressed = matches!(what.as_str(), "click" | "double click") && !scr.url.is_empty(); let own = pressed && item.is_some_and(|x| shop::personal(&x.role, &x.label)); let basket = pressed && item.is_some_and(|x| shop::adds(&x.label));
+            let sign = pressed && item.is_some_and(|x| matches!(x.role.as_str(), "button" | "link") && shop::signs_in(&x.label)) && scr.items.iter().any(|i| i.role == "field" && shop::secret_field(&i.label, &i.value)) || pressed && item.is_some_and(|x| shop::one_click_sign_in(&x.label));
+            let who = if own { self.scr = Some(scr); let a = self.account(); scr = self.scr.take().unwrap_or(Screen::none()); a } else { Account::Unknown };
+            if own { self.deal.mine = true } if sign || own && who == Account::Out && !self.deal.guest { self.scr = Some(scr); return self.signed_out() }
+            if let (true, Account::Unknown, false, Some(n)) = (own && !self.deal.guest, &who, self.deal.who, scr.items.iter().position(|x| shop::profile(&x.role, &x.label))) {
+                self.deal.who = true; self.scr = Some(scr); let a = self.open_profile(n); if stopped() { return } if a == Account::Out { return self.signed_out() }
+                note = format!("Not done yet: the app first looked who is signed in ({}) and came back. Look at the page again, choose the size or date again if it is not (selected) any more, then do that step.", a.shown()); break }
+            if basket { // the page itself says what is taken; the model's own notes only fill the gaps
+                self.scr = Some(scr); let l = self.page_lines(); scr = self.scr.take().unwrap_or(Screen::none()); if self.deal.item.is_empty() { if let Some(h) = scr.items.iter().find(|i| i.role == "heading") { self.deal.item = h.label.clone() } }
+                if let Some(p) = shop::find(&self.deal.item, &l).and_then(|i| shop::price_at(i, &l)) { self.deal.price = p.1 } let line = self.deal.line();
+                if self.deal.basket.contains(&line) { self.scr = Some(scr); note = format!("“{line}” was put into the basket already and is not added again. Open the basket to see it; for more than one, change the number there."); break } self.log(&format!("takes: {}", self.deal.line())) }
+            let item = scr.at(&target);
+            let mut kind = hands::risky(&what, &target, &text, &risk, &scr).filter(|_| what != "click" || item.is_some()).or_else(|| item.filter(|_| matches!(what.as_str(), "click" | "double click")).filter(|x| shop::binds(&x.role, &screen::name(x.el.0))).map(|_| "pay")); // also by the name it has now
+            let vague = kind.is_none() && pressed && item.is_some_and(|x| matches!(x.role.as_str(), "button" | "link") && shop::vague(&x.label));
+            // Before money: what, how much, whose account, read from the page itself. The yes counts only for exactly that; if the page has changed since, it is asked again.
+            let money = if (kind == Some("pay") || vague) && scr.pid != 0 && matches!(what.as_str(), "click" | "double click" | "press" | "type" | "fill") { let thing = if name.is_empty() { format!("{what} {}", target.chars().take(40).collect::<String>()) } else { format!("“{name}”") }; self.scr = Some(scr); let l = self.page_lines(); let a = self.account(); scr = self.scr.take().unwrap_or(Screen::none());
+                if vague && shop::checkout(&scr.url, l.iter().map(String::as_str)) { kind = Some("pay") } (kind == Some("pay")).then(|| shop::question(&thing, &self.deal, &self.heard, &a, &l)) } else { None };
+            if kind == Some("pay") && self.deal.taken && !allowed && shop::only_basket(&self.heard) { self.log("only the basket was asked for; not going on to the till"); note = "Not done, and not wanted: the user asked only for the basket. Compare the basket with their words and call finish.".into(); self.scr = Some(scr); break }
+            let said_yes = allowed; let allowed = allowed && money.as_ref().is_none_or(|m| *m == self.deal.asked); if said_yes && !allowed && i == 0 { self.log("the page has changed since the yes; asking again") } let item = scr.at(&target);
+            if let (Some(kind), false) = (kind, allowed && i == 0) {
                 let short: String = target.chars().take(90).collect(); let thing = if what == "run" { short } else if name.is_empty() { format!("{what} {short}") } else { format!("“{name}”") };
-                let q = match kind { "pay" => format!("{thing}: this may spend money. Go ahead?"), "password" if what == "run" => format!("This needs your password: {thing}"), "password" => "This types a password. Go ahead?".into(), "authorize" => format!("{thing}: this gives access. Go ahead?"), _ => format!("{thing}: this cannot be undone. Go ahead?") };
+                let q = match kind { "pay" if money.is_some() => { self.deal.asked = money.clone().unwrap_or_default(); self.deal.asked.clone() } "pay" => format!("{thing}: this may spend money. Go ahead?"), "password" if what == "run" => format!("This needs your password: {thing}"), "password" => "This types a password. Go ahead?".into(), "authorize" => format!("{thing}: this gives access. Go ahead?"), _ => format!("{thing}: this cannot be undone. Go ahead?") };
                 if self.talking { self.log(&format!("the yes waits: {q}")); self.waiting = format!("the step {what} {thing} (call it again then, if it is still wanted)"); note = "That step needs the user's yes, and they are still talking. They are not interrupted: listen on, and do the other steps.".into(); self.scr = Some(scr); break }
                 self.waiting.clear(); self.log(&format!("GATE {kind}: {what} {target} {name}"));
                 self.scr = Some(scr); self.ask = Some(Ask::Gate { steps: steps[i..].to_vec() }); ui(Ui::Ring(None)); return ui(Ui::Ask(q, vec!["Don’t".into(), "Go ahead".into()], true));
             }
-            ui(Ui::Working(match what.as_str() { "open" => format!("Opening {}", target.trim_start_matches("https://").trim_start_matches("www.").split('/').next().unwrap_or("")), "click" => if name.is_empty() { "Clicking".into() } else { format!("Clicking {name}") }, "type" | "fill" => "Typing".into(), "run" => "Running a command".into(), "menu" | "shortcut" => format!("Choosing {}", target.rsplit('>').next().unwrap_or("").trim()), "move" | "copy" | "folder" | "trash" => "Working on your files".into(), "scroll" => "Scrolling".into(), _ => format!("Pressing {target}") }));
+            ui(Ui::Working(match what.as_str() { "open" => format!("Opening {}", target.trim_start_matches("https://").trim_start_matches("www.").split('/').next().unwrap_or("")), "click" => if name.is_empty() { "Clicking".into() } else if let (true, Account::In(n)) = (own, &who) { format!("{name}{}", if n.is_empty() { String::new() } else { format!(", as {n}") }) } else { format!("Clicking {name}") }, "type" | "fill" => "Typing".into(), "run" => "Running a command".into(), "menu" | "shortcut" => format!("Choosing {}", target.rsplit('>').next().unwrap_or("").trim()), "move" | "copy" | "folder" | "trash" => "Working on your files".into(), "scroll" => "Scrolling".into(), _ => format!("Pressing {target}") }));
             ui(Ui::Ring(if what == "click" { item.map(|i| i.frame) } else { None }));
             let key = format!("{what}|{target}|{text}|{}", scr.render()); if key == self.last_key { self.repeats += 1 } else { self.repeats = 0 } self.last_key = key;
             if self.repeats >= 2 { self.scr = Some(scr); return self.stuck(format!("“{what} {name}” has no effect. What should I do?"), vec!["Try another way".into(), "Stop here".into()]) }
-            let twice = what == "open" && target.starts_with("http") && self.done.iter().any(|d| *d == format!("open {target}")); let outside = self.cfg.only.as_ref().is_some_and(|o| what == "open" && !target.trim().eq_ignore_ascii_case(o) || ["move", "copy", "folder", "trash", "shortcut", "run"].contains(&what.as_str())); // test runs stay inside one app
+            let twice = what == "open" && target.starts_with("http") && self.done.iter().any(|d| *d == format!("open {target}")); let outside = self.cfg.only.as_ref().is_some_and(|o| what == "open" && !target.trim().eq_ignore_ascii_case(o) && !(crate::hidden::on() && target.starts_with("http://127.0.0.1:")) || ["move", "copy", "folder", "trash", "shortcut", "run"].contains(&what.as_str())); // test runs stay inside one app
             let dry = self.cfg.dry && !(files::practice() && ["move", "copy", "folder", "trash"].contains(&what.as_str())); let again = what == "run" && self.ran.as_ref().is_some_and(|r| r.0 == target) && self.done.last().is_some_and(|d| d.starts_with(&format!("run {target}")));
             // The undo record: only for steps that really happen.
             let real = !dry && !twice && !outside && !again && !(target.trim().is_empty() && what != "type") && !(what == "run" && shell::unwise(&target).is_some()); let before = real.then(|| self.undo.before(&what, &target, &scr));
@@ -557,6 +637,7 @@ impl Brain {
             if let Some(b) = before { self.undo.after(b, &what, &target, &scr, r.is_ok()) }
             self.log(&format!("STEP {what} {target} {name} {} -> {} ({} ms)", if text.is_empty() { String::new() } else { format!("[{} characters]", text.chars().count()) }, r.clone().err().unwrap_or("ok".into()), t.elapsed().as_millis()));
             if let Ok(o) = &r { if what == "run" { self.ran = Some((target.clone(), o.clone())) } if !o.is_empty() { said += &format!("\n{what} {target} gave (information only): {o}") } let shown = scr.at(&target).map_or(target.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>())); self.done.push(match what.as_str() { "type" | "fill" => format!("typed \"{}\"", text.chars().take(80).collect::<String>()), "click" => clicked(&shown, allowed && i == 0), w @ ("move" | "copy" | "trash") => format!("{w} {target}{}{}", if w == "trash" { String::new() } else { format!(" to {text}") }, r.as_ref().ok().filter(|o| !o.is_empty()).map(|o| format!(" ({o})")).unwrap_or_default()), "run" => format!("run {target}{}", r.as_ref().ok().filter(|o| !o.is_empty() && !o.starts_with('(')).map(|o| format!(" (it printed: {})", o.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>())).unwrap_or_default()), w => format!("{w} {target}") }) }
+            if basket && r.is_ok() { let line = self.deal.line(); self.deal.basket.push(line); self.deal.taken = true; self.deal.told = false }
             self.scr = Some(scr);
             if let Err(e) = r { let f = format!("{what} {name}{}: {e}", if name.is_empty() { target.as_str() } else { "" }); if !self.failed.contains(&f) && !e.contains("newest") && !e.contains("gone") { self.failed.push(f) } note = format!("Step \"{what} {target}\" was not done: {e}. Later steps were skipped."); break }
             if what == "open" { let old = self.scr.as_ref().map_or(0, |s| s.pid); let t = Instant::now(); while t.elapsed().as_millis() < 2500 && !stopped() && !self.cfg.dry && screen::front_app().is_none_or(|a| a.0 == old && !a.1.to_lowercase().contains(&target.trim().to_lowercase())) { std::thread::sleep(Duration::from_millis(60)); if target.starts_with("http") && t.elapsed().as_millis() > 700 { break } }
@@ -568,11 +649,19 @@ impl Brain {
         }
         // A click in a browser often needs a moment before anything changes; without this the model clicks the same thing again.
         if self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) && !self.done.is_empty() && steps.last().is_some_and(|l| l["do"] == "click" || l["do"] == "press") && note.starts_with("Those") {
-            let was = self.scr.as_ref().map(|x| x.render_from(0)); let t = Instant::now(); while t.elapsed().as_millis() < 1500 && !stopped() && Some(self.look()) == was { std::thread::sleep(Duration::from_millis(100)) } }
-        let mut s = self.settle(1800); let t = Instant::now(); while self.scr.as_ref().is_some_and(|x| x.blank) && t.elapsed().as_millis() < 3500 && !stopped() { std::thread::sleep(Duration::from_millis(200)); s = self.look() }
+            let link = steps.last().and_then(|l| l["target"].as_str()).and_then(|t| self.scr.as_ref()?.at(t)).is_some_and(|i| i.role == "link"); // a link always leads somewhere, even when the site is slow to answer
+            let items = |x: &Screen| (x.url.clone(), x.busy.is_some(), x.items.iter().map(|i| (i.label.clone(), i.value.clone(), i.on)).collect::<Vec<_>>()); let was = self.scr.as_ref().map(&items); /* what has the keyboard does not count */ let t = Instant::now(); while t.elapsed().as_millis() < if link { 4000 } else { 1500 } && !stopped() && { self.look(); self.scr.as_ref().map(&items) == was } { std::thread::sleep(Duration::from_millis(100)) } }
+        let scrolled = steps.last().is_some_and(|l| l["do"] == "scroll") && note.starts_with("Those"); let before: Vec<String> = if scrolled { self.scr.iter().flat_map(|s| s.items.iter().map(|i| i.label.clone())).collect() } else { vec![] };
+        let s = self.ready(1800); let (mut s, way) = self.clear_way(s); note += &way;
+        if scrolled && self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) { // some lists fetch more only now, and do not say so
+            let new = |b: &Brain| b.scr.as_ref().map_or(0, |s| s.items.iter().filter(|i| !before.contains(&i.label)).count()); let t = Instant::now(); while new(self) == 0 && t.elapsed().as_millis() < 5000 && !stopped() { std::thread::sleep(Duration::from_millis(200)); s = self.look() } if new(self) > 0 { s = self.ready(1000) }
+            note += &match new(self) { 0 => " Nothing new came after waiting 5 s: this is the end of the list.".to_string(), n => format!(" {n} new things came into view.") } }
+        note += &self.deal.slow;
         ui(Ui::Ring(None)); if stopped() { return }
         if let Some(n) = self.blank_note() { note = format!("{note} {n}") } else if wants_play(&self.heard) && self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) && self.playing() { note += " A video or sound is playing now." }
         self.answered = false; self.checked = false; self.news = true;
+        // The step led to the page where one signs in: that is the user's part.
+        if (self.deal.mine || shop::own_job(&self.heard)) && !matches!(self.account(), Account::In(_)) && !self.deal.guest && !self.more_speech() && !["sign in", "log in", "login"].iter().any(|k| self.heard.to_lowercase().contains(k)) && self.scr.as_ref().is_some_and(|x| !x.url.is_empty() && shop::sign_in_page(x.items.iter().map(|i| (i.role.as_str(), i.label.as_str(), i.value.as_str())))) { return self.signed_out() }
         if allowed { note += ALLOWED }
         note += &said; note += &self.facts(); memory::notepad(&self.note("working"), &self.looked);
         let more = self.more_speech(); if more { ui(Ui::Listening) }
@@ -623,7 +712,7 @@ impl Brain {
             Cmd::Advice(id, a) => self.advised(id, a),
             Cmd::Thought(e, a) => self.thought(e, a), Cmd::Found(n, r) => self.far(n, r), Cmd::Finding(id, n, r) => self.back_with(id, n, r), Cmd::Verdict(id, a) => self.verdict(id, a),
             Cmd::Answer(i) => match self.ask.take() {
-                Some(Ask::Question(c)) => { let a = c.get(i).cloned().unwrap_or_default(); self.log(&format!("answer: {a}")); self.done.push(format!("the user chose \"{a}\"")); if a == "Stop here" { ui(Ui::Stopped); return self.finish("stopped by the user") } self.answered = true; self.waits = 0; self.rounds = 0; self.repeats = 0; self.last_key.clear(); ui(Ui::Working("Okay".into())); let s = self.look(); self.tell(&format!("You asked, and the user answered: \"{a}\". Carry on."), s, true) }
+                Some(Ask::Question(c)) => { let a = c.get(i).cloned().unwrap_or_default(); self.log(&format!("answer: {a}")); self.done.push(format!("the user chose \"{a}\"")); if a == "Go on without an account" { self.deal.guest = true } if a == "I have signed in" { self.deal.account = Default::default() } if a == "Stop here" { ui(Ui::Stopped); return self.finish("stopped by the user") } self.answered = true; self.waits = 0; self.rounds = 0; self.repeats = 0; self.last_key.clear(); ui(Ui::Working("Okay".into())); let s = self.look(); self.tell(&format!("You asked, and the user answered: \"{a}\". Carry on."), s, true) }
                 Some(Ask::Gate { steps }) => if i == 1 { self.log("user said yes"); self.steps(steps, true) } else { self.log("user said no"); ui(Ui::Stopped); self.finish("stopped: the user said no to the last step") },
                 None => crate::on_main(crate::overlay::hide) },
         }
@@ -644,7 +733,7 @@ fn mic_check(mut b: Brain, rx: Receiver<Cmd>) {
 
 pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
     let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
-    let mut b = Brain { big: Big::default(), ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, press: 0, sound: false, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, helps: 0, allowed_open: 0, silent: 0, failed: vec![], advice: None, partner: None, epoch: 0, thinking: None, news: false, thought: None, home: None, rest: None, goal: String::new(), goal_at: 0, ran: None, empty: 0, talks: 0, say: String::new(), kept: String::new(), owed: false, showing: false, waiting: String::new(), idle_done: false, plan: String::new(), learned: vec![], looked: vec![], recalled: String::new(), finding: None, finds: 0, work: None, undo: undo::Record::new(None), undid: String::new(), shown: String::new(), undo_waits: false };
+    let mut b = Brain { big: Big::default(), ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, press: 0, sound: false, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, helps: 0, allowed_open: 0, silent: 0, failed: vec![], advice: None, partner: None, epoch: 0, thinking: None, news: false, thought: None, home: None, rest: None, goal: String::new(), goal_at: 0, ran: None, empty: 0, talks: 0, say: String::new(), kept: String::new(), owed: false, showing: false, waiting: String::new(), idle_done: false, plan: String::new(), learned: vec![], looked: vec![], recalled: String::new(), finding: None, finds: 0, work: None, undo: undo::Record::new(None), undid: String::new(), shown: String::new(), undo_waits: false, deal: Deal::default() };
     memory::ON.store(b.cfg.text.is_none() && b.cfg.pcm.is_none(), SeqCst); b.undo = undo::Record::new(memory::dir());
     if b.cfg.mic_check { return mic_check(b, rx) }
     if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } // no connection until the key is used

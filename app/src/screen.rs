@@ -2,17 +2,21 @@
 use crate::ffi::*;
 use std::{ptr, sync::atomic::{AtomicI32, Ordering::SeqCst}, time::Instant};
 
-pub struct Item { pub role: String, pub label: String, pub value: String, pub frame: CGRect, pub el: Ax }
+pub struct Item { pub role: String, pub label: String, pub value: String, pub frame: CGRect, pub el: Ax, /** Chosen (a size, a box); greyed out (sold out). */ pub on: bool, pub off: bool }
 pub struct Ax(pub CFTypeRef);
 impl Drop for Ax { fn drop(&mut self) { unsafe { CFRelease(self.0) } } }
 pub struct Screen { pub pid: i32, pub app: String, pub title: String, pub focused: String, pub items: Vec<Item>, pub cut: bool,
     /// The page in a browser, without the part after "?" (that can hold private things), and whether nothing is on it.
     pub url: String, pub blank: bool,
+    /// Why the page is not ready yet, and how many milliseconds that is worth waiting for. Nearly nothing on it: maybe only its frame is there.
+    pub busy: Option<(String, u64)>, pub thin: bool,
+    /// The lowest element within one page below the window, to scroll to.
+    pub below: Option<Ax>,
     /// Numbers are never reused: each new screen counts on from the last, so an old number can't mean a new button.
     pub base: usize }
 
 const MAX_ITEMS: usize = 90;
-const ATTRS: [&str; 9] = ["AXRole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXSubrole", "AXPlaceholderValue", "AXChildren"];
+const ATTRS: [&str; 10] = ["AXRole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXSubrole", "AXPlaceholderValue", "AXChildren", "AXEnabled"];
 
 pub fn attr(e: CFTypeRef, name: &str) -> Option<Ax> { unsafe {
     let k = cfstr(name); let mut v = ptr::null();
@@ -23,7 +27,7 @@ fn text(v: CFTypeRef) -> String { unsafe { if !v.is_null() && CFGetTypeID(v) == 
 fn clean(s: &str, n: usize) -> String { let t = s.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'"); if t.chars().count() > n { t.chars().take(n).collect::<String>() + "…" } else { t } }
 
 /// The app that owns the frontmost normal window (not us).
-pub fn front_app() -> Option<(i32, String)> { front_window().map(|w| (w.0, w.1)) }
+pub fn front_app() -> Option<(i32, String)> { if let Some(p) = crate::hidden::pid() { return Some((p, crate::hidden::APP.into())) } front_window().map(|w| (w.0, w.1)) }
 fn front_window() -> Option<(i32, String, i64)> { unsafe {
     let info = CGWindowListCopyWindowInfo(1 | 16, 0); if info.is_null() { return None }
     let get = |d, k: &str| { let k = cfstr(k); let v = CFDictionaryGetValue(d, k); CFRelease(k); v };
@@ -45,16 +49,19 @@ pub fn picture() -> Result<String, String> {
     let _ = std::process::Command::new("/usr/bin/sips").args(["-Z", "1400", &f]).output(); Ok(f)
 }
 /// Brings an app back to the front.
-pub fn activate(pid: i32) { unsafe { let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.5); let k = cfstr("AXFrontmost"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); } }
+pub fn activate(pid: i32) { if crate::hidden::on() { return } unsafe { let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.5); let k = cfstr("AXFrontmost"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); } }
+/// What an element is called right now; a button may have become another one since we looked.
+pub fn name(e: CFTypeRef) -> String { let n = ["AXTitle", "AXDescription"].iter().filter_map(|a| attr(e, a)).map(|v| text(v.0)).find(|t| !t.trim().is_empty()); clean(&n.unwrap_or_else(|| { let mut o = vec![]; child_text(e, 0, &mut o); o.join(", ") }), 90) }
 /// Where an element is now; None when it is gone (the page changed since we looked).
 pub fn frame(e: CFTypeRef) -> Option<CGRect> { unsafe {
     let (p, s) = (attr(e, "AXPosition")?, attr(e, "AXSize")?); let mut f = CGRect::default();
     (AXValueGetValue(p.0, 1, &mut f.origin as *mut _ as _) != 0 && AXValueGetValue(s.0, 2, &mut f.size as *mut _ as _) != 0 && f.size.width > 0.0 && f.size.height > 0.0).then_some(f)
 }}
-/// What has the keyboard right now: "field", another role, or "" when the app doesn't say.
+/// What has the keyboard right now: "field", "secret" (a password), another role, or "" when the app doesn't say.
 pub fn focus(pid: i32) -> String { unsafe {
     let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.3);
-    let role = attr(ax.0, "AXFocusedUIElement").and_then(|e| attr(e.0, "AXRole")).map(|r| text(r.0)).unwrap_or_default();
+    let Some(e) = attr(ax.0, "AXFocusedUIElement") else { return String::new() }; if attr(e.0, "AXSubrole").is_some_and(|r| text(r.0) == "AXSecureTextField") { return "secret".into() }
+    let role = attr(e.0, "AXRole").map(|r| text(r.0)).unwrap_or_default();
     if matches!(role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField") { "field".into() } else { role }
 }}
 
@@ -88,10 +95,10 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
     // Browsers and Electron apps only build their tree when asked.
     let k = cfstr("AXManualAccessibility"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k);
     if ["Chrome", "Edge", "Brave", "Arc", "Vivaldi"].iter().any(|b| app.contains(b)) { let k = cfstr("AXEnhancedUserInterface"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); }
-    let empty = |app| Some((Screen { pid, app, title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: true, base: 0 }, false)); let mut hollow = false;
+    let empty = |app| Some((Screen { pid, app, blank: true, ..Screen::none() }, false)); let mut hollow = false;
     let Some(win) = window(ax.0) else { return empty(app) };
     let title = attr(win.0, "AXTitle").map(|t| clean(&text(t.0), 80)).unwrap_or_default();
-    let url = attr(win.0, "AXDocument").map(|t| page(&text(t.0))).unwrap_or_default(); let mut web: Option<CGRect> = None;
+    let url = attr(win.0, "AXDocument").map(|t| page(&text(t.0))).unwrap_or_default(); let mut web: Option<CGRect> = None; let (mut busy, mut below): (Option<(String, u64)>, Option<(f64, Ax)>) = (None, None);
     let focused_el = attr(ax.0, "AXFocusedUIElement");
     let names: Vec<CFTypeRef> = ATTRS.iter().map(|a| cfstr(a)).collect();
     let attrs = CFArrayCreate(ptr::null(), names.as_ptr(), names.len() as isize, &kCFTypeArrayCallBacks as *const _ as _);
@@ -105,10 +112,17 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
         let (role, sub) = (text(at(0)), text(at(6)));
         let mut f = CGRect::default();
         let framed = AXValueGetValue(at(4), 1, &mut f.origin as *mut _ as _) != 0 && AXValueGetValue(at(5), 2, &mut f.size as *mut _ as _) != 0;
-        if web.is_none() && role == "AXWebArea" && framed { web = Some(f) }
+        if web.is_none() && role == "AXWebArea" && framed { web = Some(f);
+            let is = |a: &str, want: bool| attr(e.0, a).is_some_and(|v| (CFEqual(v.0, kCFBooleanTrue) != 0) == want);
+            if is("AXLoaded", false) { busy = Some(("the page to load".into(), 20000)) } else if is("AXElementBusy", true) { busy = Some(("the page to finish".into(), 8000)) }
+            // The address is the new one, but the page is still the old one: the site has not answered yet.
+            else if let Some(u) = attr(e.0, "AXURL") { let here = if CFGetTypeID(u.0) == CFURLGetTypeID() { string(CFURLGetString(u.0)) } else { text(u.0) }; if std::env::var_os("ADA_EVENTS").is_some() { eprintln!("  page {here}, window {url}, progress {:?}", attr(e.0, "AXLoadingProgress").map(|v| { let mut n = 0f64; CFNumberGetValue(v.0, 13, &mut n as *mut _ as _); n })) } if elsewhere(&here, &url) { busy = Some((ANSWER.into(), 15000)) } } }
+        if web.is_some() && busy.is_none() && matches!(role.as_str(), "AXBusyIndicator" | "AXProgressIndicator") && framed && f.size.width > 3.0 { busy = Some(("the page to finish".into(), 4000)) } // a turning wheel; some pages also draw ratings with it, so not for long
         if bounds.is_none() && framed { bounds = Some(f) }
         let visible = !framed || bounds.is_none_or(|b| f.origin.x < b.origin.x + b.size.width && f.origin.x + f.size.width > b.origin.x && f.origin.y < b.origin.y + b.size.height && f.origin.y + f.size.height > b.origin.y);
-        if framed && f.size.width > 0.0 && !visible { continue }
+        if framed && f.size.width > 0.0 && !visible {
+            if let (Some(_), Some(b)) = (web, bounds) { let (y, end) = (f.origin.y, b.origin.y + b.size.height); if y >= end && y + f.size.height < end + b.size.height * 0.85 && below.as_ref().is_none_or(|x| x.0 < y) { below = Some((y, Ax(CFRetain(e.0)))) } }
+            continue }
         let kind = match role.as_str() {
             "AXButton" | "AXMenuButton" | "AXPopUpButton" | "AXDisclosureTriangle" => "button", "AXLink" => "link", "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField" => "field",
             "AXCheckBox" | "AXSwitch" => "checkbox", "AXRadioButton" | "AXTab" => "tab", "AXSlider" => "slider", "AXRow" | "AXCell" | "AXMenuItem" => "row", "AXStaticText" => "text", "AXHeading" => "heading", _ => "" };
@@ -118,13 +132,17 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
             let mut label = [text(at(1)), text(at(2)), text(at(7))].into_iter().find(|s| !s.trim().is_empty()).unwrap_or_default();
             if label.is_empty() && matches!(kind, "text" | "heading") { label = raw.clone() }
             if label.is_empty() && kind != "field" && kind != "text" { let mut o = vec![]; child_text(e.0, 0, &mut o); label = o.join(", ") }
-            let value = if secret { "(hidden)".into() } else if matches!(kind, "field") { clean(&raw, 200) } else { String::new() };
+            let value = if secret { "(hidden)".into() } else if matches!(kind, "field") { clean(&raw, 200) } else if role == "AXPopUpButton" { clean(&raw, 60) } else { String::new() };
+            let v = at(3); let on = matches!(kind, "tab" | "checkbox") && !v.is_null() && (CFEqual(v, kCFBooleanTrue) != 0 || CFGetTypeID(v) == CFNumberGetTypeID() && { let mut n = 0i64; CFNumberGetValue(v, 4, &mut n as *mut _ as _); n == 1 });
+            let off = kind == "button" || kind == "tab" || kind == "checkbox"; let off = off && { let v = at(9); !v.is_null() && CFGetTypeID(v) == CFGetTypeID(kCFBooleanTrue) && CFEqual(v, kCFBooleanTrue) == 0 };
             let label = clean(&label, 90);
             let is_focus = focused_el.as_ref().is_some_and(|x| CFEqual(x.0, e.0) != 0);
             let twin = kind == "link" && items.last().is_some_and(|p: &Item| p.role == "link" && p.label == label);
             if twin { child_covered = true } else if !label.is_empty() || kind == "field" {
                 child_covered = matches!(kind, "row" | "link" | "button" | "heading") || covered;
-                items.push(Item { role: kind.into(), label, value, frame: f, el: Ax(CFRetain(e.0)) });
+                if web.is_some() && (busy.is_none()) && matches!(kind, "text" | "heading" | "button") && crate::shop::loading(&label) { busy = Some((format!("“{label}” to go away"), 20000)) }
+                if !url.is_empty() && web.is_none() && kind == "button" && matches!(label.as_str(), "Stop" | "Stop loading this page" | "Stop loading") { busy = Some(("the page to load".into(), 20000)) } // the reload button of the browser while it loads
+                items.push(Item { role: kind.into(), label, value, frame: f, el: Ax(CFRetain(e.0)), on, off });
                 if is_focus { focused = format!("{} \"{}\"", kind, items.last().map_or("", |i| i.label.as_str())) }
             }
         }
@@ -133,9 +151,10 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
         if CFGetTypeID(kids) == CFArrayGetTypeID() { for i in (0..CFArrayGetCount(kids)).rev() { stack.push((Ax(CFRetain(CFArrayGetValueAtIndex(kids, i))), child_covered)) } }
     }
     for n in names { CFRelease(n) } CFRelease(attrs);
-    let inside = |w: &CGRect| items.iter().filter(|i| { let (x, y) = (i.frame.origin.x + i.frame.size.width / 2.0, i.frame.origin.y + i.frame.size.height / 2.0); x > w.origin.x && x < w.origin.x + w.size.width && y > w.origin.y && y < w.origin.y + w.size.height }).count();
+    let within = |w: &CGRect, i: &Item| { let (x, y) = (i.frame.origin.x + i.frame.size.width / 2.0, i.frame.origin.y + i.frame.size.height / 2.0); x > w.origin.x && x < w.origin.x + w.size.width && y > w.origin.y && y < w.origin.y + w.size.height }; let inside = |w: &CGRect| items.iter().filter(|i| within(w, i)).count();
+    let thin = !cut && !url.is_empty() && web.as_ref().is_some_and(|w| { let p: Vec<&Item> = items.iter().filter(|i| within(w, i)).collect(); p.len() < 15 && !p.iter().any(|i| i.role == "heading" || i.role == "text" && i.label.chars().count() > 24) });
     let blank = items.is_empty() || !cut && !url.is_empty() && web.as_ref().is_none_or(|w| inside(w) == 0);
-    Some((Screen { pid, app, title, focused, items, cut, url, blank, base: 0 }, hollow))
+    Some((Screen { pid, app, title, focused, items, cut, url, blank, busy, thin, below: below.map(|b| b.1), base: 0 }, hollow))
 }}
 
 // ---- whole pages, tabs and menus ----
@@ -207,10 +226,17 @@ fn pick(names: &[&str], want: &str) -> Result<usize, String> {
 /// Is a browser playing a video or sound? Browsers keep the Mac awake while they do.
 pub fn playing() -> bool { std::process::Command::new("/usr/bin/pmset").args(["-g", "assertions"]).output().is_ok_and(|o| plays(&String::from_utf8_lossy(&o.stdout))) }
 fn plays(s: &str) -> bool { s.lines().any(|l| l.contains("pid ") && ["Chrome", "Safari", "WebKit", "Firefox", "Edge", "Brave", "Arc"].iter().any(|b| l.contains(b)) && ["Video Wake Lock", "Playing audio", "WebKit Media Playback", "video-playing", "audio-playing"].iter().any(|k| l.contains(k))) }
+pub const ANSWER: &str = "the site to answer";
+fn elsewhere(page: &str, window: &str) -> bool { let c = |u: &str| self::page(u).split_once("://").map(|x| x.1.trim_start_matches("www.").trim_end_matches('/').to_lowercase()).unwrap_or_default(); let (p, w) = (c(page), c(window)); !p.is_empty() && !w.is_empty() && p != w }
 /// A web address without its private part; empty for files and anything else.
 pub fn page(u: &str) -> String { if u.starts_with("http") { u.split(|c| c == '?' || c == '#').next().unwrap_or("").chars().take(150).collect() } else { String::new() } }
 
+/// Rolls the page down by nearly one window, by bringing a lower element into view: this needs no mouse over the page. False when nothing is known below.
+pub fn roll(s: &Screen) -> bool { s.below.as_ref().is_some_and(|b| unsafe { let k = cfstr("AXScrollToVisible"); let r = AXUIElementPerformAction(b.0, k); CFRelease(k); r == 0 }) }
 impl Screen {
+    pub fn none() -> Screen { Screen { pid: 0, app: String::new(), title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: false, busy: None, thin: false, below: None, base: 0 } }
+    pub fn labels(&self) -> impl Iterator<Item = (&str, &str)> { self.items.iter().map(|i| (i.role.as_str(), i.label.as_str())) }
+    pub fn site(&self) -> &str { self.url.split('/').nth(2).unwrap_or("") }
     /// The element with this number on the newest screen; None for a number from an older one.
     pub fn at(&self, n: &str) -> Option<&Item> { self.items.get(n.trim().parse::<usize>().ok()?.checked_sub(self.base + 1)?) }
     pub fn render(&self) -> String { self.render_from(self.base) }
@@ -220,7 +246,8 @@ impl Screen {
         if self.blank && !self.url.is_empty() { s += " THE PAGE IS BLANK." }
         for (i, x) in self.items.iter().enumerate() {
             s += &format!("\n{} {} \"{}\"", base + i + 1, x.role, x.label);
-            if x.role == "field" { s += &format!(" value=\"{}\"", x.value) }
+            if x.on { s += " (selected)" } if x.off { s += " (not available)" }
+            if x.role == "field" || !x.value.is_empty() { s += &format!(" value=\"{}\"", x.value) }
         }
         if self.items.is_empty() { s += "\n(nothing readable yet)" }
         if self.cut { s += "\n(more items not shown; scroll to see them)" }
@@ -231,6 +258,7 @@ impl Screen {
 #[cfg(test)]
 mod tests { use super::*;
     #[test] fn addresses_lose_their_private_part() { assert_eq!(page("https://a.com/x?token=1#y"), "https://a.com/x"); assert_eq!(page("file:///Users/me"), "") }
+    #[test] fn an_old_page_under_a_new_address() { assert!(elsewhere("https://a.com/list?x=1", "https://a.com/p/7")); assert!(!elsewhere("https://www.a.com/p/", "https://a.com/p")); assert!(!elsewhere("", "https://a.com")) }
     #[test] fn tabs_are_found_by_window_title() { assert!(same_title("Inbox (2) - me - Google Chrome", "Inbox (2) - me")); assert!(!same_title("Inbox - Google Chrome", "YouTube")); assert!(!same_title("Inbox", "")) }
     #[test] fn menu_commands_by_name() { let n = ["File > Export…", "File > Share > Mail", "Edit > Copy", "View > Copy"]; assert_eq!(pick(&n, "file > export"), Ok(0)); assert_eq!(pick(&n, "Mail"), Ok(1)); assert!(pick(&n, "Copy").is_err()); assert!(pick(&n, "Nope").is_err()) }
     #[test] fn playing_is_seen() { assert!(plays("   pid 5(Google Chrome): [0x1] 00:01 NoDisplaySleepAssertion named: \"Video Wake Lock\"")); assert!(!plays("   pid 5(Google Chrome): [0x1] 00:01 NoIdleSleepAssertion named: \"WebRTC\"")) }

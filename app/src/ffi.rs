@@ -10,7 +10,7 @@ pub type TapCb = extern "C" fn(*const c_void, u32, *mut c_void, *mut c_void) -> 
 pub type AqCb = extern "C" fn(*mut c_void, *mut c_void, *mut AqBuffer, *const c_void, u32, *const c_void);
 #[link(name = "CoreFoundation", kind = "framework")] extern "C" {
     pub fn CFRelease(x: CFTypeRef); pub fn CFRetain(x: CFTypeRef) -> CFTypeRef; pub fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8; pub fn CFGetTypeID(x: CFTypeRef) -> usize;
-    pub fn CFStringGetTypeID() -> usize; pub fn CFURLGetTypeID() -> usize; pub fn CFURLGetString(u: CFTypeRef) -> CFTypeRef; pub fn CFArrayGetTypeID() -> usize;
+    pub fn CFStringGetTypeID() -> usize; pub fn CFNumberGetTypeID() -> usize; pub fn CFURLGetTypeID() -> usize; pub fn CFURLGetString(u: CFTypeRef) -> CFTypeRef; pub fn CFArrayGetTypeID() -> usize;
     pub fn CFStringCreateWithBytes(a: CFTypeRef, b: *const u8, n: isize, e: u32, x: u8) -> CFTypeRef; pub fn CFStringGetLength(s: CFTypeRef) -> isize; pub fn CFStringGetCString(s: CFTypeRef, b: *mut u8, n: isize, e: u32) -> u8;
     pub fn CFArrayGetCount(a: CFTypeRef) -> isize; pub fn CFArrayGetValueAtIndex(a: CFTypeRef, i: isize) -> CFTypeRef; pub fn CFArrayCreate(a: CFTypeRef, v: *const CFTypeRef, n: isize, cb: *const c_void) -> CFTypeRef;
     pub fn CFDictionaryGetValue(d: CFTypeRef, k: CFTypeRef) -> CFTypeRef; pub fn CFNumberGetValue(n: CFTypeRef, t: isize, o: *mut c_void) -> u8;

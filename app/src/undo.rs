@@ -98,7 +98,7 @@ impl Text { fn back(&self) -> Result<(), String> {
     if screen::front_app().is_none_or(|a| a.0 != self.pid) { return Err("that app is not in front any more".into()) }
     if focused(self.pid).is_none_or(|f| !same(&f, &self.el)) { return Err("the cursor is in another place now".into()) }
     if KEYS.load(SeqCst) != self.keys { return Err("something else was typed since".into()) } if value(&self.el).as_deref() != Some(&self.after) { return Err("the text has changed since".into()) }
-    let at = |w: &str| { let s = Screen { pid: self.pid, app: String::new(), title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: false, base: 0 }; let was = value(&self.el);
+    let at = |w: &str| { let s = Screen { pid: self.pid, ..Screen::none() }; let was = value(&self.el);
         // Every single press looks again whether the user has done something.
         if KEYS.load(SeqCst) != self.keys || focused(self.pid).is_none_or(|f| !same(&f, &self.el)) || crate::hands::run("press", w, "", &s).is_err() { return false } let t = Instant::now(); while value(&self.el) == was && t.elapsed().as_millis() < 400 { std::thread::sleep(Duration::from_millis(20)) } true };
     take_out(&self.before, &self.after, || value(&self.el), at)
