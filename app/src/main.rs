@@ -81,7 +81,7 @@ fn main() {
         let (tx, rx) = channel(); TX.set(tx.clone()).ok(); overlay::setup(tx.clone());
         if args.iter().any(|a| a == "--settings") { window::setup(); window::show(); let _: () = msg_send![app, run]; return }
         if let Some(d) = opt("--demo") { demo(d); let _: () = msg_send![app, run]; return }
-        let testing = args.iter().any(|a| a == "--mic-check") || opt("--text").is_some() || opt("--pcm").is_some();
+        let testing = opt("--text").is_some() || opt("--pcm").is_some();
         DRY.store(args.iter().any(|a| a == "--dry"), SeqCst); DEAF.store(opt("--text").is_some() || opt("--pcm").is_some(), SeqCst); let on = watch(); if !on && testing { eprintln!("cannot watch the keyboard, so stopping would not work; not starting"); std::process::exit(1) }
         if !testing { window::setup(); if !on { window::show() } }
         if !on { std::thread::spawn(|| while TAP.load(SeqCst).is_null() { std::thread::sleep(std::time::Duration::from_secs(1)); on_main(|| if watch() { ui(Ui::Hint("Hold right ⌥ to talk".into())) }) }); }

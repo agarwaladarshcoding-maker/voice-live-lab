@@ -4,7 +4,7 @@ use objc2::{class, define_class, msg_send, rc::Retained, runtime::AnyObject, sel
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
-use std::{cell::{Cell, RefCell}, ffi::c_void, os::unix::fs::PermissionsExt, ptr, sync::{atomic::Ordering::SeqCst, Mutex}, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, ffi::c_void, os::unix::fs::OpenOptionsExt, ptr, sync::{atomic::Ordering::SeqCst, Mutex}, time::{Duration, Instant}};
 
 #[link(name = "WebKit", kind = "framework")] extern "C" {}
 #[link(name = "AVFoundation", kind = "framework")] extern "C" {}
@@ -156,16 +156,17 @@ fn state(seen: u64) -> Value { unsafe {
 unsafe fn mic_status() -> isize { let t = NSString::from_str("soun"); msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: &*t] }
 fn visit(url: &str) { if let Ok(mut c) = std::process::Command::new("/usr/bin/open").arg(url).spawn() { std::thread::spawn(move || c.wait()); } }
 fn changed() { if let Some(tx) = crate::TX.get() { let _ = tx.send(Cmd::Settings); } }
-/// Keeps what is already in the file, and never lets the page decide the `agy` flag.
+/// Keeps what is already in the file, and only lets the page change documented string settings (never `agy`).
+const ALLOWED_SETTINGS: [&str; 13] = ["name", "phrases", "browser", "mail", "calendar", "chat", "notes", "music", "files", "main", "mic", "quiet", "setup"];
 fn merge(old: Value, new: &Value) -> Value {
     let mut s = if old.is_object() { old } else { json!({}) };
-    for (k, v) in new.as_object().into_iter().flatten() { if k != "agy" && v.is_string() { s[k] = v.clone() } }
+    for (k, v) in new.as_object().into_iter().flatten() { if ALLOWED_SETTINGS.contains(&k.as_str()) && v.is_string() { s[k] = v.clone() } }
     s
 }
 fn agy_login() -> bool {
     let Some(p) = helper::agy() else { return false };
     let f = settings::dir().join("Sign in.command"); let quoted = p.to_string_lossy().replace('\'', "'\\''");
-    let ok = std::fs::create_dir_all(settings::dir()).is_ok() && std::fs::write(&f, format!("#!/bin/sh\nexec '{quoted}' login\n")).is_ok() && std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700)).is_ok();
+    let ok = std::fs::create_dir_all(settings::dir()).is_ok() && { use std::io::Write; std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o700).open(&f).and_then(|mut out| out.write_all(format!("#!/bin/sh\nexec '{quoted}' login\n").as_bytes())).is_ok() };
     if ok { if let Some(f) = f.to_str() { visit(f) } } ok
 }
 
@@ -191,7 +192,7 @@ fn action(a: Value) { unsafe {
             AXIsProcessTrustedWithOptions(d as _); visit(AX_PANE)
         }
         "mic" => match mic_status() {
-            0 => { std::thread::spawn(|| { let (tx, _rx) = std::sync::mpsc::channel(); if let Ok(m) = Mic::open(tx, None) { std::thread::sleep(std::time::Duration::from_secs(1)); m.stop() } }); }
+            0 => { std::thread::spawn(|| { let (tx, _rx) = std::sync::mpsc::channel(); if let Ok(m) = Mic::open(tx, None) { std::thread::sleep(std::time::Duration::from_secs(1)); m.stop() } on_main(|| send(state(0))) }); }
             3 => {}
             _ => visit(MIC_PANE),
         },
@@ -219,5 +220,5 @@ fn action(a: Value) { unsafe {
 mod tests { use super::*;
     #[test] fn text_cannot_break_out_of_the_script() { let s = script(&json!({"a": "</script>\u{2028}\u{2029}"})); assert!(!s.contains('<') && !s.contains('\u{2028}') && !s.contains('\u{2029}') && s.contains("\\u003c")) }
     #[test] fn the_page_only_shows_plain_text() { for x in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "srcdoc", "DOMParser", "createContextualFragment"] { assert!(!PAGE.contains(x), "{x}") } }
-    #[test] fn the_page_cannot_set_the_helper_flag() { let s = merge(json!({"agy": false, "mail": "Mail"}), &json!({"agy": "yes", "browser": "Safari", "x": 1})); assert_eq!(s, json!({"agy": false, "mail": "Mail", "browser": "Safari"})) }
+    #[test] fn the_page_cannot_set_the_helper_flag() { let s = merge(json!({"agy": false, "mail": "Mail"}), &json!({"agy": "yes", "browser": "Safari", "unknown": "bad", "x": 1})); assert_eq!(s, json!({"agy": false, "mail": "Mail", "browser": "Safari"})) }
 }

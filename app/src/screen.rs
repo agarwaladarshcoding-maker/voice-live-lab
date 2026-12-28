@@ -44,8 +44,13 @@ fn front_window() -> Option<(i32, String, i64)> { unsafe {
 /// Takes a picture of the front window. The first time macOS asks the user for permission.
 pub fn picture() -> Result<String, String> {
     if !unsafe { CGPreflightScreenCaptureAccess() } { unsafe { CGRequestScreenCaptureAccess(); } return Err("the user has not allowed pictures of the screen yet (System Settings > Privacy & Security > Screen & System Audio Recording > Adaskive)".into()) }
-    let id = front_window().ok_or("no window is open")?.2; let f = std::env::temp_dir().join(format!("adaskive-{}.jpg", std::process::id())).to_string_lossy().into_owned();
-    let ok = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-t", "jpg", &format!("-l{id}"), &f]).status().is_ok_and(|s| s.success()) && std::path::Path::new(&f).is_file(); if !ok { return Err("the picture could not be taken".into()) }
+    let id = front_window().ok_or("no window is open")?.2;
+    let n = { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); N.fetch_add(1, SeqCst) };
+    let dir = std::env::temp_dir().join(format!("adaskive-pic-{}-{n}", std::process::id()));
+    { use std::os::unix::fs::DirBuilderExt; let _ = std::fs::remove_dir_all(&dir); std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|_| "the picture could not be saved".to_string())?; }
+    let f = dir.join("shot.jpg").to_string_lossy().into_owned();
+    let ok = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-t", "jpg", &format!("-l{id}"), &f]).status().is_ok_and(|s| s.success()) && std::path::Path::new(&f).is_file();
+    if !ok { let _ = std::fs::remove_dir_all(&dir); return Err("the picture could not be taken".into()) }
     let _ = std::process::Command::new("/usr/bin/sips").args(["-Z", "1400", &f]).output(); Ok(f)
 }
 /// Brings an app back to the front.
