@@ -106,6 +106,8 @@ Every step is compared with the screen before and after it. A step that changed 
 4. **`agy`**, at most twice: gets the goal, the screen and everything that failed or was found; gives why, steps, a second plan, or “cannot”.
 5. **The user** hears what was tried.
 
+When `agy` was used up, it is asked for its limits again before it is skipped: the user may have signed in with another account.
+
 After each help the connection starts clean, with only the goal, what is done, what failed and the steps found. The same kind of search is done at most twice in a job, eight in all. An “I can't” without any search is sent back once to look it up. Names of people and quoted texts are taken out of the search words (`names`, `google::question`); app names stay.
 
 Google hides where a result leads (`/url?q=CAES…`); `google.rs` asks Google for the address, without cookies, and filters it like any other.
@@ -135,4 +137,4 @@ Other means: hover, drag, select, click on words in a picture, wait until words 
 
 What it cannot show: Chrome and Safari themselves, real clicks and typing, and the picture on the screen.
 
-`tests/habit.py` does the same with `tests/chat.py`, a pretend chat site with its own search engine and help pages: hidden buttons, a drop-down, dragging, something that is impossible, and an easy job that must not search. `ADA_GOOGLE=real`, with the browser started on an https page, tries the real result pages instead. `tests/habit_selfcheck.py` checks the test itself without a model.
+`tests/habit.py` does the same with `tests/chat.py`, a pretend chat site with its own search engine and help pages: hidden buttons, a drop-down, dragging, something that is impossible, and an easy job that must not search. `ADA_GOOGLE=real`, with the browser started on an https page, tries the real result pages instead. `ADA_AGY=1` asks the real `agy` at the first miss (this uses its limit). `tests/habit_selfcheck.py` checks the test itself without a model.

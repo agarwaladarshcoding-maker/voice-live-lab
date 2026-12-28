@@ -19,7 +19,10 @@ pub fn check() -> &'static str { if agy().is_none() { return "missing" } if run(
 /// Forgets the Google sign-in of agy, for every program on this Mac that uses it.
 pub fn logout() -> bool { let out = run(&["logout"], 20).is_some(); if out { EMPTY.store(0, SeqCst) } out } // another account has its own limit
 /// What agy itself says about its limits: name, per cent left, when it is full again. Takes about 8 s.
-pub fn usage() -> Option<Vec<(String, f64, String)>> { limits(&run(&["usage", "--json"], 30)?) }
+pub fn usage() -> Option<Vec<(String, f64, String)>> { asked(30) }
+fn asked(secs: u64) -> Option<Vec<(String, f64, String)>> { let l = limits(&run(&["usage", "--json"], secs)?)?; if !l.is_empty() && l.iter().all(|x| x.1 >= 1.0) { EMPTY.store(0, SeqCst) } Some(l) }
+/// It was used up. Is it still? The user may have signed in with another account meanwhile, so agy itself is asked.
+pub fn still_empty() -> bool { empty().is_some() && { let _ = asked(15); empty().is_some() } }
 fn limits(s: &str) -> Option<Vec<(String, f64, String)>> {
     let v: Value = serde_json::from_str(s.trim()).ok()?; let all = v["command"]["data"]["groups"].as_array()?; if let Some(t) = spent(all) { until(t) }
     Some(all.iter().flat_map(|g| g["buckets"].as_array().into_iter().flatten()).filter(|b| b["disabled"] != true).filter_map(|b| Some((match b["window"].as_str()? { "weekly" => "Weekly".to_string(), "5h" => "Session".to_string(), w => w.to_string() }, (b["remaining_fraction"].as_f64()? * 100.0).clamp(0.0, 100.0).round(), b["reset_time"].as_str().unwrap_or("").to_string()))).collect())
@@ -152,6 +155,8 @@ mod tests { use super::*;
         assert!((0..60).all(|i| b.contains(&format!("- way {i}\n")))); assert!(b.contains("- click Export (3 times)")); assert!(!b.contains("ALREADY DONE")); assert_eq!(b.matches('é').count(), 2500); assert_eq!(b.matches('ü').count(), 6000);
         assert_eq!(brief("", "", "", &[], &[], &[], " "), ""); assert_eq!(brief("q", "", "", &v(&["a"]), &[], &[], ""), "== QUESTION ==\nq\n\n== ALREADY DONE ==\n- a");
     }
+    /// Asks the real agy, which must have something left: cargo test another_account -- --ignored
+    #[test] #[ignore] fn another_account_is_noticed() { until(now() + 80000); assert!(empty().is_some()); assert!(!still_empty()); assert_eq!(empty(), None) }
     #[test] fn cannot_be_done() {
         for a in ["CANNOT: the site has no export.", "  **Cannot:** the site has no export.", "cannot : the site has no export.", "**CANNOT**: the site has no export.**"] { assert_eq!(cannot(a).as_deref(), Some("the site has no export."), "{a}") }
         for a in ["", "CANNOT", "CANNOT:", "Cannot find it, try the menu: File", "WHY: x\nCANNOT: y", "cannoté: x", "éééé", "1. Open X"] { assert_eq!(cannot(a), None, "{a}") }

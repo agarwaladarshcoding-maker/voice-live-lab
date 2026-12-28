@@ -498,7 +498,7 @@ impl Brain {
     }
     /// What to do when its own tries lead nowhere: a picture and Google, then Google Images, then an AI, then agy, and only then the user.
     fn climb(&mut self, question: &str) {
-        if self.more_speech() { return } self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); let l = self.habit.next(); self.log(&format!("stuck: next is {l:?}"));
+        if self.more_speech() { return } self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); let mut l = self.habit.next(); if crate::hidden::on() && std::env::var_os("ADA_AGY").is_some() { while l != Level::Agy && l != Level::User { l = self.habit.next() } } self.log(&format!("stuck: next is {l:?}"));
         let q = if question.trim().is_empty() { if self.habit.asked.is_empty() { String::new() } else { self.habit.asked.clone() } } else { question.trim().to_string() };
         match l {
             Level::Google if q.is_empty() => { self.habit.must = true; self.look_first() }
@@ -571,7 +571,7 @@ impl Brain {
     }
     /// The slow, strong helper (agy): only when everything else has failed, at most twice in a job. After that the user is asked.
     fn stuck(&mut self, q: String, ch: Vec<String>) {
-        if self.helps >= 2 || helper::empty().is_some() { if helper::empty().is_some() { self.log("the helper's limit is used up; not waiting for it") } let _ = ch; return self.give_up() }
+        let none = self.helps < 2 && helper::still_empty(); if stopped() { return } if self.helps >= 2 || none { if none { self.log("the helper's limit is used up; not waiting for it") } let _ = ch; return self.give_up() }
         self.helps += 1; self.advised = true; self.log(&format!("stuck: {q} Asking the helper")); ui(Ui::Ring(None)); ui(Ui::Working("Thinking harder".into()));
         let id = self.id * 10 + self.helps as u64; self.advice = Some((id, q, ch)); // each call for help has its own number
         // It may have thought of something already. Otherwise it answers next; if it does not, the user is asked.
@@ -696,7 +696,7 @@ impl Brain {
     // ---- the partner ----
     /// Starts agy when it is not running. It gets ready in the background; nothing waits for it.
     fn wake(&mut self) {
-        if crate::hidden::on() { return } // tests do not use up the user's limit at agy
+        if crate::hidden::on() && std::env::var_os("ADA_AGY").is_none() { return } // tests do not use up the user's limit at agy
         if self.partner.as_ref().is_some_and(|p| p.turns > 25 && self.thinking.is_none()) { self.partner = None } // a long talk makes it slow
         if self.partner.is_some() || self.rest.is_some_and(|t| Instant::now() < t) { return } self.epoch += 1; let (tx, e) = (self.tx.clone(), self.epoch);
         self.partner = Partner::start(move |a| { let _ = tx.send(Cmd::Thought(e, a)); }); self.thinking = self.partner.is_some().then_some(None); if self.partner.is_some() { self.log("partner starting") }
@@ -832,7 +832,7 @@ impl Brain {
         let new: Vec<String> = if now != was && s.url == url && matches!(what.as_str(), "hover" | "right click" | "click" | "click text") { s.items.iter().filter(|i| i.role != "text" && !labels.contains(&i.label)).map(|i| format!("{} \"{}\"", i.role, i.label.chars().take(50).collect::<String>())).collect() } else { vec![] };
         if !new.is_empty() && new.len() <= 12 { *note += &format!(" New on the screen: {}.", new.join(", ")) }
         let same = s.url == url; if still { let gone = self.done.pop(); *note = format!("That had NO effect: nothing on the screen has changed.{}", note.strip_prefix("Those steps were done.").unwrap_or(note)); if let Some(g) = gone { let g = format!("{g}: nothing changed"); if !self.failed.contains(&g) { self.failed.push(g) } } self.log(&format!("no effect: {what} {target}")) }
-        let stop = self.habit.step(broken, still, same, now); if broken || still { self.log(&format!("misses: {}", self.habit.misses())) } stop
+        let stop = self.habit.step(broken, still, same, now); if broken || still { self.log(&format!("misses: {}", self.habit.misses())) } stop || crate::hidden::on() && std::env::var_os("ADA_AGY").is_some() && self.helps == 0 && (broken || still) // a test of the helper asks it at the first miss
     }
 
     /// The talk key is down. The microphone is already on its way (talk.rs); what is said while the connection is still being made waits in the queue, nothing is lost.
