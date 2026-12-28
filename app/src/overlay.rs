@@ -58,7 +58,7 @@ unsafe fn pill(p: &mut Panel, s: &str, stop: bool) {
     if stop { let c = layer(class!(CALayer), g, r(w - 28.0, 6.0, 22.0, 22.0), 11.0); set(c, "backgroundColor", color(0xffffff, 1.0)); let q = layer(class!(CALayer), c, r(7.0, 7.0, 8.0, 8.0), 2.0); set(q, "backgroundColor", color(0x304f71, 1.0)); p.hits.push((r(x + w - 32.0, 50.0, 34.0, 38.0), Cmd::Stop)); }
 }
 unsafe fn ask(p: &mut Panel, q: &str, choices: &[String], risky: bool) {
-    let lines = (width(q, font(15.0, true)) / 270.0).ceil().clamp(1.0, 4.0); let qh = lines * 19.0 + 2.0; let n = choices.len() as f64;
+    let lines = q.lines().map(|l| (width(l, font(15.0, true)) / 270.0).ceil().max(1.0)).sum::<f64>().clamp(1.0, 12.0); let qh = lines * 19.0 + 2.0; let n = choices.len() as f64;
     let g = glass(p.root, r(35.0, 54.0, 310.0, 34.0 + qh + if risky { 38.0 } else { n * 43.0 - 7.0 } + 10.0), 20.0, risky);
     text(p, g, q, r(16.0, 18.0, 278.0, qh), 15.0, true, 0xffffff, true, true);
     for (i, c) in choices.iter().enumerate() {

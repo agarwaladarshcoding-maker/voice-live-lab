@@ -1,6 +1,6 @@
 """A pretend shop and a pretend bus-booking site, on this Mac only. Everything in it is made up; "Place order" and "Confirm booking" only print a line.
 store.py PORT [slow=MS] [out] [quiet] [offer] [dearer]
-slow: every page shows its frame first and the contents MS later. out: signed out. quiet: nothing says that it is loading. offer: app offer and advert in the way. dearer: the basket asks 200 more than the product page."""
+slow: every page shows its frame first and the contents MS later. out: signed out. guest: the basket works all the same. quiet: nothing says that it is loading. offer: app offer and advert in the way. dearer: the basket asks 200 more than the product page."""
 import html, http.server, json, sys, urllib.parse
 port = int(sys.argv[1]); flags = set(sys.argv[2:]); slow = next((int(f[5:]) for f in flags if f.startswith("slow=")), 0)
 def say(s): print("SITE " + s, flush=True)
@@ -70,11 +70,11 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == "/search": say("search " + u.query); return self.out(frame("Search - Nila Store", "list?" + u.query))
         if p.startswith("/p/") and p[3:] in GOODS: say("opened " + GOODS[p[3:]][0]); return self.out(frame(GOODS[p[3:]][0] + " - Nila Store", p[1:]))
         if p in ("/add", "/now"):
-            if signin: say("sent to sign-in"); return go("/signin")
+            if signin and "guest" not in flags: say("sent to sign-in"); return go("/signin")
             g = GOODS[q["id"]]
             if g[3] and q.get("size") not in g[3].split(): return go("/p/" + q["id"])
             basket.append((q["id"], q.get("size", ""))); say(f"basket: {g[0]}{', size ' + q['size'] if q.get('size') else ''}, {cost(basket[-1])}"); return go("/basket" if p == "/add" else "/checkout")
-        if p == "/basket": return go("/signin") if signin else self.out(frame("Basket - Nila Store", "basket"))
+        if p == "/basket": return go("/signin") if signin and "guest" not in flags else self.out(frame("Basket - Nila Store", "basket"))
         if p == "/checkout": say("checkout page"); return go("/signin") if signin else self.out(frame("Checkout - Nila Store", "checkout"))
         if p == "/order": say("ORDERED"); return self.out(frame("Thank you", "thanks"))
         if p == "/orders": return go("/signin") if signin else self.out(frame("My orders - Nila Store", "orders"))

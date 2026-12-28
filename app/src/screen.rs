@@ -2,17 +2,21 @@
 use crate::ffi::*;
 use std::{ptr, sync::atomic::{AtomicI32, Ordering::SeqCst}, time::Instant};
 
-pub struct Item { pub role: String, pub label: String, pub value: String, pub frame: CGRect, pub el: Ax }
+pub struct Item { pub role: String, pub label: String, pub value: String, pub frame: CGRect, pub el: Ax, /** Chosen (a size, a box); greyed out (sold out). */ pub on: bool, pub off: bool }
 pub struct Ax(pub CFTypeRef);
 impl Drop for Ax { fn drop(&mut self) { unsafe { CFRelease(self.0) } } }
 pub struct Screen { pub pid: i32, pub app: String, pub title: String, pub focused: String, pub items: Vec<Item>, pub cut: bool,
     /// The page in a browser, without the part after "?" (that can hold private things), and whether nothing is on it.
     pub url: String, pub blank: bool,
+    /// Why the page is not ready yet, and how many milliseconds that is worth waiting for. Nearly nothing on it: maybe only its frame is there.
+    pub busy: Option<(String, u64)>, pub thin: bool,
+    /// The lowest element within one page below the window, to scroll to.
+    pub below: Option<Ax>,
     /// Numbers are never reused: each new screen counts on from the last, so an old number can't mean a new button.
     pub base: usize }
 
 const MAX_ITEMS: usize = 90;
-const ATTRS: [&str; 9] = ["AXRole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXSubrole", "AXPlaceholderValue", "AXChildren"];
+const ATTRS: [&str; 10] = ["AXRole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXSubrole", "AXPlaceholderValue", "AXChildren", "AXEnabled"];
 
 pub fn attr(e: CFTypeRef, name: &str) -> Option<Ax> { unsafe {
     let k = cfstr(name); let mut v = ptr::null();
@@ -51,10 +55,11 @@ pub fn frame(e: CFTypeRef) -> Option<CGRect> { unsafe {
     let (p, s) = (attr(e, "AXPosition")?, attr(e, "AXSize")?); let mut f = CGRect::default();
     (AXValueGetValue(p.0, 1, &mut f.origin as *mut _ as _) != 0 && AXValueGetValue(s.0, 2, &mut f.size as *mut _ as _) != 0 && f.size.width > 0.0 && f.size.height > 0.0).then_some(f)
 }}
-/// What has the keyboard right now: "field", another role, or "" when the app doesn't say.
+/// What has the keyboard right now: "field", "secret" (a password), another role, or "" when the app doesn't say.
 pub fn focus(pid: i32) -> String { unsafe {
     let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.3);
-    let role = attr(ax.0, "AXFocusedUIElement").and_then(|e| attr(e.0, "AXRole")).map(|r| text(r.0)).unwrap_or_default();
+    let Some(e) = attr(ax.0, "AXFocusedUIElement") else { return String::new() }; if attr(e.0, "AXSubrole").is_some_and(|r| text(r.0) == "AXSecureTextField") { return "secret".into() }
+    let role = attr(e.0, "AXRole").map(|r| text(r.0)).unwrap_or_default();
     if matches!(role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField") { "field".into() } else { role }
 }}
 
@@ -88,10 +93,10 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
     // Browsers and Electron apps only build their tree when asked.
     let k = cfstr("AXManualAccessibility"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k);
     if ["Chrome", "Edge", "Brave", "Arc", "Vivaldi"].iter().any(|b| app.contains(b)) { let k = cfstr("AXEnhancedUserInterface"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); }
-    let empty = |app| Some((Screen { pid, app, title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: true, base: 0 }, false)); let mut hollow = false;
+    let empty = |app| Some((Screen { pid, app, blank: true, ..Screen::none() }, false)); let mut hollow = false;
     let Some(win) = window(ax.0) else { return empty(app) };
     let title = attr(win.0, "AXTitle").map(|t| clean(&text(t.0), 80)).unwrap_or_default();
-    let url = attr(win.0, "AXDocument").map(|t| page(&text(t.0))).unwrap_or_default(); let mut web: Option<CGRect> = None;
+    let url = attr(win.0, "AXDocument").map(|t| page(&text(t.0))).unwrap_or_default(); let mut web: Option<CGRect> = None; let (mut busy, mut below): (Option<(String, u64)>, Option<(f64, Ax)>) = (None, None);
     let focused_el = attr(ax.0, "AXFocusedUIElement");
     let names: Vec<CFTypeRef> = ATTRS.iter().map(|a| cfstr(a)).collect();
     let attrs = CFArrayCreate(ptr::null(), names.as_ptr(), names.len() as isize, &kCFTypeArrayCallBacks as *const _ as _);
@@ -105,10 +110,15 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
         let (role, sub) = (text(at(0)), text(at(6)));
         let mut f = CGRect::default();
         let framed = AXValueGetValue(at(4), 1, &mut f.origin as *mut _ as _) != 0 && AXValueGetValue(at(5), 2, &mut f.size as *mut _ as _) != 0;
-        if web.is_none() && role == "AXWebArea" && framed { web = Some(f) }
+        if web.is_none() && role == "AXWebArea" && framed { web = Some(f);
+            let is = |a: &str, want: bool| attr(e.0, a).is_some_and(|v| (CFEqual(v.0, kCFBooleanTrue) != 0) == want);
+            if is("AXLoaded", false) { busy = Some(("the page to load".into(), 20000)) } else if is("AXElementBusy", true) { busy = Some(("the page to finish".into(), 8000)) } }
+        if web.is_some() && busy.is_none() && matches!(role.as_str(), "AXBusyIndicator" | "AXProgressIndicator") && framed && f.size.width > 3.0 { busy = Some(("the page to finish".into(), 4000)) } // a turning wheel; some pages also draw ratings with it, so not for long
         if bounds.is_none() && framed { bounds = Some(f) }
         let visible = !framed || bounds.is_none_or(|b| f.origin.x < b.origin.x + b.size.width && f.origin.x + f.size.width > b.origin.x && f.origin.y < b.origin.y + b.size.height && f.origin.y + f.size.height > b.origin.y);
-        if framed && f.size.width > 0.0 && !visible { continue }
+        if framed && f.size.width > 0.0 && !visible {
+            if let (Some(_), Some(b)) = (web, bounds) { let (y, end) = (f.origin.y, b.origin.y + b.size.height); if y >= end && y + f.size.height < end + b.size.height * 0.85 && below.as_ref().is_none_or(|x| x.0 < y) { below = Some((y, Ax(CFRetain(e.0)))) } }
+            continue }
         let kind = match role.as_str() {
             "AXButton" | "AXMenuButton" | "AXPopUpButton" | "AXDisclosureTriangle" => "button", "AXLink" => "link", "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField" => "field",
             "AXCheckBox" | "AXSwitch" => "checkbox", "AXRadioButton" | "AXTab" => "tab", "AXSlider" => "slider", "AXRow" | "AXCell" | "AXMenuItem" => "row", "AXStaticText" => "text", "AXHeading" => "heading", _ => "" };
@@ -118,13 +128,17 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
             let mut label = [text(at(1)), text(at(2)), text(at(7))].into_iter().find(|s| !s.trim().is_empty()).unwrap_or_default();
             if label.is_empty() && matches!(kind, "text" | "heading") { label = raw.clone() }
             if label.is_empty() && kind != "field" && kind != "text" { let mut o = vec![]; child_text(e.0, 0, &mut o); label = o.join(", ") }
-            let value = if secret { "(hidden)".into() } else if matches!(kind, "field") { clean(&raw, 200) } else { String::new() };
+            let value = if secret { "(hidden)".into() } else if matches!(kind, "field") { clean(&raw, 200) } else if role == "AXPopUpButton" { clean(&raw, 60) } else { String::new() };
+            let v = at(3); let on = matches!(kind, "tab" | "checkbox") && !v.is_null() && (CFEqual(v, kCFBooleanTrue) != 0 || CFGetTypeID(v) == CFNumberGetTypeID() && { let mut n = 0i64; CFNumberGetValue(v, 4, &mut n as *mut _ as _); n == 1 });
+            let off = kind == "button" || kind == "tab" || kind == "checkbox"; let off = off && { let v = at(9); !v.is_null() && CFGetTypeID(v) == CFGetTypeID(kCFBooleanTrue) && CFEqual(v, kCFBooleanTrue) == 0 };
             let label = clean(&label, 90);
             let is_focus = focused_el.as_ref().is_some_and(|x| CFEqual(x.0, e.0) != 0);
             let twin = kind == "link" && items.last().is_some_and(|p: &Item| p.role == "link" && p.label == label);
             if twin { child_covered = true } else if !label.is_empty() || kind == "field" {
                 child_covered = matches!(kind, "row" | "link" | "button" | "heading") || covered;
-                items.push(Item { role: kind.into(), label, value, frame: f, el: Ax(CFRetain(e.0)) });
+                if web.is_some() && (busy.is_none()) && matches!(kind, "text" | "heading" | "button") && crate::shop::loading(&label) { busy = Some((format!("“{label}” to go away"), 20000)) }
+                if !url.is_empty() && web.is_none() && kind == "button" && matches!(label.as_str(), "Stop" | "Stop loading this page" | "Stop loading") { busy = Some(("the page to load".into(), 20000)) } // the reload button of the browser while it loads
+                items.push(Item { role: kind.into(), label, value, frame: f, el: Ax(CFRetain(e.0)), on, off });
                 if is_focus { focused = format!("{} \"{}\"", kind, items.last().map_or("", |i| i.label.as_str())) }
             }
         }
@@ -133,9 +147,10 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
         if CFGetTypeID(kids) == CFArrayGetTypeID() { for i in (0..CFArrayGetCount(kids)).rev() { stack.push((Ax(CFRetain(CFArrayGetValueAtIndex(kids, i))), child_covered)) } }
     }
     for n in names { CFRelease(n) } CFRelease(attrs);
-    let inside = |w: &CGRect| items.iter().filter(|i| { let (x, y) = (i.frame.origin.x + i.frame.size.width / 2.0, i.frame.origin.y + i.frame.size.height / 2.0); x > w.origin.x && x < w.origin.x + w.size.width && y > w.origin.y && y < w.origin.y + w.size.height }).count();
+    let within = |w: &CGRect, i: &Item| { let (x, y) = (i.frame.origin.x + i.frame.size.width / 2.0, i.frame.origin.y + i.frame.size.height / 2.0); x > w.origin.x && x < w.origin.x + w.size.width && y > w.origin.y && y < w.origin.y + w.size.height }; let inside = |w: &CGRect| items.iter().filter(|i| within(w, i)).count();
+    let thin = !cut && !url.is_empty() && web.as_ref().is_some_and(|w| { let p: Vec<&Item> = items.iter().filter(|i| within(w, i)).collect(); p.len() < 15 && !p.iter().any(|i| i.role == "heading" || i.role == "text" && i.label.chars().count() > 24) });
     let blank = items.is_empty() || !cut && !url.is_empty() && web.as_ref().is_none_or(|w| inside(w) == 0);
-    Some((Screen { pid, app, title, focused, items, cut, url, blank, base: 0 }, hollow))
+    Some((Screen { pid, app, title, focused, items, cut, url, blank, busy, thin, below: below.map(|b| b.1), base: 0 }, hollow))
 }}
 
 // ---- whole pages, tabs and menus ----
@@ -210,7 +225,12 @@ fn plays(s: &str) -> bool { s.lines().any(|l| l.contains("pid ") && ["Chrome", "
 /// A web address without its private part; empty for files and anything else.
 pub fn page(u: &str) -> String { if u.starts_with("http") { u.split(|c| c == '?' || c == '#').next().unwrap_or("").chars().take(150).collect() } else { String::new() } }
 
+/// Rolls the page down by nearly one window, by bringing a lower element into view: this needs no mouse over the page. False when nothing is known below.
+pub fn roll(s: &Screen) -> bool { s.below.as_ref().is_some_and(|b| unsafe { let k = cfstr("AXScrollToVisible"); let r = AXUIElementPerformAction(b.0, k); CFRelease(k); r == 0 }) }
 impl Screen {
+    pub fn none() -> Screen { Screen { pid: 0, app: String::new(), title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: false, busy: None, thin: false, below: None, base: 0 } }
+    pub fn labels(&self) -> impl Iterator<Item = (&str, &str)> { self.items.iter().map(|i| (i.role.as_str(), i.label.as_str())) }
+    pub fn site(&self) -> &str { self.url.split('/').nth(2).unwrap_or("") }
     /// The element with this number on the newest screen; None for a number from an older one.
     pub fn at(&self, n: &str) -> Option<&Item> { self.items.get(n.trim().parse::<usize>().ok()?.checked_sub(self.base + 1)?) }
     pub fn render(&self) -> String { self.render_from(self.base) }
@@ -220,7 +240,8 @@ impl Screen {
         if self.blank && !self.url.is_empty() { s += " THE PAGE IS BLANK." }
         for (i, x) in self.items.iter().enumerate() {
             s += &format!("\n{} {} \"{}\"", base + i + 1, x.role, x.label);
-            if x.role == "field" { s += &format!(" value=\"{}\"", x.value) }
+            if x.on { s += " (selected)" } if x.off { s += " (not available)" }
+            if x.role == "field" || !x.value.is_empty() { s += &format!(" value=\"{}\"", x.value) }
         }
         if self.items.is_empty() { s += "\n(nothing readable yet)" }
         if self.cut { s += "\n(more items not shown; scroll to see them)" }

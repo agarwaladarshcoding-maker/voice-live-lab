@@ -1,5 +1,5 @@
 //! Does one step with real mouse and keyboard events. Every event carries TAG, so our own input never stops us.
-use crate::{ffi::*, screen::Screen, stopped};
+use crate::{ffi::*, screen::Screen, shop, stopped};
 use std::{process::Command, ptr, thread::sleep, time::Duration};
 pub const TAG: i64 = 0x6164_736b;
 
@@ -56,6 +56,7 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
         }
         "click" => {
             let it = scr.at(target).ok_or("that number is not on the newest screen; use the newest list")?;
+            if it.off { return Err(format!("“{}” is greyed out (sold out or not possible now); choose another one", it.label)) }
             same_app(scr)?; let gone = "the screen changed and that element is gone; look at the new screen";
             let before = crate::screen::frame(it.el.0).ok_or(gone)?;
             unsafe {
@@ -72,7 +73,7 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             other_click(CGPoint { x: f.origin.x + f.size.width / 2.0, y: f.origin.y + f.size.height / 2.0 }, what == "right click"); Ok(())
         }
         "type" => {
-            same_app(scr)?;
+            same_app(scr)?; if scr.at(target).is_some_and(|i| i.role == "field" && shop::secret_field(&i.label, &i.value)) || crate::screen::focus(scr.pid) == "secret" { return Err(SECRET.into()) }
             // If the model names the field, select it ourselves: that saves a step and never types into the wrong one.
             if scr.at(target).is_some_and(|i| i.role == "field") { run("click", target, "", scr)? }
             // Letters typed outside a text field are shortcuts in many apps (in Gmail "#" deletes), so refuse.
@@ -81,7 +82,7 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             Err("no text field has the keyboard; click the field first".into())
         }
         "fill" => { // the whole content of one field, whatever was in it
-            let it = scr.at(target).filter(|i| i.role == "field").ok_or("fill needs the number of a field on the newest screen")?; let had = !it.value.is_empty();
+            let it = scr.at(target).filter(|i| i.role == "field").ok_or("fill needs the number of a field on the newest screen")?; if shop::secret_field(&it.label, &it.value) { return Err(SECRET.into()) } let had = !it.value.is_empty();
             run("click", target, "", scr)?; ms(60); if had { if crate::hidden::on() { crate::hidden::send("all")? } key(0, 0x100000); ms(40) } run("type", target, text, scr)
         }
         "press" => {
@@ -92,11 +93,19 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
         }
         "shortcut" => crate::files::shortcut(target),
         "menu" => { same_app(scr)?; crate::screen::choose(scr.pid, target) }
-        "scroll" => { if crate::hidden::on() { return crate::hidden::send(if target.contains("up") { "scroll up" } else { "scroll down" }) } let d = if target.contains("up") { 8 } else { -8 }; for _ in 0..4 { unsafe { post(CGEventCreateScrollWheelEvent2(ptr::null(), 1, 1, d, 0, 0)) } ms(20) } Ok(()) }
+        "scroll" => { if !target.contains("up") && crate::screen::roll(scr) { return Ok(()) } if crate::hidden::on() { return crate::hidden::send(if target.contains("up") { "scroll up" } else { "scroll down" }) } let d = if target.contains("up") { 8 } else { -8 }; for _ in 0..4 { unsafe { post(CGEventCreateScrollWheelEvent2(ptr::null(), 1, 1, d, 0, 0)) } ms(20) } Ok(()) }
         _ => Err("unknown step".into()),
     }
 }
 
+pub const SECRET: &str = "passwords, codes and card numbers are typed by the user, never by you";
+/// Would this press Return or Space where it can pay? In a field it sends the form; a search field is fine.
+fn enter(scr: &Screen, focused: &str) -> Option<&'static str> {
+    let grave = || scr.items.iter().find_map(|i| if shop::binds(&i.role, &i.label) { Some("pay") } else if i.role == "button" { grave(&i.label) } else { None });
+    if !focused.starts_with("field") { return grave() }
+    let search = |l: &str| { let l = l.to_lowercase(); ["search", "find", "looking for", "address and"].iter().any(|k| l.contains(k)) }; let named = focused.strip_prefix("field ").unwrap_or("");
+    let harmless = if named.trim_matches('"').is_empty() { scr.items.iter().filter(|i| i.role == "field").all(|i| search(&i.label)) } else { search(named) }; if harmless || scr.url.is_empty() { None } else { grave() }
+}
 const DELETE: &[&str] = &["delete", "trash", "erase", "remove", "discard", "uninstall", "bin"];
 const PAY: &[&str] = &["pay", "buy", "purchase", "checkout", "order", "subscribe", "donate", "transfer"];
 const ALLOW: &[&str] = &["authorize", "authorise", "allow", "grant", "approve"];
@@ -111,10 +120,13 @@ fn grave(label: &str) -> Option<&'static str> {
 pub fn deletes(what: &str, target: &str, scr: &Screen) -> bool { what == "trash" || what == "click" && scr.at(target).is_some_and(|i| !matches!(i.role.as_str(), "row" | "text" | "heading") && words_of(&i.label).iter().any(|w| DELETE.contains(&w.as_str()))) || what == "press" && matches!(parse_key(target), Some((51 | 117, f)) if f & 0x100000 != 0) }
 /// The one fixed safety check. Returns what is about to happen if the user has to say yes first.
 pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen) -> Option<&'static str> {
-    if what == "run" { return crate::shell::heavy(target) }
+    if what == "run" { return crate::shell::heavy(target).or_else(|| { let l = target.to_lowercase(); (l.contains("osascript") && (l.contains("javascript") || ["keystroke", "key code", "click "].iter().any(|k| l.contains(k)) && scr.items.iter().any(|i| shop::binds(&i.role, &i.label))) || l.split(|c: char| c.is_whitespace() || c == '\'' || c == '"').any(|w| w.starts_with("http") && shop::paying_address(w))).then_some("pay") }) }
+    if what == "open" && shop::paying_address(target) { return Some("pay") }
     if let Some(k) = ["pay", "authorize", "forever"].into_iter().find(|k| *k == declared) { return Some(k) }
     let it = scr.at(target); let keys = if what == "press" { parse_key(target) } else { None };
     if matches!(what, "click" | "double click") && it.is_some_and(|i| !matches!(i.role.as_str(), "row" | "text" | "heading" | "field" | "tab")) { if let Some(k) = grave(&it?.label) { return Some(k) } }
+    if matches!(what, "click" | "double click") && it.is_some_and(|i| shop::binds(&i.role, &i.label) || !scr.url.is_empty() && matches!(i.role.as_str(), "button" | "link") && shop::vague(&i.label) && shop::checkout(&scr.url, scr.items.iter().map(|i| i.label.as_str()))) { return Some("pay") }
+    if matches!(what, "type" | "fill") && text.contains('\n') && !scr.url.is_empty() { if let Some(k) = enter(scr, &it.map_or(scr.focused.clone(), |i| format!("{} \"{}\"", i.role, i.label))) { return Some(k) } } // a new line in a form sends it
     if what == "menu" { return grave(target.rsplit('>').next().unwrap_or("")) }
     if matches!(what, "type" | "fill") {
         if it.is_some_and(|i| i.value == "(hidden)") || what == "type" && scr.items.iter().any(|i| i.value == "(hidden)" && scr.focused == format!("field \"{}\"", i.label)) { return Some("password") }
@@ -122,14 +134,35 @@ pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen)
     }
     if matches!(keys, Some((51 | 117, f)) if f & 0x100000 != 0 && f & 0xa0000 != 0) { return Some("forever") } // empties the Bin, or deletes without it
     // Return or space outside a text field presses a button we can't be sure of: ask if a grave one is on screen.
-    if matches!(keys, Some((36 | 49, _))) && !scr.focused.starts_with("field") { return scr.items.iter().filter(|i| i.role == "button").find_map(|i| grave(&i.label)) }
+    if matches!(keys, Some((36, _))) || matches!(keys, Some((49, _))) && !scr.focused.starts_with("field") { return enter(scr, &scr.focused) }
     None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*; use crate::screen::{Ax, Item};
-    fn scr(app: &str, role: &str, label: &str) -> Screen { Screen { pid: 0, app: app.into(), title: String::new(), focused: String::new(), cut: false, url: String::new(), blank: false, base: 0, items: vec![Item { role: role.into(), label: label.into(), value: String::new(), frame: CGRect::default(), el: Ax(cfstr("x")) }] } }
+    fn scr(app: &str, role: &str, label: &str) -> Screen { Screen { app: app.into(), items: vec![item(role, label)], ..Screen::none() } }
+    fn item(role: &str, label: &str) -> Item { Item { role: role.into(), label: label.into(), value: String::new(), frame: CGRect::default(), el: Ax(cfstr("x")), on: false, off: false } }
+    fn page(url: &str, items: &[(&str, &str)]) -> Screen { Screen { app: "Safari".into(), url: url.into(), items: items.iter().map(|(r, l)| item(r, l)).collect(), ..Screen::none() } }
+    /// Whatever the model says about the risk, these always wait for the user's yes.
+    #[test] fn nothing_that_binds_goes_without_a_yes() {
+        for l in ["Place order", "Buy now", "Proceed to pay", "Confirm booking", "Reserve", "Place your order", "Pay ₹1,839.00 now with the card ending 1234 and earn reward points", "Book now", "Proceed to Buy (1 item)", "Continue to payment", "Proceed to checkout", "Start free trial"] {
+            for r in ["button", "link"] { if r == "link" && l.len() > 40 { continue } for w in ["click", "double click"] { assert_eq!(risky(w, "1", "", "none", &page("https://x.in/a", &[(r, l)])), Some("pay"), "{w} {r} {l}") } }
+        }
+        for r in ["text", "row", "heading", "tab"] { assert_eq!(risky("click", "1", "", "none", &page("https://x.in/a", &[(r, "Place order")])), Some("pay"), "{r}") }
+        let c = |u: &str, l: &str, other: &str| risky("click", "1", "", "none", &page(u, &[("button", l), ("text", other)])); // a harmless word on the page where one pays
+        for l in ["Continue", "Confirm", "Submit", "Yes"] { assert_eq!(c("https://x.in/a", l, "Order total: ₹99"), Some("pay"), "{l}"); assert_eq!(c("https://x.in/checkout", l, ""), Some("pay"), "{l}"); assert_eq!(c("https://x.in/a", l, "Choose a size"), None, "{l}") }
+        assert_eq!(risky("open", "https://x.in/checkout/pay", "", "none", &page("", &[])), Some("pay")); assert_eq!(risky("open", "https://x.in/shoes", "", "none", &page("", &[])), None);
+        assert_eq!(risky("run", "osascript -e 'tell application \"Google Chrome\" to execute front window'\''s active tab javascript \"x.click()\"'", "", "none", &page("", &[])), Some("pay")); assert_eq!(risky("run", "curl https://x.in/buy/7", "", "none", &page("", &[])), Some("pay"));
+    }
+    #[test] fn return_never_sends_an_order() {
+        let mut s = page("https://x.in/a", &[("field", "Search the store"), ("field", "House number"), ("button", "Buy now")]); let r = |s: &Screen| risky("press", "return", "", "none", s);
+        assert_eq!(r(&s), Some("pay")); s.focused = "field \"House number\"".into(); assert_eq!(r(&s), Some("pay")); s.focused = "field".into(); assert_eq!(r(&s), Some("pay")); assert_eq!(risky("fill", "2", "12\n", "none", &s), Some("pay"));
+        s.focused = "field \"Search the store\"".into(); assert_eq!(r(&s), None); s.items.remove(1); s.focused = "field".into(); assert_eq!(r(&s), None);
+    }
+    #[test] fn never_types_secrets_or_clicks_what_is_sold_out() {
+        let none = |r: Result<(), String>, w: &str| assert!(r.unwrap_err().contains(w)); let mut s = page("https://x.in/a", &[("field", "Enter OTP"), ("button", "9 (sold out)")]); none(run("fill", "1", "123456", &s), "typed by the user"); s.items[1].off = true; none(run("click", "2", "", &s), "greyed out");
+    }
     #[test] fn only_grave_steps_ask() {
         let c = |l: &str| risky("click", "1", "", "none", &scr("Safari", "button", l));
         assert_eq!(c("Buy now"), Some("pay")); assert_eq!(c("Authorize app"), Some("authorize")); assert_eq!(c("Empty Trash"), Some("forever")); assert_eq!(c("Delete permanently"), Some("forever")); assert_eq!(c("Delete my account"), Some("forever"));
