@@ -1,5 +1,4 @@
 //! Pictures of the screen, a window or one part of it, and the words in them, read on this Mac.
-#![allow(dead_code)]
 use crate::ffi::*;
 use objc2::{class, msg_send, rc::{autoreleasepool, Retained}, runtime::AnyObject};
 use objc2_foundation::{NSRect, NSString};
@@ -31,6 +30,7 @@ fn front() -> Option<(i64, CGRect)> { unsafe {
         let d = CFArrayGetValueAtIndex(info, i); if num(get(d, "kCGWindowLayer")) != 0 || num(get(d, "kCGWindowOwnerPID")) == me { continue }
         let b = get(d, "kCGWindowBounds"); let mut f = CGRect::default();
         if b.is_null() || !CGRectMakeWithDictionaryRepresentation(b, &mut f) || f.size.width < 40.0 || f.size.height < 40.0 { continue }
+        if overlap(f, display(Some(f))).size.width < 1.0 { continue } // parked off every screen: the user can't see it
         out = Some((num(get(d, "kCGWindowNumber")), f)); break;
     }
     CFRelease(info); out
@@ -81,6 +81,8 @@ pub fn shot(what: &str) -> Result<Shot, String> {
     Ok(s)
 }
 
+/// The first reading by a newly installed app can take half a minute while macOS prepares it, so one picture is read at the start.
+pub fn warm() { std::thread::spawn(|| if let Some(f) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/AppIcon.icns"))).filter(|f| f.is_file()) { let t = std::time::Instant::now(); let _ = read(&Shot { file: f.to_string_lossy().into_owned(), area: rect(0.0, 0.0, 1.0, 1.0) }); eprintln!("reading pictures is ready after {} ms", t.elapsed().as_millis()) }); }
 pub fn read(s: &Shot) -> Result<Vec<Line>, String> {
     if !Path::new(&s.file).is_file() { return Err("the picture is gone".into()) }
     autoreleasepool(|_| unsafe { recognise(s) }).map(in_order).ok_or_else(|| "the words in the picture could not be read".into())

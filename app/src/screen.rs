@@ -5,7 +5,7 @@ use std::{ptr, sync::atomic::{AtomicI32, Ordering::SeqCst}, time::Instant};
 pub struct Item { pub role: String, pub label: String, pub value: String, pub frame: CGRect, pub el: Ax, /** Chosen (a size, a box); greyed out (sold out). */ pub on: bool, pub off: bool }
 pub struct Ax(pub CFTypeRef);
 impl Drop for Ax { fn drop(&mut self) { unsafe { CFRelease(self.0) } } }
-pub struct Screen { pub pid: i32, pub app: String, pub title: String, pub focused: String, pub items: Vec<Item>, pub cut: bool,
+pub struct Screen { pub pid: i32, pub app: String, pub title: String, pub focused: String, pub items: Vec<Item>, pub cut: bool, pub gap: Option<(usize, usize)>,
     /// The page in a browser, without the part after "?" (that can hold private things), and whether nothing is on it.
     pub url: String, pub blank: bool,
     /// Why the page is not ready yet, and how many milliseconds that is worth waiting for. Nearly nothing on it: maybe only its frame is there.
@@ -16,6 +16,8 @@ pub struct Screen { pub pid: i32, pub app: String, pub title: String, pub focuse
     pub base: usize }
 
 const MAX_ITEMS: usize = 90;
+/// How many are read, so that the end of a long window is known too: the newest message stands there.
+const READ_ITEMS: usize = 300;
 const ATTRS: [&str; 10] = ["AXRole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXSubrole", "AXPlaceholderValue", "AXChildren", "AXEnabled"];
 
 pub fn attr(e: CFTypeRef, name: &str) -> Option<Ax> { unsafe {
@@ -41,18 +43,6 @@ fn front_window() -> Option<(i32, String, i64)> { unsafe {
     CFRelease(info); out
 }}
 
-/// Takes a picture of the front window. The first time macOS asks the user for permission.
-pub fn picture() -> Result<String, String> {
-    if !unsafe { CGPreflightScreenCaptureAccess() } { unsafe { CGRequestScreenCaptureAccess(); } return Err("the user has not allowed pictures of the screen yet (System Settings > Privacy & Security > Screen & System Audio Recording > Adaskive)".into()) }
-    let id = front_window().ok_or("no window is open")?.2;
-    let n = { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); N.fetch_add(1, SeqCst) };
-    let dir = std::env::temp_dir().join(format!("adaskive-pic-{}-{n}", std::process::id()));
-    { use std::os::unix::fs::DirBuilderExt; let _ = std::fs::remove_dir_all(&dir); std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|_| "the picture could not be saved".to_string())?; }
-    let f = dir.join("shot.jpg").to_string_lossy().into_owned();
-    let ok = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-t", "jpg", &format!("-l{id}"), &f]).status().is_ok_and(|s| s.success()) && std::path::Path::new(&f).is_file();
-    if !ok { let _ = std::fs::remove_dir_all(&dir); return Err("the picture could not be taken".into()) }
-    let _ = std::process::Command::new("/usr/bin/sips").args(["-Z", "1400", &f]).output(); Ok(f)
-}
 /// Brings an app back to the front.
 pub fn activate(pid: i32) { if crate::hidden::on() { return } unsafe { let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.5); let k = cfstr("AXFrontmost"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); } }
 /// What an element is called right now; a button may have become another one since we looked.
@@ -99,6 +89,8 @@ unsafe fn window(ax: CFTypeRef) -> Option<Ax> { attr(ax, "AXFocusedWindow").or_e
 const PAGE_KEEPS: usize = 60;
 /// How many of the overlay's and of the page's items are kept.
 fn shares(over: usize, page: usize) -> (usize, usize) { let o = over.min((MAX_ITEMS - page.min(MAX_ITEMS)).max(MAX_ITEMS - PAGE_KEEPS)); (o, page.min(MAX_ITEMS - o)) }
+/// Of `n` things with room for `room`, how many are kept from the start and from the end.
+fn ends(n: usize, room: usize) -> (usize, usize) { if n <= room { (n, 0) } else { (room - room / 2, room / 2) } }
 /// Is this an open menu or dialog? An ordinary list never is: a whole page can be one.
 fn on_top(role: &str, sub: &str) -> bool { matches!(role, "AXMenu" | "AXPopover" | "AXSheet" | "AXDialog" | "AXListBox") || matches!(sub, "AXApplicationDialog" | "AXDialog" | "AXApplicationAlertDialog") }
 pub fn string_of(e: CFTypeRef, name: &str) -> Option<String> { attr(e, name).map(|v| text(v.0)).filter(|s| !s.is_empty()) }
@@ -208,7 +200,7 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
     while let Some((e, covered)) = stack.pop() {
         if !over && same(&open, e.0) { continue }
         seen += 1;
-        if items.len() >= MAX_ITEMS || seen > 4000 || t.elapsed().as_millis() > if over { 300 } else { 700 } { cut = true; break }
+        if items.len() >= if over { MAX_ITEMS } else { READ_ITEMS } || seen > 4000 || t.elapsed().as_millis() > if over { 300 } else { 700 } { cut = true; break }
         let mut v = ptr::null(); if AXUIElementCopyMultipleAttributeValues(e.0, attrs, 0, &mut v) != 0 || v.is_null() { continue }
         let v = Ax(v); let at = |i| CFArrayGetValueAtIndex(v.0, i);
         let (role, sub) = (text(at(0)), text(at(6)));
@@ -254,11 +246,11 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
     }
     }
     for n in names { CFRelease(n) } CFRelease(attrs);
-    let (o, p) = shares(items.len(), page_items.len()); cut |= o < items.len() || p < page_items.len(); items.truncate(o); items.extend(page_items.into_iter().take(p));
+    let (o, p) = shares(items.len(), page_items.len()); cut |= o < items.len() || p < page_items.len(); items.truncate(o); let n = page_items.len(); let (head, tail) = ends(n, p); let gap = (n > head + tail).then(|| (items.len() + head, n - head - tail)); items.extend(page_items.into_iter().enumerate().filter(|(i, _)| *i < head || *i >= n - tail).map(|x| x.1));
     let within = |w: &CGRect, i: &Item| { let (x, y) = (i.frame.origin.x + i.frame.size.width / 2.0, i.frame.origin.y + i.frame.size.height / 2.0); x > w.origin.x && x < w.origin.x + w.size.width && y > w.origin.y && y < w.origin.y + w.size.height }; let inside = |w: &CGRect| items.iter().filter(|i| within(w, i)).count();
     let thin = !cut && !url.is_empty() && web.as_ref().is_some_and(|w| { let p: Vec<&Item> = items.iter().filter(|i| within(w, i)).collect(); p.len() < 15 && !p.iter().any(|i| i.role == "heading" || i.role == "text" && i.label.chars().count() > 24) });
     let blank = items.is_empty() || !cut && !url.is_empty() && web.as_ref().is_none_or(|w| inside(w) == 0);
-    Some((Screen { pid, app, title, focused, items, cut, url, blank, busy, thin, below: below.map(|b| b.1), base: 0 }, hollow))
+    Some((Screen { pid, app, title, focused, items, cut, gap, url, blank, busy, thin, below: below.map(|b| b.1), base: 0 }, hollow))
 }}
 
 // ---- whole pages, tabs and menus ----
@@ -338,7 +330,7 @@ pub fn page(u: &str) -> String { if u.starts_with("http") { u.split(|c| c == '?'
 /// Rolls the page down by nearly one window, by bringing a lower element into view: this needs no mouse over the page. False when nothing is known below.
 pub fn roll(s: &Screen) -> bool { s.below.as_ref().is_some_and(|b| unsafe { let k = cfstr("AXScrollToVisible"); let r = AXUIElementPerformAction(b.0, k); CFRelease(k); r == 0 }) }
 impl Screen {
-    pub fn none() -> Screen { Screen { pid: 0, app: String::new(), title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: false, busy: None, thin: false, below: None, base: 0 } }
+    pub fn none() -> Screen { Screen { pid: 0, app: String::new(), title: String::new(), focused: String::new(), items: vec![], cut: false, gap: None, url: String::new(), blank: false, busy: None, thin: false, below: None, base: 0 } }
     pub fn labels(&self) -> impl Iterator<Item = (&str, &str)> { self.items.iter().map(|i| (i.role.as_str(), i.label.as_str())) }
     pub fn site(&self) -> &str { self.url.split('/').nth(2).unwrap_or("") }
     /// The element with this number on the newest screen; None for a number from an older one.
@@ -349,12 +341,14 @@ impl Screen {
         if !self.url.is_empty() { s += &format!(" Page: {}.", self.url) }
         if self.blank && !self.url.is_empty() { s += " THE PAGE IS BLANK." }
         for (i, x) in self.items.iter().enumerate() {
+            if let Some((_, n)) = self.gap.filter(|g| g.0 == i) { s += &format!("\n(… {n} more things stand here, not shown; look_up with where = this window reads all the text …)") }
             s += &format!("\n{} {} \"{}\"", base + i + 1, x.role, x.label);
             if x.on { s += " (selected)" } if x.off { s += " (not available)" }
             if x.role == "field" || !x.value.is_empty() { s += &format!(" value=\"{}\"", x.value) }
+            if x.role == "button" && !x.value.is_empty() { s += " (a drop-down: do = select, text = the option you want)" }
         }
         if self.items.is_empty() { s += "\n(nothing readable yet)" }
-        if self.cut { s += "\n(more items not shown; scroll to see them)" }
+        if self.cut && self.gap.is_none() { s += "\n(more items not shown; scroll to see them)" }
         s
     }
 }
@@ -367,6 +361,7 @@ mod tests { use super::*;
     #[test] fn menu_commands_by_name() { let n = ["File > Export…", "File > Share > Mail", "Edit > Copy", "View > Copy"]; assert_eq!(pick(&n, "file > export"), Ok(0)); assert_eq!(pick(&n, "Mail"), Ok(1)); assert!(pick(&n, "Copy").is_err()); assert!(pick(&n, "Nope").is_err()) }
     #[test] fn open_menus_never_crowd_out_the_page() {
         assert_eq!(shares(0, 90), (0, 90)); assert_eq!(shares(0, 7), (0, 7)); assert_eq!(shares(12, 90), (12, 78)); assert_eq!(shares(90, 90), (30, 60)); assert_eq!(shares(80, 10), (80, 10)); assert_eq!(shares(90, 0), (90, 0)); assert_eq!(shares(50, 45), (45, 45));
+        assert_eq!(ends(90, 90), (90, 0)); assert_eq!(ends(99, 90), (45, 45)); assert_eq!(ends(300, 61), (31, 30)); assert_eq!(ends(5, 0), (0, 0));
         for (o, p) in [(0, 0), (31, 59), (200, 200), (45, 61)] { let (a, b) = shares(o, p); assert!(a + b <= MAX_ITEMS && b >= p.min(PAGE_KEEPS), "{o} {p}") }
     }
     #[test] fn an_ordinary_list_is_no_menu() {

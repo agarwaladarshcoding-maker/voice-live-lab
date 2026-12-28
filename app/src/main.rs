@@ -83,7 +83,7 @@ fn main() {
         if let Some(d) = opt("--demo") { demo(d); let _: () = msg_send![app, run]; return }
         let testing = opt("--text").is_some() || opt("--pcm").is_some();
         DRY.store(args.iter().any(|a| a == "--dry"), SeqCst); DEAF.store(opt("--text").is_some() || opt("--pcm").is_some(), SeqCst); let on = watch(); if !on && testing { eprintln!("cannot watch the keyboard, so stopping would not work; not starting"); std::process::exit(1) }
-        if !testing { window::setup(); if !on { window::show() } }
+        if !testing { see::warm(); window::setup(); if !on { window::show() } }
         if !on { std::thread::spawn(|| while TAP.load(SeqCst).is_null() { std::thread::sleep(std::time::Duration::from_secs(1)); on_main(|| if watch() { ui(Ui::Hint("Hold right ⌥ to talk".into())) }) }); }
         let cfg = brain::Cfg { only: opt("--only"), text: opt("--text"), pcm: opt("--pcm"), dry: args.iter().any(|a| a == "--dry") };
         // Practice with the real microphone and no hand on the key: --hold 2000 presses it for 2 s.

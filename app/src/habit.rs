@@ -41,7 +41,7 @@ impl Habit {
     pub fn tried(&self) -> &'static str { match self.helped { 0 => "", 1 => "Google", 2 => "Google and Google Images", 3 => "Google, Google Images and an AI", _ => "Google, Google Images, an AI and the helper" } }
 }
 /// It says that it cannot do it. Then it must have looked up how first.
-pub fn gives_up(answer: &str) -> bool { let l = format!(" {} ", answer.to_lowercase().replace('’', "'")); ["couldn't", "could not", "can't ", "cannot", "unable to", "not able to", "not possible", "don't know how", "no way to", "wasn't able", "was not able", "doesn't support", "does not support"].iter().any(|k| l.contains(k)) }
+pub fn gives_up(answer: &str) -> bool { let l = format!(" {} ", answer.split("<ctrl").next().unwrap_or("").to_lowercase().replace('’', "'")); ["couldn't", "could not", "can't ", "cannot", "unable to", "not able to", "not possible", "don't know how", "no way to", "wasn't able", "was not able", "doesn't support", "does not support"].iter().any(|k| l.contains(k)) }
 
 #[cfg(test)]
 mod tests { use super::*;

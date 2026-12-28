@@ -80,7 +80,7 @@ fn choice(options: &[&str], want: &str) -> Option<usize> {
 fn select(number: &str, want: &str, scr: &Screen) -> Result<(), String> {
     let it = scr.at(number).ok_or("select needs the number of a drop-down on the newest screen")?;
     if it.off { return Err(format!("“{}” is greyed out; choose another one", it.label)) }
-    let want = norm(want); if want.is_empty() { return Err("select needs the words of the option in text".into()) }
+    let want = norm(want); if want.is_empty() { return Err(format!("this step had no text, so nothing was chosen. Send it again complete, like {{\"do\": \"select\", \"target\": \"{}\", \"text\": \"the option you want, such as 1 hour\", \"risk\": \"none\"}}", number.trim())) }
     same_app(scr)?;
     if crate::hidden::on() { let p = centre(place(scr, number, 400.0)?); return crate::hidden::send(&format!("select {} {} {want}", p.x, p.y)) }
     let el = it.el.0; let value = || crate::screen::string_of(el, "AXValue"); let expanded = || crate::screen::truth(el, "AXExpanded");
