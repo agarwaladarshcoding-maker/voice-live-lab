@@ -77,6 +77,8 @@ pub fn profile(role: &str, label: &str) -> bool { matches!(role, "link" | "butto
 pub fn own_job(said: &str) -> bool { wants_all(said) || words(said).iter().any(|x| matches!(x.as_str(), "my" | "basket" | "cart" | "orders" | "bookings" | "tickets" | "wishlist")) }
 /// Only the basket was asked for, so the way to the till is not taken.
 pub fn only_basket(said: &str) -> bool { let w = words(said); !wants_all(said) && !w.iter().any(|x| matches!(x.as_str(), "checkout" | "pay")) && !has_words(&w, "check out") }
+/// Words about what comes next ("I'll check the next pair") are not a result.
+pub fn promise(say: &str) -> bool { let l = format!(" {} ", words(say).join(" ")); [" i ll ", " i will ", " let me ", " i am going to ", " i m going to ", " i need to "].iter().any(|p| l.contains(p)) && !say.trim_end().ends_with('?') && !l.contains(" if you ") && !l.contains(" let me know ") }
 /// Did they ask for the basket in so many words? Then a button that buys at once is not a way to do it.
 pub fn basket_wanted(said: &str) -> bool { only_basket(said) && words(said).iter().any(|x| matches!(x.as_str(), "basket" | "cart" | "bag" | "trolley")) }
 /// Does the user want it bought or booked, not only put aside?
@@ -149,7 +151,7 @@ pub struct Deal { pub item: String, pub price: String, pub size: String, pub dat
     /// Something was put into a basket or taken for a booking; whether the model was told about a difference; the question the user said yes to.
     pub taken: bool, pub told: bool, /** The job came to a step that belongs to one person. */ pub mine: bool, pub asked: String, /** Everything this job has put into the basket. */ pub basket: Vec<String>, pub pushed: bool, /** The model was sent once to find out who is signed in. */ pub who: bool,
     /// The site and its account; whether the user wants to go on without one; what the page was still doing when we stopped waiting; the last page that stayed nearly empty.
-    pub account: (String, Account), /** Prices read from lists; the page they were last read from; how often the app went to look at a cheaper one. */ pub seen: Vec<Seen>, pub read: String, pub cheaper: u8, pub guest: bool, pub slow: String, pub thin: String, /** An address that never matches its page, so it is no sign of waiting. */ pub odd: String }
+    pub account: (String, Account), /** Prices read from lists; the page they were last read from; how often the app went to look at a cheaper one. */ pub seen: Vec<Seen>, pub read: String, pub cheaper: u8, /** It was told once to do what it only announced. */ pub nudged: bool, pub guest: bool, pub slow: String, pub thin: String, /** An address that never matches its page, so it is no sign of waiting. */ pub odd: String }
 fn put(a: &mut String, v: &serde_json::Value) -> bool { match v.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none") && !s.eq_ignore_ascii_case("unknown") && *a != **s) { Some(s) => { *a = s.chars().take(120).collect(); true } None => false } }
 impl Deal {
     /// Takes over what the model writes down. True when something is new.
@@ -262,6 +264,7 @@ mod tests { use super::*;
         assert!(only_basket("Put the shoes into my basket")); assert!(!only_basket("Put it into the basket and go to checkout")); assert!(!only_basket("Buy the shoes")); assert!(wants_all("Book me a bus")); assert!(!wants_all("Put it into the basket")); assert!(!wants_all("fill the cart but do not order"));
         let mut d = Deal::default(); d.note(&serde_json::json!({"item": "Kora shoes", "price": "₹1,839"})); assert!(d.wrong("", &l(&["Kora shoes ₹1,799", "Order total: ₹1,839"])).is_empty()); // it noted the total
     }
+    #[test] fn a_promise_is_no_answer() { for s in ["Since size 9 is sold out, I'll check the next cheapest pair.", "Let me open the basket.", "I will look for another one."] { assert!(promise(s), "{s}") } for s in ["It is in the basket.", "Shall I look for another one? I will wait.  Yes?", "The basket is ready. Let me know if you want more.", "He will be there at six."] { assert!(!promise(s), "{s}") } }
     #[test] fn buy_now_is_no_way_into_the_basket() { for s in ["Put the black Kora running shoes in size 8 into my basket", "Add the lamp to my cart"] { assert!(basket_wanted(s), "{s}") } for s in ["Buy the lamp", "Add it to the cart and check out", "Put it in the basket and order it", "Recharge my phone with 299"] { assert!(!basket_wanted(s), "{s}") } }
     #[test] fn a_cheaper_one_is_not_passed_over() {
         let said = "Find running shoes under 2000 rupees in size 9 and put the cheapest pair into the basket"; let link = |n: &str, u: &str| (n.to_string(), format!("https://x.in/p/{u}"));

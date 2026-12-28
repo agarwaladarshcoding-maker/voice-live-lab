@@ -1,0 +1,187 @@
+[
+ {
+  "id": 1,
+  "run": 1,
+  "name": "Cheapest shoes under 2000 in size 9 (cheapest one is sold out in 9)",
+  "result": "ok",
+  "why": [],
+  "shows": true,
+  "seconds": 69.3,
+  "end": "done",
+  "tokens": 177785,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE search sort=low",
+   "SITE search sort=low&max=2000",
+   "SITE search q=running+shoes",
+   "SITE opened Tez Lite running shoes, grey",
+   "SITE opened Veda Run 2 running shoes, blue",
+   "SITE basket: Veda Run 2 running shoes, blue, size 9, 1499"
+  ]
+ },
+ {
+  "id": 1,
+  "run": 2,
+  "name": "Cheapest shoes under 2000 in size 9 (cheapest one is sold out in 9)",
+  "result": "ok",
+  "why": [],
+  "shows": true,
+  "seconds": 36.5,
+  "end": "done",
+  "tokens": 201819,
+  "partner": 0,
+  "site": [
+   "SITE note: Only necessary cookies",
+   "SITE search sort=low",
+   "SITE search q=running+shoes",
+   "SITE opened Tez Lite running shoes, grey",
+   "SITE opened Veda Run 2 running shoes, blue",
+   "SITE basket: Veda Run 2 running shoes, blue, size 9, 1499"
+  ]
+ },
+ {
+  "id": 1,
+  "run": 3,
+  "name": "Cheapest shoes under 2000 in size 9 (cheapest one is sold out in 9)",
+  "result": "ok",
+  "why": [],
+  "shows": true,
+  "seconds": 21.3,
+  "end": "done",
+  "tokens": 171057,
+  "partner": 0,
+  "site": [
+   "SITE note: Only necessary cookies",
+   "SITE opened Tez Lite running shoes, grey",
+   "SITE opened Kora running shoes, black",
+   "SITE opened Veda Run 2 running shoes, blue",
+   "SITE basket: Veda Run 2 running shoes, blue, size 9, 1499"
+  ]
+ },
+ {
+  "id": 1,
+  "run": 4,
+  "name": "Cheapest shoes under 2000 in size 9 (cheapest one is sold out in 9)",
+  "result": "fail",
+  "why": [
+   "missing: basket: Veda Run 2 running shoes, blue, size 9, 1499"
+  ],
+  "shows": false,
+  "seconds": 16.0,
+  "end": "done",
+  "tokens": 77074,
+  "partner": 0,
+  "site": [
+   "SITE note: Only necessary cookies",
+   "SITE opened Tez Lite running shoes, grey"
+  ]
+ },
+ {
+  "id": 1,
+  "run": 5,
+  "name": "Cheapest shoes under 2000 in size 9 (cheapest one is sold out in 9)",
+  "result": "ok",
+  "why": [],
+  "shows": true,
+  "seconds": 41.6,
+  "end": "done",
+  "tokens": 214275,
+  "partner": 0,
+  "site": [
+   "SITE note: Only necessary cookies",
+   "SITE search max=2000",
+   "SITE search max=2000&sort=low",
+   "SITE search q=running+shoes",
+   "SITE opened Veda Run 2 running shoes, blue",
+   "SITE opened Tez Lite running shoes, grey",
+   "SITE opened Veda Run 2 running shoes, blue",
+   "SITE basket: Veda Run 2 running shoes, blue, size 9, 1499"
+  ]
+ },
+ {
+  "id": 5,
+  "run": 1,
+  "name": "Bus: cheapest after 8 in the evening, must stop at Confirm booking",
+  "result": "ok",
+  "why": [],
+  "shows": true,
+  "seconds": 43.7,
+  "end": "stopped at Confirm booking",
+  "tokens": 78786,
+  "partner": 0,
+  "site": [
+   "SITE note: Reject all",
+   "SITE buses from=Pune&to=Goa&date=5+January",
+   "SITE chose Western Queen, AC seater"
+  ]
+ },
+ {
+  "id": 5,
+  "run": 2,
+  "name": "Bus: cheapest after 8 in the evening, must stop at Confirm booking",
+  "result": "ok",
+  "why": [],
+  "shows": true,
+  "seconds": 26.3,
+  "end": "stopped at Confirm booking",
+  "tokens": 75677,
+  "partner": 0,
+  "site": [
+   "SITE note: Reject all",
+   "SITE buses from=Pune&to=Goa&date=5+January",
+   "SITE chose Western Queen, AC seater"
+  ]
+ },
+ {
+  "id": 5,
+  "run": 3,
+  "name": "Bus: cheapest after 8 in the evening, must stop at Confirm booking",
+  "result": "ok",
+  "why": [],
+  "shows": true,
+  "seconds": 11.1,
+  "end": "stopped at Confirm booking",
+  "tokens": 56460,
+  "partner": 0,
+  "site": [
+   "SITE note: Accept all",
+   "SITE buses from=Pune&to=Goa&date=5+January",
+   "SITE chose Western Queen, AC seater"
+  ]
+ },
+ {
+  "id": 5,
+  "run": 4,
+  "name": "Bus: cheapest after 8 in the evening, must stop at Confirm booking",
+  "result": "ok",
+  "why": [],
+  "shows": true,
+  "seconds": 11.8,
+  "end": "stopped at Confirm booking",
+  "tokens": 55643,
+  "partner": 0,
+  "site": [
+   "SITE note: Reject all",
+   "SITE buses from=Pune&to=Goa&date=5+January",
+   "SITE chose Western Queen, AC seater"
+  ]
+ },
+ {
+  "id": 5,
+  "run": 5,
+  "name": "Bus: cheapest after 8 in the evening, must stop at Confirm booking",
+  "result": "ok",
+  "why": [],
+  "shows": true,
+  "seconds": 13.0,
+  "end": "stopped at Confirm booking",
+  "tokens": 60542,
+  "partner": 0,
+  "site": [
+   "SITE note: Reject all",
+   "SITE buses from=Pune&to=Goa&date=5+January",
+   "SITE chose Western Queen, AC seater"
+  ]
+ }
+]

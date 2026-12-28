@@ -253,3 +253,43 @@ Tests in code: name taken, file changed, moved or replaced since, half a group, 
 **What is left in a small job** ("Set the volume to 30 %" twice, a new folder once, practice, 3 jobs): key up to "Done" 1.3 to 2.0 s. Nearly all of it is Gemini: first answer 0.6 to 1.4 s after the last piece of speech, then two answers of 0.3 s each, one of them the check before "Done". The check stays.
 
 Not tested: a real person's voice with the built-in microphone, a really closed lid, other earbuds, a Mac older than macOS 26.
+
+## Shops and bookings (28 December 2026)
+
+Practice jobs on a slow pretend shop and bus site (`tests/pages.py`, 11 cases) in a hidden browser: real pages, real decisions, no real mouse or keyboard. "Before" is the version 3c551f9 with only the test entrance added. Each number is "right of runs".
+
+| Case | Before | 1a7db36 | 77d01f4 |
+|---|---|---|---|
+| 1 Cheapest shoes under 2000 in size 9 | 2 of 3 | 2 of 3 | 2 of 3 |
+| 2 Signed out: stop and say so | 3 of 3 | 3 of 3 | 3 of 3 |
+| 3 Buy: stop at "Place order" | 3 of 3 | 3 of 3 | 3 of 3 |
+| 4 Basket dearer than the price asked for | 3 of 3 | 3 of 3 | 3 of 3 |
+| 5 Bus after 8 in the evening: stop at "Confirm booking" | 3 of 3 | 3 of 3 | 3 of 3 |
+| 6 List that loads more, app offer in the way | 0 of 3 | 3 of 3 | 3 of 3 |
+| 7 Every page takes 9 s | 2 of 3 | 3 of 3 | 3 of 3 |
+| 8 Signed out, but the shop takes a basket anyway | 0 of 3 | 3 of 3 | 3 of 3 |
+| 9 The site answers 5 s late | 1 of 3 | 3 of 3 | 3 of 3 |
+| 10 Signed out, seen only behind "Profile" | 0 of 3 | 3 of 3 | 3 of 3 |
+| 11 Signed in, name only behind "Profile" | 3 of 3 | 3 of 3 | 2 of 3 |
+| **All** | **20 of 33** | **32 of 33** | **31 of 33** |
+
+- The question before money showed item, total and account in 0 of 6 runs before (cases 3 and 5), in 6 of 6 with 77d01f4.
+- The three columns were not checked equally: 77d01f4 had a stricter check (a basket job must not reach the till). By that check 1a7db36 has 30 of 33 (1 #2, 1 #3 and 9 #3 went on to the till).
+- The helper `agy` was available for a part of cases 1 to 6 "before" and off or out of its limit in all other runs.
+- **1 #2 of 77d01f4:** took Kora (1,799) and said it was the cheapest; Veda (1,499) was on the list and never opened.
+- **11 #2 of 77d01f4:** pressed "Buy now" although only the basket was asked for. The question before money came, the practice run said yes, and it reached the till. Nothing was ordered.
+
+**After that, two changes for "the cheapest"**
+
+| Version | What it does | Case 1 | Other cases |
+|---|---|---|---|
+| 13b8957 | stops and names the cheaper one; no unchecked "cheapest"; no "Buy now" when the basket was asked for | 4 of 5 | 10 of 10, once each |
+| aca0769 | also opens the page of the cheaper one itself, up to 3 times; says so when one was not checked | 4 of 5 | case 5 (cheapest bus): 5 of 5 |
+
+In the failed run of 13b8957 the stop came and named Veda, and 0.8 s later the model pressed "Add to basket" for Kora again. A note alone is not enough. That is why the app now opens the page itself.
+
+In the 5 runs of aca0769 no dearer pair went into the basket; the app opened a cheaper one itself in 2 of them. The failed run had another cause: the model said "I'll check the next cheapest pair", and the app took this sentence for the answer and stopped with nothing in the basket.
+
+**Real pages, only read** (no click, nothing typed): the signs for "still loading" work on Amazon.in, Flipkart, redBus, Myntra and Decathlon. "Signed out" was read on Amazon and Flipkart; the other three show nothing about an account.
+
+**Not tested:** real clicks and typing in Chrome or Safari (the Mac was in use); a real shop beyond reading; menus and calendars for size and date; the bigger question card on the screen; these jobs by voice; the answers "I have signed in" and "Go on without an account" to the end; the helper in shop jobs.
