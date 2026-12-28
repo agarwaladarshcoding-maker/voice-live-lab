@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adaskive</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f8;--card:#fff;--ink:#17202e;--soft:#586274;--line:#dde1e8;--blue:#2256c7;--on-blue:#fff;--good:#177245;--bad:#b3261e;--desk:#96b8d6;--field:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#171a20;--card:#20242c;--ink:#eceff5;--soft:#a3adbd;--line:#353b47;--blue:#86adff;--on-blue:#0c1630;--good:#63d29b;--bad:#ff9a90;--desk:#32485f;--field:#181b22}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,system-ui,sans-serif;display:flex;flex-direction:column;-webkit-user-select:none;cursor:default}
+h1{font-size:24px;font-weight:650;letter-spacing:-.01em;margin-bottom:6px}
+h2{font-size:16px;font-weight:600}
+p{color:var(--soft);max-width:62ch}
+.hidden{display:none!important}
+header{display:flex;justify-content:center;gap:8px;padding:14px 0 0;min-height:30px}
+header i{width:8px;height:8px;border-radius:4px;background:var(--line)}
+header i.on{width:22px;background:var(--blue)}
+header i.past{background:var(--blue)}
+main{flex:1;overflow-y:auto;padding:14px 48px 16px}
+footer{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 24px;border-top:1px solid var(--line)}
+button{font:inherit;font-weight:550;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 14px;cursor:pointer}
+button.main{background:var(--blue);border-color:var(--blue);color:var(--on-blue)}
+button.plain{border-color:transparent;background:none;color:var(--blue)}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+input,textarea{font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:7px;padding:6px 9px;width:100%;-webkit-user-select:text;cursor:text}
+label{display:block;font-weight:550;font-size:13px;margin-bottom:3px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-top:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.row input{flex:1;width:auto}
+.status{min-height:20px;margin-top:8px;font-weight:550}
+.status.ok{color:var(--good)}.status.bad{color:var(--bad)}
+.small{font-size:12.5px;margin-top:12px}
+.center{text-align:center}.center p{margin:0 auto}
+/* the pictures: the desk, the little panel on it */
+.desk{background:var(--desk);border-radius:12px;padding:12px;margin-top:14px}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:14px 8px}
+.tile{display:flex;flex-direction:column;align-items:center;text-align:center}
+.orb{width:34px;height:34px;border-radius:50%;border:2px solid #f4ffff;background:radial-gradient(circle at 58% 34%,#b8f4ff,#5eddfb 45%,#4e78ee);box-shadow:0 3px 10px #19285066;color:#00305f;font-weight:700;font-size:18px;display:flex;align-items:center;justify-content:center;gap:2px;position:relative;z-index:1}
+.orb.grey{background:radial-gradient(circle at 58% 34%,#f2f5f7,#c3ccd4 45%,#8d99a6)}
+.orb b{display:block;width:3px;border-radius:2px;background:#00305f;height:6px}
+.orb.wave b:nth-child(1){height:11px}.orb.wave b:nth-child(2){height:17px}.orb.wave b:nth-child(3){height:13px}.orb.wave b:nth-child(4){height:8px}
+.orb.dots b{height:4px;width:4px}
+.glass{margin-top:-6px;background:#1b3252ed;border:1px solid #d6eaff80;border-radius:16px;color:#fff;font-weight:600;font-size:12.5px;padding:7px 12px;box-shadow:0 4px 12px #19285059;display:inline-flex;align-items:center;gap:8px}
+.glass.ask{flex-direction:column;width:190px;padding:12px 8px 8px}
+.glass.warm{border-color:#ffb45c}
+.glass em{font-style:normal;width:17px;height:17px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;margin-right:-5px}
+.glass em::after{content:"";width:6px;height:6px;border-radius:1.5px;background:#304f71}
+.choice{display:block;background:#ffffff2b;border-radius:8px;padding:4px 9px;align-self:stretch;text-align:left}
+.pair{display:flex;gap:6px;align-self:stretch}.pair .choice{flex:1;text-align:center}
+.choice.warm{background:#ffb45c;color:#3a2000}
+.cap{font-size:11.5px;color:#0d1b2e;margin-top:5px;font-weight:550}
+@media (prefers-color-scheme:dark){.cap{color:#e4ecf5}}
+.kb{display:block;width:100%;max-width:520px;margin:12px auto 0}
+.kb rect{fill:var(--card);stroke:var(--line)}.kb text{fill:var(--soft);font-size:11px;text-anchor:middle}
+.kb .hot rect{fill:var(--blue);stroke:var(--blue)}.kb .hot text{fill:var(--on-blue);font-weight:700}
+.say{list-style:none;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.say li{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+.sw{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--field);border:1px solid var(--line);border-radius:9px;padding:8px 12px;width:240px;font-weight:550}
+.sw span{width:38px;height:22px;border-radius:11px;background:#34c759;position:relative;flex:none}
+.sw span::after{content:"";position:absolute;width:18px;height:18px;border-radius:50%;background:#fff;top:2px;right:2px}
+.perm{display:grid;grid-template-columns:1fr auto;gap:16px;align-items:center}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 16px}
+#s5 .card{padding:10px 18px;margin-top:8px}
+h3{font-size:12.5px;font-weight:600;color:var(--soft);margin:16px 0 4px}
+.log{list-style:none;padding:0}
+.log li{display:flex;justify-content:space-between;gap:14px;background:var(--card);border:1px solid var(--line);border-bottom:0;padding:9px 14px}
+.log li:first-child{border-radius:10px 10px 0 0}.log li:last-child{border-radius:0 0 10px 10px;border-bottom:1px solid var(--line)}.log li:only-child{border-radius:10px}
+.log span:first-child{overflow-wrap:anywhere;min-width:0}
+.log span:last-child{color:var(--soft);white-space:nowrap;font-size:12.5px}
+.check{display:flex;align-items:center;gap:8px;font-weight:550;margin:0 auto 0 0}
+.check input{width:16px;height:16px;accent-color:var(--blue)}
+#s6 p{max-width:none}
+#s6 .kb{max-width:340px;margin-top:6px}
+#s6 .desk{margin-top:8px;padding:8px}
+#s6 .tiles{gap:6px 8px}
+#s6 .orb{width:28px;height:28px;font-size:15px}
+#s6 .glass{padding:4px 10px;font-size:11.5px}
+#s6 .glass.ask{padding:8px 6px 5px;gap:4px}
+#s6 .choice{padding:1px 8px}
+#s6 .cap{margin-top:2px;font-size:11px}
+#s6 h3{margin:8px 0 0}
+#s6 .say{margin-top:4px;gap:6px;font-size:12.5px}
+#s6 .say li{padding:4px 10px}
+#note{color:var(--bad);font-weight:550;text-align:center;padding:0 24px}
+@media (prefers-reduced-motion:no-preference){header i{transition:width .2s}.orb.dots{animation:pulse 1.2s ease-in-out infinite}@keyframes pulse{50%{transform:scale(1.07)}}}
+</style>
+</head>
+<body>
+<header id="dots" aria-label="Steps"></header>
+<main id="main">
+
+<section id="s1" class="center">
+  <h1>Talk to your Mac</h1>
+  <p>Hold one key, say what you want, and Adaskive does it for you: it opens things, writes and clicks. It asks before it sends or deletes anything.</p>
+  <div class="desk"><div class="tiles">
+    <div class="tile"><div class="orb wave"><b></b><b></b><b></b><b></b></div><div class="glass">Listening<em></em></div><div class="cap">You speak</div></div>
+    <div class="tile"><div class="orb dots"><b></b><b></b><b></b></div><div class="glass">Opening Priya’s mail<em></em></div><div class="cap">It works</div></div>
+    <div class="tile"><div class="orb"></div><div class="glass">Done</div><div class="cap">You carry on</div></div>
+  </div></div>
+  <p class="small">Setting up takes a few minutes. You only do it once.</p>
+</section>
+
+<section id="s2">
+  <h1>Get your Gemini key</h1>
+  <p>Gemini is Google’s AI. A key is like a password that lets Adaskive use it for you.</p>
+  <div class="card">
+    <h2>1. Get a key</h2>
+    <p>The button opens Google’s page. Sign in, create a key and copy it.</p>
+    <div class="row"><button data-do="keypage">Get a free key</button></div>
+  </div>
+  <form class="card" id="keyform">
+    <h2>2. Paste it here</h2>
+    <div class="row"><label for="key" class="hidden">Gemini key</label><input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key" aria-label="Gemini key"><button class="main" id="keygo">Check and save</button></div>
+    <div class="status" id="keystatus" role="status"></div>
+  </form>
+  <p class="small">While you use it, the text of the window in front is sent to Google. On the free tier Google may use it to improve its products.</p>
+</section>
+
+<section id="s3">
+  <h1>Connect the helper</h1>
+  <p>Gemini Helium is the helper that steps in when the fast one is stuck. It runs through Google’s Antigravity app, called <b>agy</b> for short, with your Google account.</p>
+  <div class="card">
+    <div class="status" id="agystatus" role="status"></div>
+    <div class="row">
+      <button class="main" id="agycheck" data-do="agy">Check</button>
+      <button id="agylogin" data-do="agylogin">Sign in</button>
+      <button id="agyget" data-do="agypage">Get it</button>
+    </div>
+    <p class="small"><b>Get it</b> opens the download page. <b>Sign in</b> opens a window with a few lines of text: follow them, then come back and press <b>Check</b>.</p>
+  </div>
+</section>
+
+<section id="s4">
+  <h1>Allow two things</h1>
+  <p>Your Mac asks you before any app may do these. Turn on both.</p>
+  <div class="card perm">
+    <div><h2>Accessibility</h2><p>Lets Adaskive read the window in front, click and type.</p><div class="status" id="axstatus" role="status"></div><div class="row"><button id="axgo" data-do="ax">Open the setting</button></div></div>
+    <div class="sw" role="img" aria-label="A switch next to Adaskive, turned on">Adaskive<span></span></div>
+  </div>
+  <div class="card perm">
+    <div><h2>Microphone</h2><p>Lets it hear you, only while you hold the key.</p><div class="status" id="micstatus" role="status"></div><div class="row"><button id="micgo" data-do="mic">Allow the microphone</button></div></div>
+    <div class="sw" role="img" aria-label="A switch next to Adaskive, turned on">Adaskive<span></span></div>
+  </div>
+  <p class="small">After you switch on Accessibility, you may need to open Adaskive again.</p>
+</section>
+
+<section id="s5">
+  <h1>Your usual apps</h1>
+  <p>This is optional. Fill in what you like, so you can just say “open my mail”.</p>
+  <div class="card"><div class="grid" id="fields"></div></div>
+  <div class="card">
+    <label for="phrases">Your own phrases, one on each line</label>
+    <textarea id="phrases" rows="2" placeholder="morning = open mail"></textarea>
+  </div>
+  <datalist id="applist"></datalist>
+  <div class="status" id="appstatus" role="status"></div>
+</section>
+
+<section id="s6">
+  <h1 id="s6title">You are ready</h1>
+  <p>Hold the <b>right Option</b> key, speak, then let go. Any other key or a click stops it.<span id="afterfinish"> After Finish, nothing stays on your screen.</span></p>
+  <svg class="kb" viewBox="0 0 520 64" role="img" aria-label="Bottom row of a keyboard. The Option key to the right of the space bar is highlighted.">
+    <g><rect x="1" y="10" width="34" height="44" rx="6"/><text x="18" y="37">fn</text></g>
+    <g><rect x="39" y="10" width="44" height="44" rx="6"/><text x="61" y="37">control</text></g>
+    <g><rect x="87" y="10" width="44" height="44" rx="6"/><text x="109" y="37">option</text></g>
+    <g><rect x="135" y="10" width="54" height="44" rx="6"/><text x="162" y="37">⌘</text></g>
+    <g><rect x="193" y="10" width="160" height="44" rx="6"/></g>
+    <g><rect x="357" y="10" width="54" height="44" rx="6"/><text x="384" y="37">⌘</text></g>
+    <g class="hot"><rect x="415" y="4" width="58" height="56" rx="8"/><text x="444" y="37">option</text></g>
+    <g><rect x="477" y="10" width="42" height="44" rx="6"/><text x="498" y="37">◂ ▸</text></g>
+  </svg>
+  <div class="desk"><div class="tiles">
+    <div class="tile"><div class="orb dots"><b></b><b></b><b></b></div><div class="glass">Okay, starting</div><div class="cap">Waking up</div></div>
+    <div class="tile"><div class="orb wave"><b></b><b></b><b></b><b></b></div><div class="glass">Ready<em></em></div><div class="cap">Hold the key and speak</div></div>
+    <div class="tile"><div class="orb wave"><b></b><b></b><b></b><b></b></div><div class="glass">Listening<em></em></div><div class="cap">It hears you</div></div>
+    <div class="tile"><div class="orb">?</div><div class="glass ask">Which Rahul?<span class="choice">Rahul Sharma</span><span class="choice">Rahul Verma</span></div><div class="cap">Click an answer, or say it</div></div>
+    <div class="tile"><div class="orb">!</div><div class="glass ask warm">Send this now?<span class="pair"><span class="choice">Don’t</span><span class="choice warm">Send</span></span></div><div class="cap">Nothing is sent without you</div></div>
+    <div class="tile"><div class="orb grey">!</div><div class="glass">Not set up</div><div class="cap">Open Adaskive to finish</div></div>
+  </div></div>
+  <h3>Try saying</h3>
+  <ul class="say">
+    <li>“Open YouTube”</li>
+    <li>“Open Priya’s mail and reply that I will come at five”</li>
+    <li>“Open TextEdit, make a new document and type buy milk”</li>
+    <li>“Start my morning”</li>
+  </ul>
+</section>
+
+<section id="home">
+  <h1>What you asked for</h1>
+  <div id="empty" class="card center">
+    <h2>Nothing yet</h2>
+    <p>Hold right Option and try one of these.</p>
+    <ul class="say"><li>“Open YouTube”</li><li>“Open TextEdit, make a new document and type buy milk”</li><li>“Open Priya’s mail and reply that I will come at five”</li><li>“Start my morning”</li></ul>
+  </div>
+  <div id="history"></div>
+</section>
+</main>
+<div id="note" role="alert"></div>
+
+<footer id="wizardbar">
+  <button id="back">Back</button>
+  <div><button class="plain" id="skip">Skip</button> <button class="main" id="next">Next</button></div>
+</footer>
+<footer id="homebar">
+  <label class="check"><input type="checkbox" id="login">Start when the Mac starts</label>
+  <button data-view="s6">Examples</button><button data-view="s5">Usual apps</button><button data-view="connect">Connections</button><button id="clear">Clear list</button><button data-do="quit">Quit</button>
+</footer>
+<footer id="subbar">
+  <button data-view="home">Back</button>
+  <button class="main" id="save">Save</button>
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const post = (o) => window.webkit?.messageHandlers?.app?.postMessage(JSON.stringify(o));
+const el = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
+// view: a step number while setting up, otherwise "home", "s5", "s6" or "connect".
+let view = 1, st = null, filled = false, checking = false, shownHistory = '';
+
+function status(id, text, kind) { const e = $(id); if (e.textContent !== text) e.textContent = text; e.className = 'status ' + (kind || ''); }
+
+function render(move) {
+  const wizard = typeof view === 'number';
+  const on = wizard ? ['s' + view] : view === 'connect' ? ['s2', 's3', 's4'] : [view];
+  for (const s of document.querySelectorAll('section')) s.classList.toggle('hidden', !on.includes(s.id));
+  $('wizardbar').classList.toggle('hidden', !wizard);
+  $('homebar').classList.toggle('hidden', view !== 'home');
+  $('subbar').classList.toggle('hidden', wizard || view === 'home');
+  $('save').classList.toggle('hidden', view !== 's5');
+  $('dots').replaceChildren(...(wizard ? [1, 2, 3, 4, 5, 6].map(n => { const i = el('i'); i.className = n === view ? 'on' : n < view ? 'past' : ''; return i; }) : []));
+  $('dots').setAttribute('aria-label', wizard ? `Step ${view} of 6` : '');
+  $('back').style.visibility = view === 1 ? 'hidden' : '';
+  $('skip').classList.toggle('hidden', view !== 5);
+  $('next').textContent = view === 6 ? 'Finish' : view === 5 ? 'Save and go on' : 'Next';
+  $('next').disabled = (view === 2 && !st?.key) || (view === 3 && !st?.agy);
+  $('s6title').textContent = wizard ? 'You are ready' : 'How to use it';
+  $('afterfinish').classList.toggle('hidden', !wizard);
+  if (move) { $('main').scrollTop = 0; $('note').textContent = ''; status('appstatus', ''); }
+}
+function go(v) {
+  view = v;
+  if (v === 's5') filled = false;
+  if (v === 's5' || v === 5) fill();
+  render(true);
+  post({ do: 'state' });
+}
+
+// Filled once per visit, so a refresh never wipes what is being typed.
+function fill() {
+  if (filled || !st) return;
+  filled = true;
+  const s = st.settings || {};
+  $('applist').replaceChildren(...(st.apps || []).map(a => { const o = el('option'); o.value = a; return o; }));
+  $('fields').replaceChildren(...st.rows.map(([k, name, hint]) => {
+    const box = el('div'), label = el('label', name), input = el('input');
+    label.htmlFor = input.id = 'app-' + k;
+    input.dataset.key = k; input.placeholder = hint; input.setAttribute('list', 'applist');
+    input.value = s[k] ?? st.defaults?.[k] ?? '';
+    box.append(label, input);
+    return box;
+  }));
+  $('phrases').value = s.phrases || '';
+}
+function saveApps() {
+  const v = { phrases: $('phrases').value };
+  for (const i of $('fields').querySelectorAll('input')) v[i.dataset.key] = i.value.trim();
+  post({ do: 'apps', v });
+}
+
+function day(t) {
+  const d = new Date(t * 1000), now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return 'Today';
+  if (d.toDateString() === y.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+}
+function drawHistory(list) {
+  const key = JSON.stringify(list);
+  if (key === shownHistory) return;
+  shownHistory = key;
+  const box = [];
+  let head = '', ul;
+  for (const h of [...list].reverse()) {
+    const d = day(h.t);
+    if (d !== head) { head = d; ul = el('ul'); ul.className = 'log'; box.push(el('h3', d), ul); }
+    const li = el('li'), how = String(h.how || '');
+    li.append(el('span', String(h.text || '')), el('span', how.startsWith('stopped') ? 'stopped' : how));
+    ul.append(li);
+  }
+  $('history').replaceChildren(...box);
+  $('empty').classList.toggle('hidden', box.length > 0);
+  $('clear').disabled = !box.length;
+}
+
+function connections() {
+  if (st.key) status('keystatus', 'Connected. Your key is saved on this Mac.', 'ok');
+  const a = st.agyState, text = { ok: 'Connected.', missing: 'The helper is not on this Mac yet. Choose “Get it”, then “Check”.', signin: 'Almost there. Choose “Sign in”, then “Check”.', checking: 'Checking… this can take half a minute.' }[a];
+  status('agystatus', text || 'Not checked yet. Press “Check”.', a === 'ok' ? 'ok' : a === 'missing' || a === 'signin' ? 'bad' : '');
+  $('agycheck').disabled = a === 'checking';
+  $('agylogin').classList.toggle('hidden', a === 'ok' || a === 'missing');
+  $('agyget').classList.toggle('hidden', a === 'ok' || a === 'signin');
+  status('axstatus', st.ax ? '✓ On' : 'Not on yet', st.ax ? 'ok' : '');
+  $('axgo').classList.toggle('hidden', st.ax);
+  status('micstatus', st.mic === 'yes' ? '✓ On' : st.mic === 'no' ? 'Turned off' : 'Not on yet', st.mic === 'yes' ? 'ok' : '');
+  $('micgo').classList.toggle('hidden', st.mic === 'yes');
+  $('micgo').textContent = st.mic === 'no' ? 'Open the setting' : 'Allow the microphone';
+}
+
+// Everything the app tells the page comes in here.
+function show(m) {
+  if (m.state) {
+    const first = !st;
+    st = m.state;
+    if (first && st.key && st.agy) view = 'home';
+    if (view === 's5' || view === 5) fill();
+    connections();
+    drawHistory(st.history || []);
+    $('login').checked = st.login;
+    render(first);
+  }
+  if ('key' in m) {
+    checking = false; $('keygo').disabled = false;
+    if (m.key === 'ok') { $('key').value = ''; status('keystatus', 'Connected. Your key is saved on this Mac.', 'ok'); }
+    else status('keystatus', 'That did not work: ' + m.key, 'bad');
+  }
+  if ('saved' in m) status('appstatus', m.saved ? 'Saved.' : 'Could not save.', m.saved ? 'ok' : 'bad');
+  if (m.note) $('note').textContent = m.note;
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.do) {
+    $('note').textContent = '';
+    if (b.dataset.do === 'agy') { status('agystatus', 'Checking… this can take half a minute.'); b.disabled = true; }
+    post({ do: b.dataset.do });
+  }
+  if (b.dataset.view) go(b.dataset.view);
+});
+$('keyform').addEventListener('submit', e => {
+  e.preventDefault();
+  const v = $('key').value.trim();
+  if (checking) return;
+  if (!v) return status('keystatus', 'Paste your key first.', 'bad');
+  checking = true; $('keygo').disabled = true;
+  status('keystatus', 'Checking…');
+  post({ do: 'key', v });
+});
+$('back').onclick = () => go(view - 1);
+$('skip').onclick = () => go(6);
+$('next').onclick = () => {
+  if (view === 6) return post({ do: 'close' });
+  if (view === 5) saveApps();
+  go(view + 1);
+};
+$('save').onclick = saveApps;
+$('login').onchange = e => post({ do: 'login', on: e.target.checked });
+// Asks twice instead of a system box, which this window does not have.
+let sure;
+$('clear').onclick = () => {
+  const b = $('clear');
+  clearTimeout(sure);
+  if (b.textContent === 'Really clear?') { b.textContent = 'Clear list'; return post({ do: 'clear' }); }
+  b.textContent = 'Really clear?';
+  sure = setTimeout(() => b.textContent = 'Clear list', 3000);
+};
+// Ticks appear by themselves while you are in System Settings.
+setInterval(() => { if ((view === 4 || view === 'connect' || view === 'home') && !document.hidden) post({ do: 'state' }); }, 1500);
+render(true);
+post({ do: 'state' });
+</script>
+</body>
+</html>
