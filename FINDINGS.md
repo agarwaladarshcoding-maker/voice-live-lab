@@ -209,7 +209,7 @@ Other sound, measured with Bluetooth earbuds: first sound of the microphone afte
 
 ## The last answer again, and undo (28 December 2026)
 
-Practice runs with made-up files in a temporary folder; the file steps really happened there. Each ran once.
+Practice runs with made-up files in a temporary folder; the file steps really happened there. Each ran once, if nothing else is said.
 
 | Words | Result |
 |---|---|
@@ -222,6 +222,7 @@ Practice runs with made-up files in a temporary folder; the file steps really ha
 | Computer voice: "Undo that." | 4 files back 0.35 s after the key was released |
 | Computer voice: "What did you say?" | shown 0.5 s after the key was released |
 | Computer voice: "Undo that." pause "And then open Safari." | first version: **forgot the undo and said "Done"**. Now the app keeps it in mind: undone 1 s after the key, then Safari (1 run) |
+| Typed: "Undo that and then make a new folder called Work on my desktop" | first version: undone, but **no folder** and it did not say so. Now the app checks this once more: both done, 2/2, 9 and 13 s until the end |
 
 The Bin: a small signed test app without any permission could put its own things in the Bin and take them out again, also after a restart, although it may not list the Bin.
 

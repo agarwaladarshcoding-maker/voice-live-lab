@@ -243,7 +243,7 @@ impl Brain {
         if !m["serverContent"]["modelTurn"].is_null() && self.job && !self.cut && !self.big.verdict.is_empty() && self.calls.is_empty() && self.awaiting.is_some() && !self.more_speech() && !stopped() { self.cut = true; self.awaiting = None; self.handle(vec![json!({"name": "finish", "args": {"result": "look at it"}})]); return true }
         // It talks instead of acting, and nobody hears that: cut it off at the first sound instead of waiting seconds for the end.
         // When it does so again, its words are taken as the answer: shown, not lost.
-        if let Some(t) = m["serverContent"]["outputTranscription"]["text"].as_str() { if self.talks > 0 && !self.cut && self.big.asks.is_empty() && self.awaiting.is_some() { self.say += t; self.awaiting = Some(Instant::now()); if !self.more_speech() && self.say.chars().count() > 12 { if let Some(s) = spoken(&self.say) { if !self.showing { self.showing = true; self.log("its words are shown as they come") } ui(Ui::Answer(s)) } } } }
+        if let Some(t) = m["serverContent"]["outputTranscription"]["text"].as_str() { if self.talks > 0 && !self.cut && self.big.asks.is_empty() && self.awaiting.is_some() { self.say += t; self.awaiting = Some(Instant::now()); if self.undid.is_empty() && !self.more_speech() && self.say.chars().count() > 12 { if let Some(s) = spoken(&self.say) { if !self.showing { self.showing = true; self.log("its words are shown as they come") } ui(Ui::Answer(s)) } } } }
         let over = m["serverContent"]["turnComplete"] == true || m["serverContent"]["generationComplete"] == true;
         if over && self.talks > 0 && !self.cut && self.job && self.awaiting.is_some() && self.calls.is_empty() && !self.more_speech() && !stopped() { if let Some(s) = spoken(&self.say).or_else(|| (!self.kept.is_empty()).then(|| std::mem::take(&mut self.kept))) {
             self.say.clear(); self.awaiting = None; self.log(&format!("said instead of finishing: {s}")); if s.ends_with('?') { self.question(s, vec!["Stop here".into()]) } else { self.handle(vec![json!({"name": "finish", "args": {"answer": s, "result": "look at it"}})]) } return true } }
@@ -297,7 +297,7 @@ impl Brain {
                 "undo" if self.more_speech() => { self.undo_waits = true; self.waiting = "taking the last job back (call undo then)".into(); return self.log("the undo waits until the user has finished talking") }
                 "last_answer" if self.more_speech() => return self.log("first the user finishes talking"),
                 "undo" if self.undid.is_empty() => { let more = a["more"] == true; let s = self.take_back(); if stopped() || !more { return { self.answer(s); self.finish("done") } }
-                    self.undid = s; let s = self.settle(600); let f = self.facts(); return self.tell(&format!("The undo is over; the user will be shown exactly what is back and what is not, so do not repeat it. Now do the rest of what they asked, then call finish.{f}"), s, true) }
+                    self.shown = s.clone(); self.undid = s; let s = self.settle(600); let f = self.facts(); return self.tell(&format!("The undo is over; the user will be shown exactly what is back and what is not, so do not repeat it. Now do the other things they asked for in the same words: call act for them.{f}"), s, true) }
                 "undo" => { let s = self.look(); let f = self.facts(); return self.tell(&format!("That was undone already in this job; do not call undo again.{f}"), s, true) }
                 "last_answer" => return self.grant(undo::Wish::Again),
                 "look_up" if self.big.busy() && ["web", "google", "page"].iter().any(|w| a["where"] == *w) => return self.log("the researchers already do that"),
@@ -312,6 +312,11 @@ impl Brain {
                 }
                 "ask" => { let ch: Vec<String> = a["choices"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).take(5).collect(); let (q, ch) = (a["question"].as_str().unwrap_or("I am not sure. What should I do?").to_string(), if ch.is_empty() { vec!["Stop here".into()] } else { ch });
                     return if a["why"] == "cannot find how" && !self.more_speech() { self.stuck(q, ch) } else { self.question(q, ch) } }
+                // It said itself that there is more to do than the undo.
+                "finish" if !self.undid.is_empty() && !self.more_speech() && !self.idle_done && self.done.last().is_some_and(|d| d.starts_with("undo: ")) => {
+                    self.idle_done = true; self.kept.clear(); self.log("only the undo is done so far"); let s = self.look();
+                    return self.tell(&format!("Not finished. Only the undo is done. The user said: \"{}\". Everything in these words besides the undo is NOT done yet: do it now with act. If it cannot be done, call finish and say so plainly in answer.", self.heard.trim()), s, true)
+                }
                 // "Play" is only done when something plays. The app looks for itself: the model tends to believe that opening the page was enough.
                 "finish" if self.silent < 3 && wants_play(&self.heard) && !self.more_speech() && { let _ = self.look(); self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) && !self.playing() } => {
                     self.silent += 1; self.log("nothing is playing yet"); let s = self.settle(1500); let f = self.facts();
@@ -334,8 +339,8 @@ impl Brain {
                     self.verified = self.done.len(); self.log("checking before done"); let s = self.look(); let f = self.facts();
                     return self.tell(&format!("Check before finishing.{f} Opening something is not the same as deleting, sending or answering it. Compare with the goal, for the whole group and not only one of it. If any part is missing, do it now, going back if needed. Words like latest, free or play count too: the screen must show that they are true. If every part is done, call finish.{}", if self.advised { " You needed help with this one, so be strict: if the screen does not clearly show that it worked, do not call finish; call ask with why = user must choose, say plainly that you could not do it or are not sure, and offer Stop here." } else { "" }), s, true)
                 }
-                "finish" => if self.more_speech() { return } else { let say = if self.big.verdict.is_empty() { std::mem::take(&mut self.kept) } else { std::mem::take(&mut self.big.verdict) }; let say = if self.undid.is_empty() { say } else { let u = std::mem::take(&mut self.undid); let l = say.to_lowercase(); if say.is_empty() || ["undo", "undid", "back"].iter().any(|k| l.contains(k)) { u } else { format!("{u}\n{say}") } }; // about the undo only the record speaks
-                    let say = if !self.done.is_empty() && !asks(&self.heard) && only_confirms(&say) { self.log(&format!("only Done instead of: {say}")); String::new() } else { say }; if say.is_empty() { ui(Ui::Done) } else { self.answer(say) } if a["result"] == "just done" { self.go_home() } return self.finish("done") },
+                "finish" => if self.more_speech() { return } else { let undone = !self.undid.is_empty(); let say = if self.big.verdict.is_empty() { std::mem::take(&mut self.kept) } else { std::mem::take(&mut self.big.verdict) }; let say = if self.undid.is_empty() { say } else { let u = std::mem::take(&mut self.undid); let l = say.to_lowercase(); if say.is_empty() || ["undo", "undid", "back"].iter().any(|k| l.contains(k)) { u } else { format!("{u}\n{say}") } }; // about the undo only the record speaks
+                    let say = if !undone && !self.done.is_empty() && !asks(&self.heard) && only_confirms(&say) { self.log(&format!("only Done instead of: {say}")); String::new() } else { say }; if say.is_empty() { ui(Ui::Done) } else { self.answer(say) } if a["result"] == "just done" { self.go_home() } return self.finish("done") },
                 _ => return self.idle_answer(),
             }
         }
