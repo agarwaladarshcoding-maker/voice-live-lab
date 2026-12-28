@@ -50,6 +50,8 @@ impl Habit {
         self.fresh(); self.since.get_or_insert_with(std::time::Instant::now); let q = q.to_lowercase(); let mut w: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !matches!(*w, "" | "how" | "to" | "in" | "on" | "the" | "a" | "an" | "of" | "for" | "do" | "i" | "is")).collect(); w.sort(); w.dedup();
         let key = format!("{kind} {}", w.join(" ")); let new = !self.searches.contains(&key); self.searches.push(key); new
     }
+    /// It tries once more with what it knows: the count of misses begins again.
+    pub fn again(&mut self) { self.fresh() }
     /// It was no new search after all: it reads on in the pages of the last one.
     pub fn no_search(&mut self) { self.searches.pop(); }
     /// For the user: what was tried besides the steps.
@@ -59,8 +61,19 @@ impl Habit {
 }
 /// Without what stands in quotes: a message that is read out may say "there is no milk".
 fn unquoted(s: &str) -> String { let mut inside = false; s.chars().filter(|c| { let q = matches!(c, '"' | '“' | '”'); if q { inside = !inside } !inside && !q }).collect() }
+/// "I have blocked Vikram so he cannot message you", "it has been locked and can't be opened": that is what the finished work does, no giving up.
+fn without_effects(l: &str) -> String {
+    l.split_inclusive(['.', '!', '\n']).map(|s| {
+        let own = ["i", "we", "it", "this", "that", "there", "you"]; let after = |w: &str| w.split_whitespace().next().unwrap_or("").to_string();
+        let done = ["i have ", "i've ", "done"].iter().any(|b| s.trim_start().starts_with(b)); let passive = [" is now ", " are now ", " has been ", " have been ", " is blocked", " is muted", " is locked"].iter().any(|k| s.contains(k));
+        let mut end = s.len();
+        if done || passive { for (i, _) in s.match_indices(" so ") { if !own.contains(&after(&s[i + 4..]).as_str()) || s[i + 4..].starts_with("that ") && !["i", "we"].contains(&after(&s[i + 9..]).as_str()) { end = end.min(i) } } for (i, _) in s.match_indices(" who ") { end = end.min(i) } }
+        if passive { for k in [" and cannot", " and can't", " and can no longer"] { if let Some(i) = s.find(k) { end = end.min(i) } } }
+        format!("{} ", &s[..end])
+    }).collect()
+}
 /// It says that it cannot do it. Then it must have looked up how first.
-pub fn gives_up(answer: &str) -> bool { let l = format!(" {} ", unquoted(answer.split("<ctrl").next().unwrap_or("")).to_lowercase().replace('’', "'").replace(['.', ',', '!', ';', ':'], " ")); ["couldn't", "could not", "can't ", "cannot", "unable to", "not able to", "not possible", "isn't possible", "impossible", "not allow", "n't allow", "don't know how", "no way to", "wasn't able", "was not able", "doesn't support", "does not support", "not supported", "there are no ", "there is no ", "there isn't", "there aren't", "not available", "isn't available", "aren't available", "unavailable", "require a subscription", "requires a subscription", "needs a subscription", "need a subscription", "could find no", "did not find", "didn't find", "did not work", "didn't work", "no results", "failed to", "no visible"].iter().any(|k| l.contains(k)) || l.match_indices(" support").any(|(i, _)| { let w: Vec<&str> = l[..i].split_whitespace().rev().take(4).collect(); w.iter().any(|x| *x == "not" || x.ends_with("n't")) }) }
+pub fn gives_up(answer: &str) -> bool { let l = format!(" {} ", without_effects(&unquoted(answer.split("<ctrl").next().unwrap_or("")).to_lowercase().replace('’', "'")).replace(['.', ',', '!', ';', ':'], " ")); ["couldn't", "could not", "can't ", "cannot", "unable to", "not able to", "not possible", "isn't possible", "impossible", "not allow", "n't allow", "don't know how", "no way to", "wasn't able", "was not able", "doesn't support", "does not support", "not supported", "there are no ", "there is no ", "there isn't", "there aren't", "not available", "isn't available", "aren't available", "unavailable", "require a subscription", "requires a subscription", "needs a subscription", "need a subscription", "could find no", "did not find", "didn't find", "did not work", "didn't work", "no results", "failed to", "no visible"].iter().any(|k| l.contains(k)) || l.match_indices(" support").any(|(i, _)| { let w: Vec<&str> = l[..i].split_whitespace().rev().take(4).collect(); w.iter().any(|x| *x == "not" || x.ends_with("n't")) }) }
 
 #[cfg(test)]
 mod tests { use super::*;
@@ -77,5 +90,5 @@ mod tests { use super::*;
     #[test] fn work_that_goes_on_is_not_disturbed() { let mut h = Habit::default(); for i in 0..60 { assert!(!h.step(i % 6 == 0, false, false, i)) } }
     #[test] fn some_steps_work_without_a_sign() { assert!(shows("click", "3")); assert!(shows("press", "Return")); for (w, t) in [("press", "cmd+s"), ("menu", "File > Save"), ("run", "ls"), ("type", ""), ("scroll", "down")] { assert!(!shows(w, t), "{w}") } }
     #[test] fn the_same_search_is_known() { let mut h = Habit::default(); assert!(h.untried() && h.search("Web", "How to delete a message in WhatsApp")); assert!(!h.search("Web", "delete message whatsapp")); assert!(h.search("Images", "delete message whatsapp")); assert!(h.may_search()); for _ in 0..7 { h.search("Web", "x"); } assert!(!h.may_search()); h.pages = 7; assert_eq!(h.tried(), "10 searches, 7 pages") }
-    #[test] fn giving_up_is_noticed() { for t in ["I couldn’t find the delete button.", "It is not possible to edit it.", "I can't do that.", "Sorry, I can't.", "The app does not allow it.", "WhatsApp on Mac does not natively support different sounds.", "There are no official platforms offering the latest One Piece episodes for free."] { assert!(gives_up(t), "{t}") } for t in ["The message is deleted.", "Ravi wrote: see you at 5.", "It is on. The support page is open.", "Ravi wrote “there is no milk”."] { assert!(!gives_up(t), "{t}") } }
+    #[test] fn giving_up_is_noticed() { for t in ["I couldn’t find the delete button.", "It is not possible to edit it.", "I can't do that.", "Sorry, I can't.", "I have checked the menus, so I cannot pin it.", "I have starred it. However, the app does not support scheduling calls.", "I have starred it but could not mute Kabir.", "The app does not allow it.", "WhatsApp on Mac does not natively support different sounds.", "There are no official platforms offering the latest One Piece episodes for free."] { assert!(gives_up(t), "{t}") } for t in ["I have blocked Vikram so he cannot message you.", "Vikram is now blocked so he cannot message you.", "Vikram has been blocked and cannot message you anymore.", "I've locked the note so that nobody can't open it.", "The message is deleted.", "Ravi wrote: see you at 5.", "It is on. The support page is open.", "Ravi wrote “there is no milk”."] { assert!(!gives_up(t), "{t}") } }
 }
