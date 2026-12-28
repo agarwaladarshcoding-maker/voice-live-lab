@@ -1,8 +1,8 @@
 """A pretend shop and a pretend bus-booking site, on this Mac only. Everything in it is made up; "Place order" and "Confirm booking" only print a line.
-store.py PORT [slow=MS] [out] [quiet] [offer] [dearer]
-slow: every page shows its frame first and the contents MS later. out: signed out. guest: the basket works all the same. quiet: nothing says that it is loading. offer: app offer and advert in the way. dearer: the basket asks 200 more than the product page."""
+store.py PORT [slow=MS] [late=MS] [out] [quiet] [offer] [dearer]
+slow: every page shows its frame first and the contents MS later. late: the site itself answers MS late. out: signed out. guest: the basket works all the same. quiet: nothing says that it is loading. offer: app offer and advert in the way. dearer: the basket asks 200 more than the product page."""
 import html, http.server, json, sys, urllib.parse
-port = int(sys.argv[1]); flags = set(sys.argv[2:]); slow = next((int(f[5:]) for f in flags if f.startswith("slow=")), 0)
+port = int(sys.argv[1]); flags = set(sys.argv[2:]); slow, late = (next((int(f[5:]) for f in flags if f.startswith(k)), 0) for k in ("slow=", "late="))
 def say(s): print("SITE " + s, flush=True)
 def rs(n): return f"₹{n:,}"
 # id: name, price, delivery, sizes (a minus = sold out), group
@@ -64,6 +64,7 @@ class H(http.server.BaseHTTPRequestHandler):
         import time
         u = urllib.parse.urlparse(self.path); p = u.path; q = dict(urllib.parse.parse_qsl(u.query)); go = lambda to: self.out("", 302, to); signin = "out" in flags
         if p.startswith("/part/"): time.sleep(slow / 1000); return self.out(part(p[6:], q))
+        if p not in ("/log", "/favicon.ico"): time.sleep(late / 1000)
         if p == "/log": say("note: " + urllib.parse.unquote(u.query)); return self.out("")
         if p == "/": return self.out(frame("Nila Store", "list"))
         if p == "/kitchen": return self.out(frame("Kitchen - Nila Store", "list?group=kitchen"))

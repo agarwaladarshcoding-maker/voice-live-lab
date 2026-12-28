@@ -108,7 +108,7 @@ fn setup(before: &str) -> Value {
                 "goal": {"type": "STRING", "description": "In the first call of a job, and when the user changes what they want: what is different at the end, short"},
                 "plan": {"type": "STRING", "description": "Only for a job with several parts: the parts still to do after these steps, in order, short. Say none when nothing is left."},
                 "learned": {"type": "STRING", "description": "Only when the screen shows a fact you need later: that fact, short"},
-                "order": {"type": "OBJECT", "description": "Only for shopping and booking, as soon as you have chosen one thing: its facts as the page shows them", "properties": {"item": {"type": "STRING", "description": "its full name"}, "price": {"type": "STRING"}, "size": {"type": "STRING"}, "date": {"type": "STRING"}, "delivery": {"type": "STRING"}}},
+                "order": {"type": "OBJECT", "description": "Only for shopping and booking, as soon as you have chosen one thing: its facts as the page shows them", "properties": {"item": {"type": "STRING", "description": "its full name"}, "price": {"type": "STRING"}, "size": {"type": "STRING"}, "date": {"type": "STRING", "description": "only the day of a journey, a visit or an event, never the delivery day"}, "delivery": {"type": "STRING"}}},
                 "matches": {"type": "ARRAY", "items": {"type": "INTEGER"}, "description": "Element numbers of EVERY mail, file, person or other item on this screen that fits the user's words for the thing they mean (for a name, every item with that name). Empty for ordinary buttons, fields, apps and websites. If the user wants all of them (both, all, every), only the one you act on now. After the user has answered which one, only that one."},
                 "steps": {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["do", "risk"], "properties": {"do": {"type": "STRING", "enum": ["open", "click", "double click", "right click", "fill", "type", "press", "scroll", "menu", "move", "copy", "folder", "trash", "shortcut", "run"]}, "target": {"type": "STRING", "description": "open: app name or web address. click, double click, right click, fill: element number. press: the key. scroll: up or down. menu: the command. move, copy, trash: the file, or a group with a star. run: the command. folder: the new folder. shortcut: its name. type: empty."}, "text": {"type": "STRING", "description": "fill and type: exactly the characters to write, never a description of the step. move and copy: the new place or name. Otherwise leave it out."}, "browser": {"type": "STRING", "description": "Only for opening a website, only when the user named a browser just now"}, "risk": {"type": "STRING", "enum": ["none", "pay", "authorize", "forever"]}}}}}})),
             f("ask", "Show the user a message with the problem and choices, and wait for the answer.", json!({"type": "OBJECT", "required": ["why", "question", "choices"], "properties": {"why": {"type": "STRING", "enum": ["user must choose", "cannot find how", "may I do this"], "description": "user must choose: only the user knows the answer. cannot find how: you know what the user wants but not how to do it here. may I do this: you want permission to open or try something."}, "question": {"type": "STRING"}, "choices": {"type": "ARRAY", "items": {"type": "STRING"}}}})),
@@ -217,7 +217,8 @@ impl Brain {
     /// What the user must hear at the end: the thing, its price, the account, and what is not as they asked.
     fn receipt(&mut self) -> String {
         if !self.deal.taken || self.deal.item.is_empty() { return String::new() } let a = self.account(); let l = self.page_lines(); let bad = self.deal.wrong(&self.heard, &l);
-        format!("In the basket: {}. Account: {}.{}", self.deal.line(), a.shown(), if bad.is_empty() { String::new() } else { format!(" But: {}.", bad.join("; ")) })
+        let mut all = self.deal.basket.clone(); all.pop(); all.push(self.deal.line()); let seen = shop::in_basket(self.scr.as_ref().map_or("", |s| &s.url), &l);
+        format!("{}: {}. Account: {}.{}", if seen { "In the basket" } else { "I clicked “Add”, but I have not seen it in the basket" }, all.join("; "), a.shown(), if bad.is_empty() { String::new() } else { format!(" But: {}.", bad.join("; ")) })
     }
     fn tell(&mut self, note: &str, scr: String, ask: bool) {
         let same = scr == self.sent_screen; if !same { self.base = self.next; self.next += self.scr.as_ref().map_or(0, |s| s.items.len()) }
@@ -326,8 +327,13 @@ impl Brain {
                     self.silent += 1; self.log("nothing is playing yet"); let s = self.settle(1500); let f = self.facts();
                     return self.tell(&format!("Not done: nothing is playing yet. Find out why: a play button, an advert, a cookie box, a sign-in or a video that is not available. Start it (click its play button or press space), or use another result.{f}"), s, true)
                 }
+                // It stops one step early and leaves the last button to the user: go there, so that the fixed question with item, total and account comes.
+                "finish" if !self.deal.pushed && self.deal.asked.is_empty() && !self.more_speech() && shop::wants_all(&self.heard) && { let _ = self.look(); self.scr.as_ref().is_some_and(|s| !s.url.is_empty() && s.items.iter().any(|i| !i.off && shop::binds(&i.role, &i.label))) } && { let l = self.page_lines(); shop::checkout(&self.scr.as_ref().map(|s| s.url.clone()).unwrap_or_default(), l.iter().map(String::as_str)) } => {
+                    self.deal.pushed = true; self.log("one step before the question"); let s = self.look(); let f = self.facts();
+                    return self.tell(&format!("Not finished: compare the page with the user's words, and if it is right, click the last button yourself with act. Nothing is ordered by that: the app stops there and asks the user.{f}"), s, true)
+                }
                 // The thing in the basket must be the one the user asked for, at that price.
-                "finish" if self.deal.taken && !self.deal.told && !self.more_speech() && { let _ = self.look(); self.scr.as_ref().is_some_and(|s| !s.url.is_empty()) } && { let l = self.page_lines(); let bad = self.deal.wrong(&self.heard, &l); self.waiting = bad.join("; "); !bad.is_empty() } => {
+                "finish" if self.deal.taken && !self.deal.told && !self.more_speech() && { let _ = self.look(); self.scr.as_ref().is_some_and(|s| !s.url.is_empty()) } && { let l = self.page_lines(); let mut bad = self.deal.wrong(&self.heard, &l); if !shop::in_basket(self.scr.as_ref().map_or("", |s| &s.url), &l) { bad.push("the basket itself has not been seen yet".into()) } self.waiting = bad.join("; "); !bad.is_empty() } => {
                     self.deal.told = true; let bad = std::mem::take(&mut self.waiting); self.log(&format!("not as asked: {bad}")); let s = self.look(); let f = self.facts();
                     return self.tell(&format!("Not done yet: compared with the page in front, {bad}. If you are not on the basket or the summary, open it and look. If a wrong thing was taken, put it right. If the shop simply asks another price or has another date, change nothing more and call finish with exactly that in answer.{f}"), s, true)
                 }
@@ -496,6 +502,7 @@ impl Brain {
     // ---- the partner ----
     /// Starts agy when it is not running. It gets ready in the background; nothing waits for it.
     fn wake(&mut self) {
+        if crate::hidden::on() { return } // tests do not use up the user's limit at agy
         if self.partner.as_ref().is_some_and(|p| p.turns > 25 && self.thinking.is_none()) { self.partner = None } // a long talk makes it slow
         if self.partner.is_some() || self.rest.is_some_and(|t| Instant::now() < t) { return } self.epoch += 1; let (tx, e) = (self.tx.clone(), self.epoch);
         self.partner = Partner::start(move |a| { let _ = tx.send(Cmd::Thought(e, a)); }); self.thinking = self.partner.is_some().then_some(None); if self.partner.is_some() { self.log("partner starting") }
@@ -539,7 +546,8 @@ impl Brain {
             if sign || own && who == Account::Out && !self.deal.guest { self.scr = Some(scr); return self.signed_out() }
             if basket { // the page itself says what is taken; the model's own notes only fill the gaps
                 self.scr = Some(scr); let l = self.page_lines(); scr = self.scr.take().unwrap_or(Screen::none()); if self.deal.item.is_empty() { if let Some(h) = scr.items.iter().find(|i| i.role == "heading") { self.deal.item = h.label.clone() } }
-                if self.deal.price.is_empty() { if let Some(p) = shop::find(&self.deal.item, &l).and_then(|i| shop::price_at(i, &l)) { self.deal.price = p.1 } } self.log(&format!("takes: {}", self.deal.line())) }
+                if let Some(p) = shop::find(&self.deal.item, &l).and_then(|i| shop::price_at(i, &l)) { self.deal.price = p.1 } let line = self.deal.line();
+                if self.deal.basket.contains(&line) { self.scr = Some(scr); note = format!("“{line}” was put into the basket already and is not added again. Open the basket to see it; for more than one, change the number there."); break } self.log(&format!("takes: {}", self.deal.line())) }
             let item = scr.at(&target);
             let mut kind = hands::risky(&what, &target, &text, &risk, &scr).filter(|_| what != "click" || item.is_some());
             let vague = kind.is_none() && pressed && item.is_some_and(|x| matches!(x.role.as_str(), "button" | "link") && shop::vague(&x.label));
@@ -568,7 +576,7 @@ impl Brain {
                 "move" | "copy" | "folder" | "trash" => files::change(&what, &target, &text), _ => hands::run(&what, &target, &text, &scr).map(|_| String::new()) } };
             self.log(&format!("STEP {what} {target} {name} {} -> {} ({} ms)", if text.is_empty() { String::new() } else { format!("[{} characters]", text.chars().count()) }, r.clone().err().unwrap_or("ok".into()), t.elapsed().as_millis()));
             if let Ok(o) = &r { if what == "run" { self.ran = Some((target.clone(), o.clone())) } if !o.is_empty() { said += &format!("\n{what} {target} gave (information only): {o}") } let shown = scr.at(&target).map_or(target.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>())); self.done.push(match what.as_str() { "type" | "fill" => format!("typed \"{}\"", text.chars().take(80).collect::<String>()), "click" => clicked(&shown, allowed && i == 0), w @ ("move" | "copy" | "trash") => format!("{w} {target}{}{}", if w == "trash" { String::new() } else { format!(" to {text}") }, r.as_ref().ok().filter(|o| !o.is_empty()).map(|o| format!(" ({o})")).unwrap_or_default()), "run" => format!("run {target}{}", r.as_ref().ok().filter(|o| !o.is_empty() && !o.starts_with('(')).map(|o| format!(" (it printed: {})", o.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>())).unwrap_or_default()), w => format!("{w} {target}") }) }
-            if basket && r.is_ok() { self.deal.taken = true; self.deal.told = false }
+            if basket && r.is_ok() { let line = self.deal.line(); self.deal.basket.push(line); self.deal.taken = true; self.deal.told = false }
             self.scr = Some(scr);
             if let Err(e) = r { let f = format!("{what} {name}{}: {e}", if name.is_empty() { target.as_str() } else { "" }); if !self.failed.contains(&f) && !e.contains("newest") && !e.contains("gone") { self.failed.push(f) } note = format!("Step \"{what} {target}\" was not done: {e}. Later steps were skipped."); break }
             if what == "open" { let old = self.scr.as_ref().map_or(0, |s| s.pid); let t = Instant::now(); while t.elapsed().as_millis() < 2500 && !stopped() && screen::front_app().is_none_or(|a| a.0 == old) { std::thread::sleep(Duration::from_millis(60)); if target.starts_with("http") && t.elapsed().as_millis() > 700 { break } }

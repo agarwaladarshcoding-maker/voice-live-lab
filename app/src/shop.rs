@@ -66,9 +66,13 @@ fn segments(url: &str) -> Vec<String> { let u = low(url); u.split("://").nth(1).
 /// An address that orders or pays just by being opened.
 pub fn paying_address(url: &str) -> bool { segments(url).iter().any(|s| ["pay", "payment", "checkout", "buy", "order", "placeorder", "place-order", "place_order", "purchase", "confirm-order", "confirm-booking", "booked", "reserve"].contains(&s.as_str())) }
 /// Puts something into the basket or keeps it for the user.
-pub fn adds(label: &str) -> bool { let w = words(label); w.len() <= 8 && w.first().is_some_and(|f| f == "add" || f == "move" || f == "put") && w.iter().any(|x| matches!(x.as_str(), "basket" | "cart" | "bag" | "trolley" | "wishlist")) }
+pub fn adds(label: &str) -> bool { let w = words(label); w.len() <= 8 && w.first().is_some_and(|f| f == "add" || f == "move" || f == "put") && w.iter().any(|x| matches!(x.as_str(), "basket" | "cart" | "bag" | "trolley")) }
+/// Is this the basket, or does the page say that the thing is in it now?
+pub fn in_basket(url: &str, lines: &[String]) -> bool { segments(url).iter().any(|s| s.split(['-', '_']).any(|w| ["basket", "cart", "bag", "checkout"].contains(&w))) || lines.iter().any(|l| { let w = words(l); w.len() <= 12 && ["added to", "is in your", "your basket", "your cart", "your bag", "shopping cart", "shopping bag"].iter().any(|p| has_words(&w, p)) && w.iter().any(|x| matches!(x.as_str(), "basket" | "cart" | "bag")) && !has_words(&w, "is empty") }) }
+/// Does the user want it bought or booked, not only put aside?
+pub fn wants_all(said: &str) -> bool { let w = words(said); w.iter().any(|x| matches!(x.as_str(), "buy" | "book" | "order" | "reserve" | "purchase")) && !["don t", "do not", "stop before", "only put"].iter().any(|p| has_words(&w, p)) }
 /// Steps that belong to one person: their basket, their orders, an order, a booking.
-pub fn personal(role: &str, label: &str) -> bool { let w = words(label); adds(label) || binds(role, label) || w.len() <= 5 && w.iter().any(|x| x == "checkout") || w.len() <= 4 && w.iter().any(|x| matches!(x.as_str(), "my" | "your")) && w.iter().any(|x| matches!(x.as_str(), "orders" | "bookings" | "trips" | "basket" | "cart" | "bag" | "wishlist" | "tickets")) }
+pub fn personal(role: &str, label: &str) -> bool { let w = words(label); adds(label) || binds(role, label) || w.len() <= 5 && w.iter().any(|x| x == "checkout") || w.len() <= 5 && w[0] == "add" && w.iter().any(|x| x == "wishlist") || w.len() <= 4 && w.iter().any(|x| matches!(x.as_str(), "my" | "your")) && w.iter().any(|x| matches!(x.as_str(), "orders" | "bookings" | "trips" | "basket" | "cart" | "bag" | "wishlist" | "tickets")) }
 
 // ---- money and dates ----
 /// Amounts with a currency, in hundredths, and how they are written: "₹1,29,999", "Rs. 499", "1200 rupees".
@@ -133,7 +137,7 @@ pub fn in_the_way(items: &[(&str, &str)]) -> Option<(usize, &'static str)> {
 #[derive(Default, Clone, Debug)]
 pub struct Deal { pub item: String, pub price: String, pub size: String, pub date: String, pub delivery: String,
     /// Something was put into a basket or taken for a booking; whether the model was told about a difference; the question the user said yes to.
-    pub taken: bool, pub told: bool, pub asked: String,
+    pub taken: bool, pub told: bool, pub asked: String, /** Everything this job has put into the basket. */ pub basket: Vec<String>, pub pushed: bool,
     /// The site and its account; whether the user wants to go on without one; what the page was still doing when we stopped waiting; the last page that stayed nearly empty.
     pub account: (String, Account), pub guest: bool, pub slow: String, pub thin: String }
 fn put(a: &mut String, v: &serde_json::Value) -> bool { match v.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none") && !s.eq_ignore_ascii_case("unknown") && *a != **s) { Some(s) => { *a = s.chars().take(120).collect(); true } None => false } }
@@ -151,7 +155,7 @@ impl Deal {
         match (wish(said), &near) {
             (Some(Price::Exactly(p)), Some(n)) if n.0 != p => bad.push(format!("it costs {} here, not {} as you said", n.1, money(p))),
             (Some(Price::Max(p)), Some(n)) if n.0 > p => bad.push(format!("it costs {} here, more than your {}", n.1, money(p))),
-            (_, Some(n)) if noted.as_ref().is_some_and(|x| x.0 != n.0) => bad.push(format!("it costs {} here, it was {} before", n.1, noted.map(|x| x.1).unwrap_or_default())), _ => {} }
+            (_, Some(n)) if noted.as_ref().is_some_and(|x| x.0 != n.0 && total(lines).is_none_or(|t| t.0 != x.0)) => bad.push(format!("it costs {} here, it was {} before", n.1, noted.map(|x| x.1).unwrap_or_default())), _ => {} }
         // The date the user named must stand on the page, if the page shows dates at all.
         let all: Vec<(u32, u32)> = lines.iter().flat_map(|l| dates(l)).collect(); if let Some(d) = dates(said).last().or(dates(&self.date).last()) { if !all.is_empty() && !all.contains(d) { bad.push(format!("the page does not show {} {}", d.0, MONTHS[d.1 as usize - 1])) } }
         bad
@@ -166,7 +170,7 @@ pub fn price_at(at: usize, lines: &[String]) -> Option<(i64, String)> { lines.it
 /// The question before money is spent: what, how much, whose account, and what does not fit.
 pub fn question(thing: &str, deal: &Deal, said: &str, account: &Account, lines: &[String]) -> String {
     let at = find(&deal.item, lines); let short = |s: &str, n: usize| if s.chars().count() > n { s.chars().take(n).collect::<String>() + "…" } else { s.to_string() };
-    let item = match at { Some(i) => { let l = &lines[i]; let l = short(l, 90); if deal.size.is_empty() || words(&l).contains(&deal.size.to_lowercase()) { l } else { format!("{l}, size {}", deal.size) } } None if deal.item.is_empty() => "not found on this page".into(), None => format!("{} (not found on this page)", short(&deal.item, 70)) };
+    let item = match at { Some(i) => { let l = short(lines[i].trim_start_matches(['•', '-', ' ']), 90); if deal.size.is_empty() || words(&l).contains(&deal.size.to_lowercase()) { l } else { format!("{l}, size {}", deal.size) } } None if deal.item.is_empty() => "not found on this page".into(), None => format!("{} (not found on this page)", short(&deal.item, 70)) };
     let sum = total(lines).map(|t| t.1).or_else(|| at.and_then(|i| price_at(i, lines)).map(|p| format!("{} for the item, no total shown yet", p.1))).unwrap_or("not shown on this page".into());
     let date = if deal.date.is_empty() { String::new() } else { format!("\nDate: {}", short(&deal.date, 40)) }; let bad = if deal.item.is_empty() { vec![] } else { deal.wrong(said, lines).into_iter().filter(|b| !b.ends_with("is not on this page")).collect() };
     format!("{thing}: this may spend money or bind you.\nItem: {item}{date}\nTotal: {sum}\nAccount: {}{}\nGo ahead?", account.shown(), if bad.is_empty() { String::new() } else { format!("\nCareful: {}", bad.join("; ")) })
@@ -200,6 +204,11 @@ mod tests { use super::*;
         assert_eq!(total(&l(&["Subtotal", "₹900", "Total savings: ₹50", "Delivery: ₹40", "Order total:", "₹940"])).unwrap().1, "₹940"); assert_eq!(total(&l(&["Total: ₹1,399"])).unwrap().0, 139900); assert!(total(&l(&["Kora shoes", "₹1,799"])).is_none());
         assert_eq!(wish("shoes under 2000 rupees in size 9"), Some(Price::Max(200000))); assert_eq!(wish("a phone below 15k"), Some(Price::Max(1500000))); assert_eq!(wish("not more than ₹1,500"), Some(Price::Max(150000))); assert_eq!(wish("a TV under 1.5 lakh"), Some(Price::Max(15000000))); assert_eq!(wish("backpack for 1199 rupees"), Some(Price::Exactly(119900)));
         for s in ["leave after 8 in the evening", "something under 5 minutes", "a run under 200 km", "a table for 4", "for more than 500 rupees"] { assert!(!matches!(wish(s), Some(Price::Max(_))), "{s}") } assert_eq!(wish("under 1000 rupees, no, under 2000 rupees"), Some(Price::Max(200000))); assert_eq!(money(12999900), "1,29,999"); assert_eq!(money(119900), "1,199");
+    }
+    #[test] fn the_basket_must_be_seen() {
+        assert!(in_basket("https://x.in/basket", &[])); assert!(in_basket("https://x.in/gp/cart/view.html", &[])); assert!(in_basket("https://x.in/p/1", &l(&["Added to cart"]))); assert!(!in_basket("https://x.in/p/1", &l(&["Kora shoes", "Please choose a size first.", "Add to basket"]))); assert!(!in_basket("https://x.in/p/1", &l(&["Your basket is empty."])));
+        assert!(wants_all("Book me a bus")); assert!(!wants_all("Put it into the basket")); assert!(!wants_all("fill the cart but do not order"));
+        let mut d = Deal::default(); d.note(&serde_json::json!({"item": "Kora shoes", "price": "₹1,839"})); assert!(d.wrong("", &l(&["Kora shoes ₹1,799", "Order total: ₹1,839"])).is_empty()); // it noted the total
     }
     #[test] fn days() { for s in ["5 January", "Jan 5th", "Tue, 5 Jan 2027", "05/01/2027", "2027-01-05"] { assert_eq!(dates(s), vec![(5, 1)], "{s}") } assert!(dates("Mark 5 items").is_empty()); assert!(dates("It may rain").is_empty()) }
     #[test] fn waiting_words() { for s in ["Loading…", "Loading more…", "Please wait while we find buses", "Searching for the best fares…"] { assert!(loading(s), "{s}") } for s in ["Loading dock shelves, steel", "Searching for shoes", "Shoes"] { assert!(!loading(s), "{s}") } }
