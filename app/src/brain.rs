@@ -612,7 +612,10 @@ impl Brain {
             Cmd::Settings => { self.log("settings saved"); if !self.job { self.close(); self.retry_at = None; if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } } }
             Cmd::Audio(a) => if self.talking { self.hear(a) },
             Cmd::Text(t) => { crate::clear_stop(); self.wake(); self.news = true; self.home = screen::front_app().map(|a| a.0); self.tried = true; self.used = Some(Instant::now()); if self.ws.is_none() { if let Err(e) = self.fresh() { return ui(Ui::Problem(e)) } } self.job = true; self.heard = t.clone(); BUSY.store(true, SeqCst); let s = self.look(); self.tell(&format!("The user said: \"{t}\". The user has finished talking. It is {} now.", clock()), s, true) }
-            Cmd::Stop => { if !self.job { return } self.log("STOPPED by the user"); ui(Ui::Stopped); self.finish("stopped by the user before it was finished"); }
+            Cmd::Stop => { if !self.job { return }
+                // The answer is on the screen already and only its end is still coming: going on with one's own work is not a "stop", and must not wipe it.
+                if self.showing && !self.talking { if let Some(s) = spoken(&self.say) { self.log("the user goes on; the answer stays"); self.answer(s); return self.finish("done") } }
+                self.log("STOPPED by the user"); ui(Ui::Stopped); self.finish("stopped by the user before it was finished"); }
             Cmd::Advice(id, a) => self.advised(id, a),
             Cmd::Thought(e, a) => self.thought(e, a), Cmd::Found(n, r) => self.far(n, r), Cmd::Finding(id, n, r) => self.back_with(id, n, r), Cmd::Verdict(id, a) => self.verdict(id, a),
             Cmd::Answer(i) => match self.ask.take() {
