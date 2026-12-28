@@ -178,5 +178,6 @@ fn action(a: Value) { unsafe {
 #[cfg(test)]
 mod tests { use super::*;
     #[test] fn text_cannot_break_out_of_the_script() { let s = script(&json!({"a": "</script>\u{2028}\u{2029}"})); assert!(!s.contains('<') && !s.contains('\u{2028}') && !s.contains('\u{2029}') && s.contains("\\u003c")) }
+    #[test] fn the_page_only_shows_plain_text() { for x in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "srcdoc", "DOMParser", "createContextualFragment"] { assert!(!PAGE.contains(x), "{x}") } }
     #[test] fn the_page_cannot_set_the_helper_flag() { let s = merge(json!({"agy": false, "mail": "Mail"}), &json!({"agy": "yes", "browser": "Safari", "x": 1})); assert_eq!(s, json!({"agy": false, "mail": "Mail", "browser": "Safari"})) }
 }

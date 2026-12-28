@@ -90,6 +90,8 @@ label{display:block;font-weight:650;font-size:.93rem;margin-bottom:.25rem}
 .log{list-style:none;padding:0;background:var(--card);border:1px solid var(--line);border-radius:1.2rem;overflow:hidden}
 .log li{display:flex;justify-content:space-between;align-items:center;gap:1.1rem;padding:.85rem 1.15rem;border-bottom:1px solid var(--line)}
 .log li:last-child{border-bottom:0}
+.log .said{min-width:0}
+.log .answer{margin:.3rem 0 0;white-space:pre-line;overflow-wrap:anywhere;font-size:.93rem;color:var(--soft)}
 .log span:first-child{overflow-wrap:anywhere;min-width:0;font-weight:550}
 .log .badge{flex:none;max-width:45%;overflow-wrap:anywhere;font-size:.86rem;font-weight:700;padding:.15rem .75rem;border-radius:1rem;background:var(--bad-bg);color:var(--bad)}
 .log .badge.done{background:var(--good-bg);color:var(--good)}
@@ -373,7 +375,10 @@ function drawHistory(list) {
     const li = el('li'), how = String(h.how || '');
     const word = how.startsWith('stopped') ? 'stopped' : how, badge = el('span', word);
     badge.className = word ? 'badge ' + (word === 'done' || word === 'stopped' ? word : '') : '';
-    li.append(el('span', String(h.text || '')), badge);
+    // Words and answers go in as plain text only, so nothing in them can run.
+    const said = el('div'); said.className = 'said'; said.append(el('span', String(h.text || '')));
+    if (typeof h.answer === 'string' && h.answer) { const a = el('p', h.answer); a.className = 'answer'; said.append(a); }
+    li.append(said, badge);
     ul.append(li);
   }
   $('history').replaceChildren(...box);

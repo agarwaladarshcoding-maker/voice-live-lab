@@ -1,5 +1,5 @@
 //! Hold right Option and talk. The model decides every step; real keys and clicks stop it.
-mod brain; mod ffi; mod files; mod hands; mod helper; mod history; mod key; mod memory; mod mic; mod overlay; mod pauses; mod quiet; mod reader; mod screen; mod settings; mod shell; mod window;
+mod brain; mod ffi; mod files; mod hands; mod helper; mod history; mod key; mod memory; mod mic; mod overlay; mod pauses; mod quiet; mod reader; mod screen; mod settings; mod shell; mod undo; mod window;
 use ffi::*;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
@@ -42,6 +42,7 @@ extern "C" fn tap(_: *const c_void, ty: u32, e: *mut c_void, _: *mut c_void) -> 
     let tx = TX.get().unwrap();
     if ty == 12 && key == TALK && DEAF.load(SeqCst) { STOP.store(true, SeqCst); let _ = tx.send(Cmd::Stop); return e }
     if ty == 12 && key == TALK && tag != hands::TAG { HELD.store(flags & 0x40 != 0, SeqCst); if flags & 0x40 == 0 { std::thread::spawn(quiet::off); } let _ = tx.send(if flags & 0x40 != 0 { Cmd::TalkDown } else { Cmd::TalkUp }); return e }
+    if ty == 10 && tag != hands::TAG { undo::KEYS.fetch_add(1, SeqCst); }
     if DRY.load(SeqCst) { return e }
     if BACKGROUND.load(SeqCst) { if ty == 10 && key == 53 && tag != hands::TAG { STOP.store(true, SeqCst); let _ = tx.send(Cmd::Stop); } return e }
     if !BUSY.load(SeqCst) { return e }

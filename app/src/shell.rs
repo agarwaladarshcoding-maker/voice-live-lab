@@ -4,7 +4,7 @@ const SECRET: [&str; 7] = [".ssh", ".aws", ".gnupg", ".netrc", "Library/Keychain
 const START: [&str; 8] = [".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".profile", "Library/LaunchAgents"];
 fn fence(home: &str) -> String { let l = |v: &[&str]| v.iter().map(|p| format!("(subpath \"{home}/{p}\")")).collect::<String>(); format!("(version 1)(allow default)(deny file-read* file-write* {})(deny file-write* {})", l(&SECRET), l(&START)) }
 /// The words of a command as the shell would see them. Err when it is more than plain words and quotes (pipes, variables, several commands).
-fn plain_words(cmd: &str) -> Result<Vec<Vec<String>>, ()> {
+pub fn plain_words(cmd: &str) -> Result<Vec<Vec<String>>, ()> {
     let (mut all, mut line, mut w, mut open, mut q) = (vec![], vec![], String::new(), false, None); let mut it = cmd.trim().chars().peekable();
     while let Some(c) = it.next() { match (q, c) {
         (Some('\''), '\'') | (Some('"'), '"') => q = None, (Some('\''), c) => w.push(c),

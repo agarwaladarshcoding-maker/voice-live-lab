@@ -1,6 +1,6 @@
 //! Voice in, steps out. One thread owns the socket, the microphone and the work loop.
 //! Speech is cut at short pauses; the next piece waits until the last answer arrived, because new speech cancels it.
-use crate::{files, hands, helper::{self, Partner}, history, memory, mic::{self, Mic}, pauses::{Now, Pauses}, quiet, reader, screen::{self, Screen}, settings, shell, stopped, ui, Cmd, Ui, BUSY};
+use crate::{files, hands, helper::{self, Partner}, history, memory, mic::{self, Mic}, pauses::{Now, Pauses}, quiet, reader, screen::{self, Screen}, settings, shell, stopped, ui, undo, Cmd, Ui, BUSY};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{Receiver, Sender}}, time::{Duration, Instant}};
@@ -95,7 +95,9 @@ struct Brain { big: Big, ws: Option<Ws>, cfg: Cfg, tx: Sender<Cmd>, out: VecDequ
     /// The notepad of this job: parts still to do, facts found, what was looked up, the old jobs that were shown.
     goal: String, goal_at: usize, waiting: String, idle_done: bool, ran: Option<(String, String)>, empty: u32, talks: u32, say: String, kept: String, owed: bool, showing: bool, plan: String, learned: Vec<String>, looked: Vec<String>, recalled: String,
     /// The look-up that is running: its number, where, what. The app and window title to come back to.
-    finding: Option<(u64, String, String)>, finds: u64, work: Option<(i32, String)> }
+    finding: Option<(u64, String, String)>, finds: u64, work: Option<(i32, String)>,
+    /// What the app really changed in the last job; the report of an undo in this job; the last answer the user saw in this job.
+    undo: undo::Record, undid: String, shown: String }
 
 fn setup(before: &str) -> Value {
     let mut sys = format!("{RULES}{}{}", settings::place(), crate::settings::prompt(&crate::settings::load())); if !before.is_empty() { sys += &format!("\nEarlier in this conversation: {before}") }
@@ -114,6 +116,8 @@ fn setup(before: &str) -> Value {
                 "goal": {"type": "STRING", "description": "In the first call of a job: what is different at the end, short"}, "what": {"type": "STRING", "description": "The question, search words, address, or file path. For how to do something, name the app or site: iMovie on Mac slow motion how to"}, "want": {"type": "STRING", "description": "For page and video: what you need to know from it"}, "learned": {"type": "STRING", "description": "What you found out so far that you will need, short"}}})),
             f("research", "For a big question that needs facts from several places before there is a good answer or decision: should I invest, which one should I buy, plan my trip, prepare me for a meeting, is this a good idea. Several researchers search the web at the same time in the background while you go on; a stronger thinker then settles it from all they found.", json!({"type": "OBJECT", "required": ["questions"], "properties": {"goal": {"type": "STRING", "description": "In the first call of a job: what the user has at the end, short"}, "questions": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "2 to 4 questions that together settle it, none needing the answer of another. Each complete by itself, with full names, country and time, for example: Tata Motors share price, P/E and newest quarterly result, December 2026. For a decision always one about what speaks against it. When the user adds something later, only the new questions."}, "instead": {"type": "BOOLEAN", "description": "true only when the user changed their mind and the earlier questions are no longer wanted"}}})),
             f("think", "Ask a smarter, slower helper that can search the web. Use it when there are several ways and you do not know the best, when a way failed, or when you need facts such as where something is officially available.", json!({"type": "OBJECT", "required": ["question"], "properties": {"question": {"type": "STRING", "description": "What you need to know, with the ways you see"}}})),
+            f("undo", "Take back what you did in the last job, or in this one: undo that, put it back, reverse it. The app has an exact record and tells the user what is back and what is not. Never undo by hand with act. Not for the user's own changes in an app (that is press cmd+z).", json!({"type": "OBJECT", "properties": {"more": {"type": "BOOLEAN", "description": "true only when the user also asked for something else that is still to be done after it"}}})),
+            f("last_answer", "Show the user your last answer once more: what did you say, show me that again. Never look it up again.", Value::Null),
             f("wait", "Nothing new to do yet.", Value::Null), f("finish", "The whole request is done.", json!({"type": "OBJECT", "required": ["result"], "properties": {"answer": {"type": "STRING", "description": "Leave it out for finished work, the app shows Done. Only when they greeted you, asked to know something, or a part could not be done: the answer in at most 60 words, plain text, only what you know for sure or have read"}, "result": {"type": "STRING", "enum": ["look at it", "just done"], "description": "look at it: the user asked to open, show, find or play something and wants to see it now. just done: the work itself was the goal (sent, saved, written, deleted, changed), so the user goes back to the app they came from."}}}))]}],
         "realtimeInputConfig": {"activityHandling": "START_OF_ACTIVITY_INTERRUPTS", "automaticActivityDetection": {"disabled": true}}, "inputAudioTranscription": {}, "outputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}})
 }
@@ -153,19 +157,33 @@ impl Brain {
         self.close(); self.calls.clear(); self.sent_screen.clear(); self.next = 0; self.cut = false;
         match crate::key::get().ok_or(NOT_SET_UP.to_string()).and_then(|k| connect(&k, &format!("{}{}", self.before, { let r = memory::recent(6); if r.is_empty() { String::new() } else { format!("\nNewest jobs before this one, finished, never do them again unless asked; use them only to understand words like again, same or yesterday:\n{r}") } }))) { Ok(w) => { self.ws = Some(w); self.retry_at = None; self.last_tx = Instant::now(); Ok(()) } Err(e) => { self.log(&format!("connect failed: {e}")); self.retry_at = Some(Instant::now() + Duration::from_secs(if e.contains("limit") { 20 } else { 4 })); Err(e) } }
     }
-    fn end_job(&mut self) { self.hang_up(); self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.advice = None; self.news = false; self.thought = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.goal.clear(); self.goal_at = 0; self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.waiting.clear(); self.idle_done = false; self.plan.clear(); self.learned.clear(); self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None)); }
+    fn end_job(&mut self) { self.hang_up(); self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.advice = None; self.news = false; self.thought = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.goal.clear(); self.goal_at = 0; self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.waiting.clear(); self.idle_done = false; self.plan.clear(); self.learned.clear(); self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; self.undid.clear(); self.shown.clear(); self.undo.job(self.id); BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None)); }
     fn finish(&mut self, how: &str) {
         self.log(&format!("{how}; {} tokens; heard: {}", self.tokens, self.heard.trim()));
         self.record(if how == "done" { "done" } else { "stopped" }); self.used = Some(Instant::now());
         let h: String = self.heard.trim().chars().take(300).collect(); if !h.is_empty() { self.before = format!("the user asked \"{h}\" and it was {how}.") } self.heard.clear(); self.tokens = 0; self.end_job(); let _ = self.fresh();
     }
-    fn record(&self, how: &str) { let words = self.heard.trim(); if self.cfg.text.is_none() && self.cfg.pcm.is_none() && !words.is_empty() { history::add(words, how) }
-        if !words.is_empty() { memory::add(&self.note(how)); memory::notepad(&self.note(how), &self.looked) } }
+    fn record(&self, how: &str) { let words = self.heard.trim();
+        if !words.is_empty() { history::add(words, how, &self.shown); memory::add(&self.note(how)); memory::notepad(&self.note(how), &self.looked) } }
     fn note<'a>(&'a self, how: &'a str) -> memory::Job<'a> { memory::Job { words: self.heard.trim(), how, did: &self.done, failed: &self.failed, learned: &self.learned, place: self.scr.as_ref().map(|s| format!("{} {}", s.app, s.url).trim().to_string()).unwrap_or_default() } }
     fn learn(&mut self, a: &Value) {
         if let Some(g) = a["goal"].as_str().map(str::trim).filter(|g| !g.is_empty() && *g != self.goal && (self.goal.is_empty() || self.heard.len() > self.goal_at)) { self.goal_at = self.heard.len(); self.goal = if self.goal.is_empty() || a["instead"] == true || self.done.is_empty() && self.big.asks.is_empty() { g.chars().take(300).collect() } else { let old: Vec<&str> = self.goal.split("; and: ").collect(); format!("{}; and: {}", old[old.len().saturating_sub(2)..].join("; and: "), g.chars().take(200).collect::<String>()) }; self.log(&format!("goal: {}", self.goal)) }
         if let Some(l) = a["learned"].as_str().map(str::trim).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("none")) { let l: String = l.chars().take(300).collect(); if !self.learned.contains(&l) { self.log(&format!("learned: {l}")); self.learned.push(l) } }
         if let Some(p) = a["plan"].as_str() { let p = p.trim(); self.plan = if p.trim_end_matches('.').eq_ignore_ascii_case("none") { String::new() } else { p.chars().take(400).collect() }; if !self.plan.is_empty() { self.log(&format!("plan: {}", self.plan)) } }
+    }
+    /// An answer on the screen. It is kept with the prompt, so the user can see it again.
+    fn answer(&mut self, s: String) { self.log(&format!("answer: {s}")); ui(Ui::Answer(s.chars().take(600).collect())); self.shown = s }
+    /// The words alone say it ("undo that", "what did you say?"): done at once, whatever the model wants.
+    fn plain_wish(&self) -> Option<undo::Wish> { if self.done.is_empty() && self.big.asks.is_empty() && !self.more_speech() && !stopped() { undo::wish(&self.heard) } else { None } }
+    fn grant(&mut self, w: undo::Wish) {
+        match w { undo::Wish::Undo => { let s = self.take_back(); self.answer(s) }
+            undo::Wish::Again => match history::last_answer() { Some(a) => { self.log("the last answer once more"); self.done.push("showed the last answer again".into()); ui(Ui::Answer(a.chars().take(600).collect())) } None => ui(Ui::Hint("There is no earlier answer".into())) } }
+        self.finish("done")
+    }
+    /// Undo from the app's own record. What it says comes from what really happened, never from the model.
+    fn take_back(&mut self) -> String {
+        if self.cfg.dry && !files::practice() { return "This is a practice run, so nothing was undone.".into() }
+        ui(Ui::Ring(None)); ui(Ui::Working("Undoing".into())); BUSY.store(true, SeqCst); let t = Instant::now(); let s = self.undo.undo(); self.log(&format!("UNDO in {} ms: {s}", t.elapsed().as_millis())); self.done.push(format!("undo: {s}")); s
     }
     fn fail(&mut self, why: String) { self.record(&why); self.heard.clear(); self.end_job(); ui(Ui::Problem(why)) }
 
@@ -214,7 +232,7 @@ impl Brain {
         let m: Value = serde_json::from_str(&t).unwrap_or_default();
         if std::env::var_os("ADA_EVENTS").is_some() { let c = &m["serverContent"]; let kinds: Vec<&str> = [(!c["modelTurn"].is_null(), "speech"), (c["generationComplete"] == true, "GENERATED"), (c["turnComplete"] == true, "TURN"), (c["interrupted"] == true, "interrupted"), (!m["toolCall"].is_null(), "tool")].iter().filter(|k| k.0).map(|k| k.1).collect(); if !kinds.is_empty() { self.log(&format!("  event {}", kinds.join("+"))) } }
         if let Some(n) = m["usageMetadata"]["promptTokenCount"].as_u64() { self.tokens += n; if std::env::var_os("ADA_EVENTS").is_some() { self.log(&format!("  {n} tokens {}", m["usageMetadata"]["promptTokensDetails"])) } }
-        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() { self.heard += t; self.heard.push(' '); self.log(&format!("heard: {t}")); self.news = true; quiet::heard(&self.heard); ui(Ui::Words(tail(&self.heard))) }
+        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() { self.heard += t; self.heard.push(' '); self.log(&format!("heard: {t}")); self.news = true; quiet::heard(&self.heard); ui(Ui::Words(tail(&self.heard))); }
         for c in m["toolCall"]["functionCalls"].as_array().into_iter().flatten() {
             self.send(json!({"toolResponse": {"functionResponses": [{"id": c["id"], "name": c["name"], "response": {"result": "ok"}, "scheduling": "SILENT"}]}})); // SILENT: anything else makes it repeat itself
             self.calls.push(c.clone());
@@ -230,6 +248,7 @@ impl Brain {
         if !m["serverContent"]["modelTurn"].is_null() && self.job && !self.cut && self.calls.is_empty() && self.awaiting.is_some() {
             if !self.more_speech() { self.talks += 1; if self.talks > 1 { self.talks = 1; self.awaiting = Some(Instant::now()); return true } self.say.clear() }
             self.log("it started talking; cut off"); self.cut = true; self.awaiting = None;
+            if let Some(w) = self.plain_wish() { self.grant(w); return true }
             if !self.more_speech() { self.waits += 1; if self.waits > 4 { self.stuck("I don't see how to go on. What should I do?".into(), vec!["Try again".into(), "Stop here".into()]); return true }
                 let s = self.settle(600); self.tell(&format!("The user cannot hear you. If you wanted to tell them something, call finish now with exactly that in answer. Otherwise make exactly one tool call.{}", self.facts()), s, true) }
             return true
@@ -247,6 +266,7 @@ impl Brain {
     fn more_speech(&self) -> bool { self.talking || !self.out.is_empty() }
 
     fn handle(&mut self, calls: Vec<Value>) {
+        if let Some(w) = self.plain_wish() { return self.grant(w) }
         self.rounds += 1;
         if self.rounds > if self.plan.is_empty() { 14 } else { 30 } { // many steps and still not done: think again instead of wandering
             return self.stuck("I am stuck on this. What should I do?".into(), vec!["Keep trying".into(), "Stop here".into()]) }
@@ -267,6 +287,11 @@ impl Brain {
                     if names.len() > 1 && used < 2 && !self.answered { return self.question("More than one thing fits. Which one?".into(), names.into_iter().take(5).collect()) }
                     self.waits = 0; let steps = a["steps"].as_array().cloned().unwrap_or_default(); return self.steps(steps, false)
                 }
+                "undo" | "last_answer" if self.more_speech() => return self.log("first the user finishes talking"),
+                "undo" if self.undid.is_empty() => { let more = a["more"] == true; let s = self.take_back(); if stopped() || !more { return { self.answer(s); self.finish("done") } }
+                    self.undid = s; let s = self.settle(600); let f = self.facts(); return self.tell(&format!("The undo is over; the user will be shown exactly what is back and what is not, so do not repeat it. Now do the rest of what they asked, then call finish.{f}"), s, true) }
+                "undo" => { let s = self.look(); let f = self.facts(); return self.tell(&format!("That was undone already in this job; do not call undo again.{f}"), s, true) }
+                "last_answer" => return self.grant(undo::Wish::Again),
                 "look_up" if self.big.busy() && ["web", "google", "page"].iter().any(|w| a["where"] == *w) => return self.log("the researchers already do that"),
                 "look_up" => return self.look_up(a),
                 "research" => { self.research(a); continue }
@@ -301,7 +326,8 @@ impl Brain {
                     self.verified = self.done.len(); self.log("checking before done"); let s = self.look(); let f = self.facts();
                     return self.tell(&format!("Check before finishing.{f} Opening something is not the same as deleting, sending or answering it. Compare with the goal, for the whole group and not only one of it. If any part is missing, do it now, going back if needed. Words like latest, free or play count too: the screen must show that they are true. If every part is done, call finish.{}", if self.advised { " You needed help with this one, so be strict: if the screen does not clearly show that it worked, do not call finish; call ask with why = user must choose, say plainly that you could not do it or are not sure, and offer Stop here." } else { "" }), s, true)
                 }
-                "finish" => if self.more_speech() { return } else { let say = if self.big.verdict.is_empty() { std::mem::take(&mut self.kept) } else { std::mem::take(&mut self.big.verdict) }; let say = if !self.done.is_empty() && !asks(&self.heard) && only_confirms(&say) { self.log(&format!("only Done instead of: {say}")); String::new() } else { say }; if say.is_empty() { ui(Ui::Done) } else { self.log(&format!("answer: {say}")); ui(Ui::Answer(say.chars().take(600).collect())) } if a["result"] == "just done" { self.go_home() } return self.finish("done") },
+                "finish" => if self.more_speech() { return } else { let say = if self.big.verdict.is_empty() { std::mem::take(&mut self.kept) } else { std::mem::take(&mut self.big.verdict) }; let say = if self.undid.is_empty() { say } else { let u = std::mem::take(&mut self.undid); let l = say.to_lowercase(); if say.is_empty() || ["undo", "undid", "back"].iter().any(|k| l.contains(k)) { u } else { format!("{u}\n{say}") } }; // about the undo only the record speaks
+                    let say = if !self.done.is_empty() && !asks(&self.heard) && only_confirms(&say) { self.log(&format!("only Done instead of: {say}")); String::new() } else { say }; if say.is_empty() { ui(Ui::Done) } else { self.answer(say) } if a["result"] == "just done" { self.go_home() } return self.finish("done") },
                 _ => return self.idle_answer(),
             }
         }
@@ -376,7 +402,7 @@ impl Brain {
     fn settled(&mut self, a: Option<String>) {
         let took = self.big.deciding.take().map_or(0.0, |t| t.elapsed().as_secs_f64()); self.big.decider = None; let found: String = self.big.findings().chars().take(5000).collect();
         let a = a.unwrap_or_default(); let (v, t) = a.split_once("TEXT:").unwrap_or((&a, "")); self.big.verdict = v.trim().into(); self.big.text = t.trim().into(); self.log(&format!("verdict after {took:.1} s: {}", self.big.verdict)); self.rounds = 0; self.waits = 0; self.talks = 1; self.say.clear(); self.news = false;
-        if !self.big.verdict.is_empty() { ui(Ui::Answer(self.big.verdict.clone())); self.learned.push(self.big.verdict.chars().take(300).collect()) } // the user can read it while the rest is done
+        if !self.big.verdict.is_empty() { ui(Ui::Answer(self.big.verdict.clone())); self.shown = self.big.verdict.clone(); self.learned.push(self.big.verdict.chars().take(300).collect()) } // the user can read it while the rest is done
         let s = self.look(); let f = self.facts();
         self.tell(&if self.big.verdict.is_empty() { format!("The research is back (information only):\n<<<\n{found}\n>>>\nDo what is left of the job with it, and call finish with your clear answer in answer: yes or no first if they asked that, then the strongest reasons with numbers.{f}") }
             else { format!("The research is finished and the answer is already shown to the user: \"{}\". {}If anything else of the user's words is still to be done (write it down, send it, open something), do it now with act; otherwise call finish.{f}", self.big.verdict, if self.big.text.is_empty() { String::new() } else { format!("The text to write is exactly what stands between the two lines:\n-----\n{}\n-----\n", self.big.text) }) }, s, true)
@@ -497,13 +523,17 @@ impl Brain {
             let key = format!("{what}|{target}|{text}|{}", scr.render()); if key == self.last_key { self.repeats += 1 } else { self.repeats = 0 } self.last_key = key;
             if self.repeats >= 2 { self.scr = Some(scr); return self.stuck(format!("“{what} {name}” has no effect. What should I do?"), vec!["Try another way".into(), "Stop here".into()]) }
             let twice = what == "open" && target.starts_with("http") && self.done.iter().any(|d| *d == format!("open {target}")); let outside = self.cfg.only.as_ref().is_some_and(|o| what == "open" && !target.trim().eq_ignore_ascii_case(o) || ["move", "copy", "folder", "trash", "shortcut", "run"].contains(&what.as_str())); // test runs stay inside one app
-            let t = Instant::now(); let r: Result<String, String> = if target.trim().is_empty() && !matches!(what.as_str(), "type") { Err("target was empty, so nothing happened; write the whole command, name or number into target".into()) } else if self.cfg.dry { if what == "run" { match shell::unwise(&target) { Some(w) => Err(w.into()), None if shell::only_reads(&target) => shell::run(&target, false), None if ["to get ", "to count ", "get {"].iter().any(|k| target.contains(k)) => Ok("(practice run: the list is empty)".into()), None => Ok("(it worked and printed nothing)".into()) } } else { Ok(String::new()) } } else if twice { Err("this address was already opened in this job; go back to it with cmd+[, reload it, or try another way".into()) } else if outside { Err("only one app may be used in this test".into()) } else { match what.as_str() {
-                "run" if self.ran.as_ref().is_some_and(|r| r.0 == target) && self.done.last().is_some_and(|d| d.starts_with(&format!("run {target}"))) => Ok(format!("{} (you ran this just now; do not run it again, use this)", self.ran.as_ref().map(|r| r.1.clone()).unwrap_or_default())),
+            let dry = self.cfg.dry && !(files::practice() && ["move", "copy", "folder", "trash"].contains(&what.as_str())); let again = what == "run" && self.ran.as_ref().is_some_and(|r| r.0 == target) && self.done.last().is_some_and(|d| d.starts_with(&format!("run {target}")));
+            // The undo record: only for steps that really happen.
+            let real = !dry && !twice && !outside && !again && !(target.trim().is_empty() && what != "type") && !(what == "run" && shell::unwise(&target).is_some()); let before = real.then(|| self.undo.before(&what, &target, &scr));
+            let t = Instant::now(); let r: Result<String, String> = if target.trim().is_empty() && !matches!(what.as_str(), "type") { Err("target was empty, so nothing happened; write the whole command, name or number into target".into()) } else if dry { if what == "run" { match shell::unwise(&target) { Some(w) => Err(w.into()), None if shell::only_reads(&target) => shell::run(&target, false), None if ["to get ", "to count ", "get {"].iter().any(|k| target.contains(k)) => Ok("(practice run: the list is empty)".into()), None => Ok("(it worked and printed nothing)".into()) } } else { Ok(String::new()) } } else if twice { Err("this address was already opened in this job; go back to it with cmd+[, reload it, or try another way".into()) } else if outside { Err("only one app may be used in this test".into()) } else { match what.as_str() {
+                "run" if again => Ok(format!("{} (you ran this just now; do not run it again, use this)", self.ran.as_ref().map(|r| r.1.clone()).unwrap_or_default())),
                 "run" if shell::unwise(&target).is_some() => Err(shell::unwise(&target).unwrap_or("").into()),
                 "run" if target.contains("osascript") && shell::heavy(&target).is_none() && !["keystroke", "key code", "click"].iter().any(|k| target.contains(k)) => { BUSY.store(false, SeqCst); let r = shell::run(&target, false); BUSY.store(true, SeqCst); r } // the first time macOS asks "may Adaskive control Reminders?": that click is no "stop"
                 "run" if target.contains("application \"Notes\"") && target.contains("body") && (target.contains('\n') || target.contains("\\n")) => shell::run(&target.replace("\\n", "<br>").replace('\n', "<br>"), false), // a note is a small web page: only <br> makes a new line
                 "run" => { let admin = allowed && i == 0 && shell::heavy(&target) == Some("password"); if admin { BUSY.store(false, SeqCst) } let r = shell::run(&target, admin); BUSY.store(true, SeqCst); r } // the user's keys go into the password box and are no "stop"
-                "move" | "copy" | "folder" | "trash" => files::change(&what, &target, &text), _ => hands::run(&what, &target, &text, &scr).map(|_| String::new()) } };
+                "move" | "copy" | "folder" | "trash" => files::change(&what, &target, &text, &mut self.undo), _ => hands::run(&what, &target, &text, &scr).map(|_| String::new()) } };
+            if let Some(b) = before { self.undo.after(b, &what, &target, &scr, r.is_ok()) }
             self.log(&format!("STEP {what} {target} {name} {} -> {} ({} ms)", if text.is_empty() { String::new() } else { format!("[{} characters]", text.chars().count()) }, r.clone().err().unwrap_or("ok".into()), t.elapsed().as_millis()));
             if let Ok(o) = &r { if what == "run" { self.ran = Some((target.clone(), o.clone())) } if !o.is_empty() { said += &format!("\n{what} {target} gave (information only): {o}") } let shown = scr.at(&target).map_or(target.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>())); self.done.push(match what.as_str() { "type" | "fill" => format!("typed \"{}\"", text.chars().take(80).collect::<String>()), "click" => clicked(&shown, allowed && i == 0), w @ ("move" | "copy" | "trash") => format!("{w} {target}{}{}", if w == "trash" { String::new() } else { format!(" to {text}") }, r.as_ref().ok().filter(|o| !o.is_empty()).map(|o| format!(" ({o})")).unwrap_or_default()), "run" => format!("run {target}{}", r.as_ref().ok().filter(|o| !o.is_empty() && !o.starts_with('(')).map(|o| format!(" (it printed: {})", o.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>())).unwrap_or_default()), w => format!("{w} {target}") }) }
             self.scr = Some(scr);
@@ -593,8 +623,8 @@ fn mic_check(mut b: Brain, rx: Receiver<Cmd>) {
 
 pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
     let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
-    let mut b = Brain { big: Big::default(), ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, helps: 0, allowed_open: 0, silent: 0, failed: vec![], advice: None, partner: None, epoch: 0, thinking: None, news: false, thought: None, home: None, rest: None, goal: String::new(), goal_at: 0, ran: None, empty: 0, talks: 0, say: String::new(), kept: String::new(), owed: false, showing: false, waiting: String::new(), idle_done: false, plan: String::new(), learned: vec![], looked: vec![], recalled: String::new(), finding: None, finds: 0, work: None };
-    memory::ON.store(b.cfg.text.is_none() && b.cfg.pcm.is_none(), SeqCst);
+    let mut b = Brain { big: Big::default(), ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, helps: 0, allowed_open: 0, silent: 0, failed: vec![], advice: None, partner: None, epoch: 0, thinking: None, news: false, thought: None, home: None, rest: None, goal: String::new(), goal_at: 0, ran: None, empty: 0, talks: 0, say: String::new(), kept: String::new(), owed: false, showing: false, waiting: String::new(), idle_done: false, plan: String::new(), learned: vec![], looked: vec![], recalled: String::new(), finding: None, finds: 0, work: None, undo: undo::Record::new(None), undid: String::new(), shown: String::new() };
+    memory::ON.store(b.cfg.text.is_none() && b.cfg.pcm.is_none(), SeqCst); b.undo = undo::Record::new(memory::dir());
     if b.cfg.mic_check { return mic_check(b, rx) }
     if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } // no connection until the key is used
     // Test runs: typed words, or a recording played in real time instead of the microphone.

@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::{io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::atomic::{AtomicBool, Ordering::SeqCst}};
 /// Off in test runs, unless they bring their own folder.
 pub static ON: AtomicBool = AtomicBool::new(true);
-fn dir() -> Option<PathBuf> { match std::env::var_os("ADA_MEMORY") { Some(d) => Some(d.into()), None => ON.load(SeqCst).then(crate::settings::dir) } }
+pub fn dir() -> Option<PathBuf> { match std::env::var_os("ADA_MEMORY") { Some(d) => Some(d.into()), None => ON.load(SeqCst).then(crate::settings::dir) } }
 fn write(name: &str, body: &str) { let Some(d) = dir() else { return }; let _ = std::fs::create_dir_all(&d); if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(d.join(name)) { let _ = f.write_all(body.as_bytes()); } }
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 fn load() -> Vec<Value> { dir().and_then(|d| std::fs::read_to_string(d.join("memory.jsonl")).ok()).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() }
@@ -19,9 +19,9 @@ pub fn notepad(j: &Job, looked: &[String]) {
     let part = |t: &str, v: &[String]| if v.is_empty() { String::new() } else { format!("\n## {t}\n{}", v.iter().map(|s| format!("- {}\n", plain(s))).collect::<String>()) };
     write("notepad.md", &format!("# {}\nNow: {}. In: {}\n{}{}{}{}", j.words.trim(), j.how, j.place, part("Done", j.did), part("Did not work", j.failed), part("Looked up", looked), part("Learned", j.learned)));
 }
-pub fn clear() { if let Some(d) = dir() { for f in ["memory.jsonl", "notepad.md"] { let _ = std::fs::remove_file(d.join(f)); } } }
+pub fn clear() { if let Some(d) = dir() { for f in ["memory.jsonl", "notepad.md", "undo.jsonl"] { let _ = std::fs::remove_file(d.join(f)); } } }
 
-fn ago(t: u64, now: u64) -> String { let m = now.saturating_sub(t) / 60; match m { 0..=59 => format!("{m} minutes ago"), 60..=1439 => format!("{} hours ago", m / 60), 1440..=2879 => "yesterday".into(), _ => format!("{} days ago", m / 1440) } }
+pub fn ago(t: u64, now: u64) -> String { let m = now.saturating_sub(t) / 60; match m { 0..=59 => format!("{m} minutes ago"), 60..=1439 => format!("{} hours ago", m / 60), 1440..=2879 => "yesterday".into(), _ => format!("{} days ago", m / 1440) } }
 fn line(v: &Value, now: u64, full: bool) -> String {
     let l = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ");
     let mut s = format!("{}: \"{}\" ({})", ago(v["t"].as_u64().unwrap_or(0), now), v["words"].as_str().unwrap_or(""), v["how"].as_str().unwrap_or(""));

@@ -1,9 +1,12 @@
 //! The user's own files: find, read, move, copy, new folder, Bin. Only inside the home folder, never in hidden folders or the Library, and nothing is ever overwritten.
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+use crate::undo::{self, Record};
 use objc2_foundation::NSString;
 use std::{path::{Component, Path, PathBuf}, process::Command, time::{Duration, Instant}};
 type Id = *mut AnyObject;
-fn home() -> PathBuf { PathBuf::from(std::env::var("ADA_REAL_HOME").or_else(|_| std::env::var("HOME")).unwrap_or_default()) }
+/// ADA_FILES: a folder that stands for the home folder in practice runs; only there the file steps then really happen.
+pub fn practice() -> bool { std::env::var_os("ADA_FILES").is_some() }
+pub fn home() -> PathBuf { PathBuf::from(std::env::var("ADA_FILES").or_else(|_| std::env::var("ADA_REAL_HOME")).or_else(|_| std::env::var("HOME")).unwrap_or_default()) }
 fn allowed(p: &Path, home: &Path) -> bool { p.strip_prefix(home).is_ok_and(|r| r.components().all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().starts_with('.'))) && r.components().next().is_some_and(|c| c.as_os_str() != "Library")) }
 /// "~/Desktop/a.txt" or a full path. Links are followed first, so a link cannot lead out of the home folder.
 pub fn path(s: &str) -> Result<PathBuf, String> {
@@ -53,22 +56,24 @@ pub fn read(s: &str) -> Result<String, String> {
     };
     if t.trim().is_empty() { Err("there is no text in it (perhaps a scan)".into()) } else { Ok(t) }
 }
+/// Everything that really changed goes into the undo record, one by one, so half a group is known too.
 /// move (also renames), copy, folder, trash. Moving into a folder keeps the name. "~/Desktop/Screenshot*.png" means all of them in one go. Says what happened, counted afterwards.
-pub fn change(what: &str, from: &str, to: &str) -> Result<String, String> {
-    if !from.contains('*') { return one(what, from, to).map(|_| String::new()) }
+pub fn change(what: &str, from: &str, to: &str, rec: &mut Record) -> Result<String, String> {
+    if !from.contains('*') { return one(what, from, to, rec).map(|_| String::new()) }
     let all = group(from)?; let n = all.len(); if what == "folder" { return Err("a new folder needs one name".into()) }
-    if what != "trash" { let d = path(to)?; if !d.exists() { std::fs::create_dir(&d).map_err(|e| e.to_string())? } if !d.is_dir() { return Err("several files can only go into a folder".into()) } }
-    let mut bad = vec![]; for p in &all { if crate::stopped() { break } if let Err(e) = one(what, &p.to_string_lossy(), to) { bad.push(format!("{}: {e}", p.file_name().unwrap_or_default().to_string_lossy())) } }
+    if what != "trash" { let d = path(to)?; if !d.exists() { std::fs::create_dir(&d).map_err(|e| e.to_string())?; rec.note(undo::made(&d)) } if !d.is_dir() { return Err("several files can only go into a folder".into()) } }
+    let mut bad = vec![]; for p in &all { if crate::stopped() { break } if let Err(e) = one(what, &p.to_string_lossy(), to, rec) { bad.push(format!("{}: {e}", p.file_name().unwrap_or_default().to_string_lossy())) } }
     let left = group(from).map_or(0, |v| v.len()); let did = match what { "trash" => "put in the Bin", "copy" => "copied", _ => "moved" };
     if bad.len() == n { return Err(bad.remove(0)) } Ok(format!("{} of {n} {did}; {left} that fit are still in the old place{}", n - bad.len(), if bad.is_empty() { String::new() } else { format!("; not done: {}", bad.iter().take(3).cloned().collect::<Vec<_>>().join(", ")) }))
 }
-fn bin(a: &Path) -> Result<(), String> { unsafe { let s = NSString::from_str(&a.to_string_lossy()); let u: Id = msg_send![class!(NSURL), fileURLWithPath: &*s]; let m: Id = msg_send![class!(NSFileManager), defaultManager]; let none: Id = std::ptr::null_mut(); let ok: bool = msg_send![m, trashItemAtURL: u, resultingItemURL: none as *mut Id, error: none as *mut Id]; if ok { Ok(()) } else { Err("it could not be put in the Bin".into()) } } }
-fn one(what: &str, from: &str, to: &str) -> Result<(), String> {
-    if what == "folder" { let p = path(from)?; return if p.exists() { Err("that folder is already there".into()) } else { std::fs::create_dir(&p).map_err(|e| e.to_string()) } }
+/// Says where in the Bin it is now.
+pub fn bin(a: &Path) -> Result<PathBuf, String> { unsafe { let s = NSString::from_str(&a.to_string_lossy()); let u: Id = msg_send![class!(NSURL), fileURLWithPath: &*s]; let m: Id = msg_send![class!(NSFileManager), defaultManager]; let mut now: Id = std::ptr::null_mut(); let none: Id = std::ptr::null_mut(); let ok: bool = msg_send![m, trashItemAtURL: u, resultingItemURL: &mut now as *mut Id, error: none as *mut Id]; if ok { let p: Option<Retained<NSString>> = if now.is_null() { None } else { msg_send![now, path] }; Ok(p.map(|p| PathBuf::from(p.to_string())).unwrap_or_default()) } else { Err("it could not be put in the Bin".into()) } } }
+fn one(what: &str, from: &str, to: &str, rec: &mut Record) -> Result<(), String> {
+    if what == "folder" { let p = path(from)?; return if p.exists() { Err("that folder is already there".into()) } else { std::fs::create_dir(&p).map_err(|e| e.to_string())?; rec.note(undo::made(&p)); Ok(()) } }
     let a = there(from)?;
-    if what == "trash" { return bin(&a) }
-    let mut b = path(to)?; if b.is_dir() { b = b.join(a.file_name().ok_or("no name")?) } if b.exists() { return Err(format!("there is already something called {}", b.file_name().unwrap_or_default().to_string_lossy())) } if b.starts_with(&a) { return Err("a folder cannot go into itself".into()) }
-    if what == "copy" { let o = Command::new("/bin/cp").args(["-Rn"]).arg(&a).arg(&b).output().map_err(|e| e.to_string())?; if o.status.success() { Ok(()) } else { Err("it could not be copied".into()) } } else { std::fs::rename(&a, &b).map_err(|e| e.to_string()) }
+    if what == "trash" { let b = bin(&a)?; rec.note(undo::binned(&a, &b)); return Ok(()) }
+    let mut b = path(to)?; if b.is_dir() { b = b.join(a.file_name().ok_or("no name")?) } if undo::taken(&b) { return Err(format!("there is already something called {}", b.file_name().unwrap_or_default().to_string_lossy())) } if b.starts_with(&a) { return Err("a folder cannot go into itself".into()) }
+    if what == "copy" { let o = Command::new("/bin/cp").args(["-Rn"]).arg(&a).arg(&b).output().map_err(|e| e.to_string())?; if undo::taken(&b) { rec.note(undo::copied(&b)) } if o.status.success() { Ok(()) } else { Err("it could not be copied, or only a part of it".into()) } } else { undo::rename_new(&a, &b)?; rec.note(undo::moved(&a, &b)); Ok(()) }
 }
 /// The user's own Shortcuts: their names, or run one (at most 20 s).
 pub fn shortcuts() -> Result<String, String> { let o = Command::new("/usr/bin/shortcuts").arg("list").output().map_err(|e| e.to_string())?; let s = String::from_utf8_lossy(&o.stdout).trim().to_string(); if s.is_empty() { Err("the user has no shortcuts".into()) } else { Ok(s) } }
@@ -83,6 +88,7 @@ mod tests { use super::*;
     #[test] fn only_the_users_own_files() { let h = Path::new("/Users/a"); for (p, ok) in [("/Users/a/Desktop/x.txt", true), ("/Users/a/.ssh/id", false), ("/Users/a/Library/Mail", false), ("/etc/passwd", false), ("/Users/a", false), ("/Users/b/x", false)] { assert_eq!(allowed(Path::new(p), h), ok, "{p}") } assert!(path("~/Desktop/../.ssh/id").is_err()); assert!(path("/etc/hosts").is_err()) }
     #[test] fn patterns() { assert!(fits("Screenshot*.png", "screenshot 1 PM.png")); assert!(!fits("Screenshot*.png", "code - screenshot.png")); assert!(fits("*a*b*", "xaybz")); assert!(!fits("ab*ba", "aba")) }
     #[test] fn move_copy_and_never_overwrite() {
+        let mut rec = Record::new(None); let mut change = |a: &str, b: &str, c: &str| super::change(a, b, c, &mut rec);
         let d = home().canonicalize().unwrap().join(format!("adaskive-test-{}", std::process::id())); let s = |n: &str| d.join(n).to_string_lossy().into_owned(); change("folder", &d.to_string_lossy(), "").unwrap(); std::fs::write(d.join("a.txt"), "one").unwrap(); std::fs::write(d.join("b.txt"), "two").unwrap();
         assert!(change("move", &s("a.txt"), &s("b.txt")).is_err()); change("folder", &s("in"), "").unwrap(); change("move", &s("a.txt"), &s("in")).unwrap(); change("copy", &s("in/a.txt"), &s("c.txt")).unwrap(); assert_eq!(read(&s("c.txt")).unwrap(), "one"); assert!(read(&s("in")).unwrap().contains("a.txt")); assert!(change("move", &s("in"), &s("in/in2")).is_err());
         for i in 0..30 { std::fs::write(d.join(format!("Shot {i} at 1.png")), "x").unwrap() } assert_eq!(change("move", &s("shot*.png"), &s("Shots")).unwrap(), "30 of 30 moved; 0 that fit are still in the old place"); assert!(find(&s("Shots/Shot")).unwrap().contains("30 times Shot # at #.png")); assert!(change("trash", &s("*"), "").is_err()); assert!(d.join("b.txt").exists());
