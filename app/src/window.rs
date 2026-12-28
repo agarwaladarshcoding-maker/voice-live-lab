@@ -22,6 +22,7 @@ const MIC_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?
 thread_local!(static WIN: Cell<(Id, Id)> = const { Cell::new((NIL, NIL)) }); // window, web view
 thread_local!(static LOADED: Cell<bool> = const { Cell::new(false) });
 thread_local!(static DELEGATE: Cell<Id> = const { Cell::new(NIL) });
+thread_local!(static CLOSING: Cell<bool> = const { Cell::new(false) }); // close once full screen is left
 /// What the last look at the helper said: "", "checking", "ok", "missing" or "signin".
 static AGY: Mutex<&str> = Mutex::new("");
 
@@ -31,6 +32,10 @@ static AGY: Mutex<&str> = Mutex::new("");
 define_class!(#[unsafe(super(NSObject))] #[thread_kind = MainThreadOnly] #[name = "AdaDelegate"] struct Delegate;
     impl Delegate {
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))] fn reopen(&self, _: Id, _: bool) -> bool { show(); true }
+        // A full screen window leaves its Space first, then closes, so no black Space is left behind.
+        #[unsafe(method(windowShouldClose:))] fn may_close(&self, w: Id) -> bool { unsafe { !leave_full_screen(w) } }
+        #[unsafe(method(windowDidExitFullScreen:))] fn left(&self, _: Id) { if CLOSING.replace(false) { on_main(close) } }
+        #[unsafe(method(windowDidFailToExitFullScreen:))] fn stayed(&self, _: Id) { CLOSING.set(false) }
         #[unsafe(method(windowWillClose:))] fn closing(&self, _: Id) { unsafe { release() } }
         #[unsafe(method(userContentController:didReceiveScriptMessage:))] fn message(&self, _: Id, m: Id) { unsafe {
             let body: Id = msg_send![m, body]; if body.is_null() { return }
@@ -53,14 +58,26 @@ pub fn setup() {
         for (title, act, k) in [("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a"), ("Close Window", sel!(performClose:), "w")] {
             let (t, k) = (NSString::from_str(title), NSString::from_str(k)); let _: Id = msg_send![edit, addItemWithTitle: &*t, action: act, keyEquivalent: &*k];
         }
-        let item: Id = msg_send![class!(NSMenuItem), new]; let _: () = msg_send![item, setSubmenu: edit]; let _: () = msg_send![bar, addItem: item]; let _: () = msg_send![app, setMainMenu: bar];
+        let view = menu("View"); let (t, k) = (NSString::from_str("Enter Full Screen"), NSString::from_str("f"));
+        let full: Id = msg_send![view, addItemWithTitle: &*t, action: sel!(toggleFullScreen:), keyEquivalent: &*k]; let _: () = msg_send![full, setKeyEquivalentModifierMask: (1usize << 18) | (1usize << 20)]; // Control-Command-F
+        for m in [edit, view] { let item: Id = msg_send![class!(NSMenuItem), new]; let _: () = msg_send![item, setSubmenu: m]; let _: () = msg_send![bar, addItem: item]; }
+        let _: () = msg_send![app, setMainMenu: bar];
     }
     if !settings::ready() { show() }
 }
 unsafe fn menu(title: &str) -> Id { let t = NSString::from_str(title); let m: Id = msg_send![class!(NSMenu), alloc]; msg_send![m, initWithTitle: &*t] }
 
+/// True when the window is full screen: it is asked to leave, and closes when it has.
+unsafe fn leave_full_screen(w: Id) -> bool {
+    let mask: usize = msg_send![w, styleMask]; if mask & (1 << 14) == 0 { return false }
+    if !CLOSING.replace(true) { let _: () = msg_send![w, toggleFullScreen: NIL]; }
+    true
+}
+fn close() { let w = WIN.get().0; if !w.is_null() { unsafe { if !leave_full_screen(w) { let _: () = msg_send![w, close]; } } } }
+
 pub fn show() {
     if DELEGATE.get().is_null() { return }
+    CLOSING.set(false);
     unsafe {
         if WIN.get().0.is_null() { open() }
         let app: Id = msg_send![class!(NSApplication), sharedApplication]; let _: () = msg_send![app, activateIgnoringOtherApps: true];
@@ -69,8 +86,10 @@ pub fn show() {
 }
 unsafe fn open() {
     let d = DELEGATE.get(); let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(780.0, 600.0));
-    let w: Id = msg_send![class!(NSWindow), alloc]; let w: Id = msg_send![w, initWithContentRect: frame, styleMask: 3usize, backing: 2usize, defer: false]; // titled, closable
+    let w: Id = msg_send![class!(NSWindow), alloc]; let w: Id = msg_send![w, initWithContentRect: frame, styleMask: 15usize, backing: 2usize, defer: false]; // titled, closable, miniaturizable, resizable
     let t = NSString::from_str("Adaskive"); let _: () = msg_send![w, setTitle: &*t]; let _: () = msg_send![w, setReleasedWhenClosed: false]; let _: () = msg_send![w, setDelegate: d]; let _: () = msg_send![w, center];
+    let _: () = msg_send![w, setCollectionBehavior: 1usize << 7]; let _: () = msg_send![w, setContentMinSize: frame.size]; // the green button goes full screen
+    let t = NSString::from_str("NSAppearanceNameAqua"); let light: Id = msg_send![class!(NSAppearance), appearanceNamed: &*t]; let _: () = msg_send![w, setAppearance: light]; // always light
     let cfg: Id = msg_send![class!(WKWebViewConfiguration), new]; let ucc: Id = msg_send![cfg, userContentController]; let name = NSString::from_str("app"); let _: () = msg_send![ucc, addScriptMessageHandler: d, name: &*name];
     let v: Id = msg_send![class!(WKWebView), alloc]; let v: Id = msg_send![v, initWithFrame: frame, configuration: cfg]; let _: () = msg_send![cfg, release];
     let _: () = msg_send![v, setNavigationDelegate: d]; let _: () = msg_send![w, setContentView: v]; let _: () = msg_send![v, release]; // the window holds it
@@ -150,7 +169,7 @@ fn action(a: Value) { unsafe {
             send(state())
         }
         "clear" => { history::clear(); send(state()) }
-        "close" => on_main(|| { let w = WIN.get().0; if !w.is_null() { let _: () = msg_send![w, close]; } }), // not while the page is still calling us
+        "close" => on_main(close), // not while the page is still calling us
         "quit" => { let app: Id = msg_send![class!(NSApplication), sharedApplication]; let _: () = msg_send![app, terminate: NIL]; }
         _ => {}
     }
