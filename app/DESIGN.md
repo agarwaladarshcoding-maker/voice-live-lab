@@ -169,7 +169,16 @@ Each path uses `<path transform="translate(x y)" d="…"/>` inside a `viewBox="0
 | `icon/undone` | `13x13` | `stroke: muted / 1.2` | `(2.2 2.6)` `M 2.16 0 L 0 2.16 M 0 2.16 L 2.16 4.33 M 0 2.16 L 5.63 2.16 C 7.36 2.16 8.66 3.46 8.66 5.02 C 8.66 6.58 7.36 7.80 5.63 7.80 L 3.03 7.80` |
 | `icon/undo` | `15x15` | `stroke: text / 1.4` | `(2.5 3)` `M 2.5 0 L 0 2.5 M 0 2.5 L 2.5 5 M 0 2.5 L 6.5 2.5 C 8.5 2.5 10 4.00 10 5.80 C 10 7.60 8.5 9 6.5 9 L 3.5 9` |
 
-> Unnamed icon slots in `export1.txt`/`export2.txt` whose SVG paths were not included in `export3.txt`: `Usage limits` sidebar row (`15x15`, `stroke:muted/1.8`, gauge), Usage sheet expand button (`16x16`, `stroke:text/1.8`), Usage sheet Gemini key icon (`20x20`, `stroke:link/1.8`), Usage sheet Antigravity icon (`20x20`, `stroke:working/1.8`), Usage sheet reset clock (`12x12`, `stroke:text/1.8`). See Section 11.
+More icons (all `stroke / 1.8`, round ends):
+
+| Name | Box | Stroke | Paths |
+| --- | --- | --- | --- |
+| `icon/usage` (sidebar row) | `15x15` | `muted` | `(3.13 3.13)` `M 0 9.38 L 0 4.38 M 4.38 9.38 L 4.38 0 M 8.75 9.38 L 8.75 5.63` |
+| `icon/key` (Gemini key on the usage sheet) | `20x20` | `link` | `(2.5 2.5)` `M 7.5 0 C 8.33 4.17 10.83 6.67 15 7.5 C 10.83 8.33 8.33 10.83 7.5 15 C 6.67 10.83 4.17 8.33 0 7.5 C 4.17 6.67 6.67 4.17 7.5 0 Z` |
+| `icon/agy` (Antigravity on the usage sheet) | `20x20` | `working` | `(3.33 3.33)` `M 0 13.33 L 6.67 0 L 13.33 13.33 M 3.33 8.33 C 5 6.67 8.33 6.67 10 8.33` |
+| `icon/reset` (reset pill) | `12x12` | `text` | `(2 2)` `M 0 4 C 0 6 1.6 7.8 3.02 8 C 5.2 8.4 7.98 6.6 8 4 C 8 1.9 6.1 0.12 4.01 0.12 C 3.1 0.12 2.21 0.43 1.5 1 M 0 0 L 0 2 L 2 2` |
+
+All icons and strokes have round ends and round corners.
 
 ### Panel Signs (15 Sign variants in `## Signs`)
 
@@ -383,7 +392,7 @@ Shared sidebar (`240x760`): `Night sky header`, `Brand header`, `Search`, histor
 #### 20 Problems, notice variants
 Shown one at a time at the top of `Main` (priority: `access` → `key` → `limit` → `helper`):
 - **Gemini key (`bad` dot):** `"The Gemini key does not work"` — button `Change key` (`accent`).
-- **Free limit (`warn` dot):** `"Free limit reached. It goes on by itself in {secs} s."` — no button.
+- **Free limit (`warn` dot):** `"Free limit reached. Say it again in {secs} s."` — no button; the seconds count down in the page, then the notice goes.
 - **Helper (`warn` dot):** `"The helper agy is not set up. Small jobs work without it."` — button `Set up` (`raised`).
 - **Accessibility (`bad` dot):** `"Adaskive cannot work yet. Turn on Accessibility."` — button `Open System Settings` (`accent`).
 
@@ -437,7 +446,7 @@ Shown one at a time at the top of `Main` (priority: `access` → `key` → `limi
 | 23 | `Long answer` | `360x138` | `edge/1` | `lines` | 4–5 lines (`13/19`, `272w`) | `"Open in Adaskive"` (`link`), `"Copy"` (`56x28`, `raised`, `r14`), Stop (`Hide`) | `5–25 s` (175 wpm), pauses on hover | `Ui::Answer(s)` / `Cmd::Open`, `Cmd::Copy`, `Cmd::Hide` |
 | 24 | `Last answer again` | `360x158` | `edge/1` | `lines` | `"Your last answer, {ago}"` (`11.5 muted`) + answer | `"Open in Adaskive"`, `"Copy"`, Stop (`Hide`) | `5–25 s`, pauses on hover | `Ui::Again(s, ago)` / `Cmd::Open`, `Cmd::Copy`, `Cmd::Hide` |
 | 25 | `Key does not work` | `360x56` | `edge/1` | `problem` | `"Wrong Gemini key"` / `"Paste a new one to go on"` | `"Change key"` (`95x30`, `accent`, `r15`), Stop (`Hide`) | `6 s` | `Ui::Problem(s)` / `Cmd::Fix`, `Cmd::Hide` |
-| 26 | `Free limit` | `280x56` | `edge/1` | `dots` | `"Free limit reached"` / `"Goes on by itself in {n} s"` | Stop only | While waiting | `Ui::Problem(s)` / `Cmd::Stop` |
+| 26 | `Free limit` | `280x56` | `edge/1` | `dots` | `"Free limit reached"` / `"Say it again in {n} s"` (counts down; the job is over, so the app does not go on by itself) | x | Until 0 | `Ui::Problem(s, Fix::Wait(n))` / hide |
 | 27 | `Helper missing` | `360x56` | `edge/1` | `problem` | `"The helper is missing"` / `"Big questions take longer without it"` | `"Set it up"` (`75x30`, `accent`, `r15`), Stop (`Hide`) | `6 s` | `Ui::Problem(s)` / `Cmd::Fix`, `Cmd::Hide` |
 | 28 | `Accessibility off` | `360x56` | `edge/1` | `problem` | `"Adaskive cannot work yet"` / `"Accessibility is off"` | `"Turn it on"` (`81x30`, `accent`, `r15`), Stop (`Hide`) | `6 s` | `Ui::Problem(s)` / `Cmd::Fix`, `Cmd::Hide` |
 
@@ -563,13 +572,13 @@ One rule: the page and the panel only show and ask. Everything they show comes f
 | `key` | `v`: the pasted key | app tests it with Google, answers `key` |
 | `keypage`, `agypage` | | opens Google's key page / the agy page in the browser |
 | `agy` | | checks the helper (up to 30 s), answers `agy` |
-| `agylogin`, `agylogout` | | sign in opens a small window; sign out answers `note` and `state` |
+| `agylogin`, `agylogout` | | sign in opens a small window; sign out answers `note` and `state`. The page asks first: "This signs agy out on this whole Mac, also for other programs." |
 | `ax`, `mic` | | asks for the permission or opens the right page of System Settings |
 | `set` | `v`: object of changed settings, strings only: `name`, `phrases`, `browser`, `mail`, `calendar`, `chat`, `notes`, `music`, `files`, `main`, `mic` ("earbuds" or ""), `quiet` ("off" or ""), `setup` ("done") | saved at once, answers `saved` and `state` |
 | `login` | `on`: true/false | start with the Mac |
 | `undo` | | takes back the last job (only while `state.undo` is not 0), answers `undone` with one plain sentence |
 | `forget` | `t`, `i` | removes one learned line: job time `t`, line `i` |
-| `forgetall` | | removes everything learned and the phrases and usual apps |
+| `forgetall` | | removes everything learned and the phrases and usual apps. The page asks first, with the same dialog as Clear history |
 | `usage` | | asks agy for its limits (about 8 s), answers `usage` |
 | `copy` | `v`: text | puts the text on the clipboard |
 | `clear` | | clears the history (after the page's own question) |
@@ -582,13 +591,15 @@ The app calls `show(m)`; `m` has one or more of these keys.
 - `history` items, oldest first: `{ t: end time in Unix seconds, text: the user's words, title?: short goal, how: "done"|"stopped…"|a problem in words, answer?: text, secs?: whole job, steps?: [{ what: text, secs: number, app?: name }], u?: number }`. Older items have only `t`, `text`, `how` and maybe `answer`. The Undo button shows only on the item whose `u` equals `state.undo` (and is not 0).
 - `now` (also sent alone, whenever it changes): `{ state: "idle"|"listening"|"working"|"asking", text: what the panel shows now, words: the words understood so far, tokens: used in the last 60 s, limit: 65000 }`
 - `key`: "ok" or the reason; `agy`: "ok"|"missing"|"signin"; `saved`: bool; `note`: a sentence to show; `undone`: a sentence.
-- `usage`: `{ rows: [{name, left: percent, reset: Unix seconds or 0}], error?: sentence }`
+- `usage`: `{ rows: [{name, left: percent, reset: ISO time text or ""}], error?: sentence }`
+- `go`: where to go now: "answer" (the newest item of the list), "key", "helper", "access". It can come together with `state`.
+- `changed`: true: the list may be newer, ask for `state` with the `h` you have.
 
 ### What decides the notice (one at a time, first match)
 `access` (Accessibility or microphone off) → `key` (Google refused it) → `limit` (with seconds) → `helper`.
 
 ### Rust side for the panel
 `Ui` in `main.rs` is the only way to show something on the panel; `Cmd` is the only way back.
-- `Ui::Starting, Ready, Listening, Hint(s), Working(s), Ask(q, choices, risky), Answer(s), Again(s, ago) /* last answer once more */, Done(what, undo) /* what may be empty; undo: show the button */, Undone(s), Stopped, Problem(s), Level(v), Words(s), Ring(rect)`
-- `Cmd::Stop, Cmd::Answer(i), Cmd::Undo, Cmd::Open /* the window with this answer */, Cmd::Copy /* the answer on the panel */, Cmd::Fix /* the bright button of a problem: opens the window at the right place */, Cmd::Hide /* the x when there is nothing to stop */`
+- `Ui::Starting, Ready, Listening, Hint(s), Working(s), Ask(q, choices, risky), Answer(s), Again(s, ago) /* last answer once more */, Done(what, undo) /* what may be empty or have a second line; undo: show the button */, Undone(s), Stopped, Problem(s, fix) /* s may have a second line */, Level(v), Words(s), Ring(rect)`; `Fix::{No, Key, Wait(seconds), Helper, Access}`
+- `Cmd::Stop, Cmd::Answer(i), Cmd::Undo`. The other buttons need no job and are done by the panel itself on the main thread: Copy = `window::copy(text)`, Open in Adaskive = `window::show_at("answer")`, the bright button of a problem = `window::show_at("key" | "helper" | "access")`, x with nothing to stop = hide.
 - A money question arrives as `Ui::Ask(q, ["Don’t", "Go ahead"], true)` where `q` has lines `Item: …`, `Date: …`, `Total: …`, `Account: …`, `Careful: …`. The panel only lays these lines out; a line it does not know is shown as it is, never dropped. Choice 0 is always the safe one.

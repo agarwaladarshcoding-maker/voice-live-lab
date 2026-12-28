@@ -29,10 +29,8 @@ static AGY: Mutex<&str> = Mutex::new("");
 
 /// The font of the window and the panel (DM Sans, open licence, ui/DMSans-OFL.txt), only the letters that are needed.
 pub const FONT: &[u8] = include_bytes!("../ui/DMSans.ttf");
-/// Where the page goes when it has loaded: "answer", "key", "helper" or "access".
-thread_local!(static GO: Cell<&'static str> = const { Cell::new("") });
-/// What the panel shows now: state, text, the words understood so far.
-thread_local!(static NOW: RefCell<(&'static str, String, String)> = const { RefCell::new(("idle", String::new(), String::new())) });
+thread_local!(static GO: Cell<&'static str> = const { Cell::new("") }); // where the page goes when it has loaded: "answer", "key", "helper" or "access"
+thread_local!(static NOW: RefCell<(&'static str, String, String)> = const { RefCell::new(("idle", String::new(), String::new())) }); // what the panel shows: state, text, the words understood so far
 /// What keeps the app from working: kind, and when it is over by itself.
 static TROUBLE: Mutex<Option<(&str, Option<Instant>)>> = Mutex::new(None);
 
@@ -84,7 +82,7 @@ unsafe fn leave_full_screen(w: Id) -> bool {
     true
 }
 /// Opens the window at one place, also when it is open already.
-pub fn show_at(place: &'static str) { GO.set(place); show(); if !WIN.get().1.is_null() { send(json!({"go": place})) } }
+pub fn show_at(place: &'static str) { let open = !WIN.get().1.is_null(); if !open { GO.set(place) } show(); if open { send(json!({"go": place})) } }
 /// Everything the panel shows passes here first, so the window knows the same.
 pub fn now(u: &Ui) {
     let trouble = |t| *TROUBLE.lock().unwrap() = t;
