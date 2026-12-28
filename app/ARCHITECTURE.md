@@ -12,6 +12,17 @@
 | Partner: Gemini Helium (low) | thinks along and helps when the fast brain is stuck | 4 to 10 s |
 | Plain code | does the steps, guards, checks, remembers | at once |
 
+## From the key to "Done"
+
+1. **Key down.** The microphone starts. Music or a video is paused and other sound is muted (not paused during a call).
+2. **"Ready"** comes with the first real sound of the microphone, not with its empty start. From then on every word is kept, also while the connection is still being made.
+3. **While talking.** Speech is cut at pauses of 0.2 s and sent. The last 4 understood words stand under the pill, about 0.3 s after each pause; later when a step is still running, because the next piece waits for it.
+4. **Key up.** The microphone is off and the sound comes back at once. The old music stays off only when the words were about playing, pausing or muting.
+5. **Output.** Finished work: "Done" with the last words, 2.5 s. Something to know, a number, or bad news: a text that goes by itself after 5 s, longer ones after their reading time (up to 25 s); the pointer on it keeps it, a click closes it. A question with choices stays until it is answered.
+6. **Nothing understood.** It says which one it was: key let go too early, no sound from the microphone, nothing said, or not caught.
+
+What it did is written to `log.txt` in `~/Library/Application Support/Adaskive`, on this Mac only, at most 1 MB. "Clear" in the window deletes it too.
+
 ## A small job
 
 1. **Meaning:** it writes down what will be different at the end.
@@ -50,10 +61,12 @@ While only researchers work, the user can go on using the Mac; escape stops it. 
 
 ## Files
 
-`brain.rs` connection, work loop, big jobs. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `files.rs` files. `screen.rs` reading the window. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
+`brain.rs` connection, work loop, big jobs. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `screen.rs` reading the window. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
 
 ## Known limits
 
 - The free Gemini key allows about 65,000 tokens a minute. A big job uses 50,000 to 130,000 over its 40 s, so two big jobs in a row may have to wait.
 - `agy` loads the user's own tool servers too; one of them sometimes makes it fail at the start, which is why there is a second try.
+- The live words come from Gemini after each pause, not letter by letter.
+- Earbuds need about 0.7 s before the microphone gives sound. Their mute is separate for music and for talking, so they are muted only after the switch.
 - Missing: working in drawing apps, knowing which account is signed in, waiting minutes for something, buying steps on slow shops.

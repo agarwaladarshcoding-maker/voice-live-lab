@@ -1,6 +1,6 @@
 //! Voice in, steps out. One thread owns the socket, the microphone and the work loop.
 //! Speech is cut at short pauses; the next piece waits until the last answer arrived, because new speech cancels it.
-use crate::{files, hands, helper::{self, Partner}, history, memory, mic::{self, Mic}, pauses::{Now, Pauses}, reader, screen::{self, Screen}, settings, shell, stopped, ui, Cmd, Ui, BUSY};
+use crate::{files, hands, helper::{self, Partner}, history, memory, mic::{self, Mic}, pauses::{Now, Pauses}, quiet, reader, screen::{self, Screen}, settings, shell, stopped, ui, Cmd, Ui, BUSY};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{Receiver, Sender}}, time::{Duration, Instant}};
@@ -28,6 +28,14 @@ fn clock() -> String { std::process::Command::new("/bin/date").arg("+%A %-d %B %
 fn asks(words: &str) -> bool { let l = words.trim().to_lowercase(); l.ends_with('?') && !["can you", "could you", "would you", "will you", "please"].iter().any(|p| l.starts_with(p)) || ["what", "how many", "how much", "when", "who", "which", "where", "why"].iter().any(|p| l.starts_with(p)) }
 /// Words it spoke that are an answer or a question for the user; not "I will now open ...".
 fn spoken(s: &str) -> Option<String> { let s = s.split("<ctrl").next().unwrap_or(""); let t = s.split_whitespace().collect::<Vec<_>>().join(" "); let l = t.to_lowercase().replace('’', "'"); (t.chars().count() > 3 && !["i will", "i'll", "i'm going", "i am going", "let me", "opening", "searching", "looking", "okay, i", "ok, i", "sure, i", "now i", "one moment", "just a"].iter().any(|p| l.starts_with(p)) && !l.contains("finish")).then_some(t) }
+/// The last words, for the user to see that they were understood.
+fn tail(words: &str) -> String { let w: Vec<&str> = words.split_whitespace().collect(); w[w.len().saturating_sub(4)..].join(" ") }
+/// Only a confirmation of finished work ("I have opened Safari."): "Done" says the same. Anything with a number, a doubt or bad news is still shown.
+fn only_confirms(s: &str) -> bool {
+    let l = format!(" {} ", s.to_lowercase().replace('’', "'")); let has = |k: &[&str]| k.iter().any(|x| l.contains(x));
+    s.chars().count() <= 90 && !s.contains('?') && !s.chars().any(|c| c.is_ascii_digit()) && !has(&["n't", " not ", " no ", "nothing", " none", "could", "unable", "fail", " only ", " but ", "except", "instead", "already", "however", "error"])
+        && has(&[" done", "opened", " is open", "now open", "created", "saved", " sent", "moved", "deleted", "closed", " is playing", "now playing", "turned on", "turned off", " is on ", " is off ", "completed", "finished", " set to "])
+}
 fn wants_play(words: &str) -> bool { words.to_lowercase().split(|c: char| !c.is_alphabetic()).any(|w| matches!(w, "play" | "stream" | "streaming" | "watch" | "listen")) }
 /// Is this advice for the job that is still waiting for it?
 fn wanted(waiting: Option<u64>, got: u64, stopped: bool) -> bool { waiting == Some(got) && !stopped }
@@ -58,7 +66,7 @@ When something does not work, think of all the ways before choosing: wait a mome
 If a page asks to sign in, to pay or to start a trial, call ask. Play means it is really playing, not only that its page is open. \
 A partner who thinks slower but better works beside you and sends advice during the job; prefer it to your own guess. \
 If the user corrects themselves (the PNGs, no, the JPEGs), only the last version counts; fix what you did. A person's name belongs to a chat, mail or contact, never to a search for files. If they say again, same or like last time, look at the older jobs first. If the words so far contain no new complete step, or a page is still loading, call wait. \
-When the goal is reached and the screen or a count shows it, call finish; if the result cannot be seen on the screen, say it in answer in a few words, with the count (140 screenshots are in the Bin). Never speak: every answer is exactly one tool call.";
+When the goal is reached and the screen or a count shows it, call finish without an answer: the app shows Done. Write an answer only when they asked for something to know, when a count or result matters that they cannot see (140 screenshots are in the Bin), or when a part could not be done. Never speak: every answer is exactly one tool call.";
 
 type Ws = WebSocket<MaybeTlsStream<TcpStream>>;
 enum Out { Start, Audio(Vec<i16>), End }
@@ -106,7 +114,7 @@ fn setup(before: &str) -> Value {
                 "goal": {"type": "STRING", "description": "In the first call of a job: what is different at the end, short"}, "what": {"type": "STRING", "description": "The question, search words, address, or file path. For how to do something, name the app or site: iMovie on Mac slow motion how to"}, "want": {"type": "STRING", "description": "For page and video: what you need to know from it"}, "learned": {"type": "STRING", "description": "What you found out so far that you will need, short"}}})),
             f("research", "For a big question that needs facts from several places before there is a good answer or decision: should I invest, which one should I buy, plan my trip, prepare me for a meeting, is this a good idea. Several researchers search the web at the same time in the background while you go on; a stronger thinker then settles it from all they found.", json!({"type": "OBJECT", "required": ["questions"], "properties": {"goal": {"type": "STRING", "description": "In the first call of a job: what the user has at the end, short"}, "questions": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "2 to 4 questions that together settle it, none needing the answer of another. Each complete by itself, with full names, country and time, for example: Tata Motors share price, P/E and newest quarterly result, December 2026. For a decision always one about what speaks against it. When the user adds something later, only the new questions."}, "instead": {"type": "BOOLEAN", "description": "true only when the user changed their mind and the earlier questions are no longer wanted"}}})),
             f("think", "Ask a smarter, slower helper that can search the web. Use it when there are several ways and you do not know the best, when a way failed, or when you need facts such as where something is officially available.", json!({"type": "OBJECT", "required": ["question"], "properties": {"question": {"type": "STRING", "description": "What you need to know, with the ways you see"}}})),
-            f("wait", "Nothing new to do yet.", Value::Null), f("finish", "The whole request is done.", json!({"type": "OBJECT", "required": ["result"], "properties": {"answer": {"type": "STRING", "description": "Shown to the user. Only when they greeted you or asked a question: the answer in at most 60 words, plain text, only what you know for sure or have read"}, "result": {"type": "STRING", "enum": ["look at it", "just done"], "description": "look at it: the user asked to open, show, find or play something and wants to see it now. just done: the work itself was the goal (sent, saved, written, deleted, changed), so the user goes back to the app they came from."}}}))]}],
+            f("wait", "Nothing new to do yet.", Value::Null), f("finish", "The whole request is done.", json!({"type": "OBJECT", "required": ["result"], "properties": {"answer": {"type": "STRING", "description": "Leave it out for finished work, the app shows Done. Only when they greeted you, asked to know something, or a part could not be done: the answer in at most 60 words, plain text, only what you know for sure or have read"}, "result": {"type": "STRING", "enum": ["look at it", "just done"], "description": "look at it: the user asked to open, show, find or play something and wants to see it now. just done: the work itself was the goal (sent, saved, written, deleted, changed), so the user goes back to the app they came from."}}}))]}],
         "realtimeInputConfig": {"activityHandling": "START_OF_ACTIVITY_INTERRUPTS", "automaticActivityDetection": {"disabled": true}}, "inputAudioTranscription": {}, "outputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}})
 }
 /// Is this key accepted? For the setup window.
@@ -128,7 +136,10 @@ fn connect(key: &str, before: &str) -> Result<Ws, String> {
 }
 
 impl Brain {
-    fn log(&self, s: &str) { eprintln!("[{:7.2}] {s}", self.t0.elapsed().as_secs_f64()) }
+    fn log(&self, s: &str) { let l = format!("[{:7.2}] {s}", self.t0.elapsed().as_secs_f64()); eprintln!("{l}"); if !self.testing() { history::log(&l) } }
+    fn testing(&self) -> bool { self.cfg.text.is_some() || self.cfg.pcm.is_some() || self.cfg.mic_check || self.cfg.dry }
+    /// The microphone goes off and the Mac gets its sound back.
+    fn hang_up(&mut self) { if let Some(m) = self.mic.take() { m.stop(); quiet::off() } }
     fn send(&mut self, v: Value) { self.last_tx = Instant::now(); let bad = match self.ws.as_mut() { Some(w) => match w.send(Message::Text(v.to_string())) { Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => false, r => r.is_err() }, None => return }; if bad { self.lost("the connection dropped") } }
     fn lost(&mut self, why: &str) {
         self.log(&format!("lost: {why}")); self.ws = None; self.awaiting = None;
@@ -142,7 +153,7 @@ impl Brain {
         self.close(); self.calls.clear(); self.sent_screen.clear(); self.next = 0; self.cut = false;
         match crate::key::get().ok_or(NOT_SET_UP.to_string()).and_then(|k| connect(&k, &format!("{}{}", self.before, { let r = memory::recent(6); if r.is_empty() { String::new() } else { format!("\nNewest jobs before this one, finished, never do them again unless asked; use them only to understand words like again, same or yesterday:\n{r}") } }))) { Ok(w) => { self.ws = Some(w); self.retry_at = None; self.last_tx = Instant::now(); Ok(()) } Err(e) => { self.log(&format!("connect failed: {e}")); self.retry_at = Some(Instant::now() + Duration::from_secs(if e.contains("limit") { 20 } else { 4 })); Err(e) } }
     }
-    fn end_job(&mut self) { if let Some(m) = self.mic.take() { m.stop() } self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.advice = None; self.news = false; self.thought = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.goal.clear(); self.goal_at = 0; self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.waiting.clear(); self.idle_done = false; self.plan.clear(); self.learned.clear(); self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None)); }
+    fn end_job(&mut self) { self.hang_up(); self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.advice = None; self.news = false; self.thought = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.goal.clear(); self.goal_at = 0; self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.waiting.clear(); self.idle_done = false; self.plan.clear(); self.learned.clear(); self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None)); }
     fn finish(&mut self, how: &str) {
         self.log(&format!("{how}; {} tokens; heard: {}", self.tokens, self.heard.trim()));
         self.record(if how == "done" { "done" } else { "stopped" }); self.used = Some(Instant::now());
@@ -178,12 +189,11 @@ impl Brain {
 
     // ---- voice ----
     fn hear(&mut self, s: Vec<i16>) {
-        let rms = (s.iter().map(|v| (*v as f32).powi(2)).sum::<f32>() / s.len().max(1) as f32).sqrt();
-        ui(Ui::Level((rms / 2600.0).min(1.0)));
+        let rms = mic::loudness(&s); if self.mic.is_none() { mic::bars(rms) } // a recording
         let now = self.pauses.hear(rms);
         if self.in_piece { self.out.push_back(Out::Audio(s)); if now == Now::Ends { self.out.push_back(Out::End); self.in_piece = false } }
         else if now == Now::Starts { if !self.spoke { self.spoke = true; ui(Ui::Listening) } self.in_piece = true; self.out.push_back(Out::Start); for r in self.roll.drain(..) { self.out.push_back(Out::Audio(r)) } self.out.push_back(Out::Audio(s)) }
-        else { self.roll.push_back(s); if self.roll.len() > 8 { self.roll.pop_front(); } }
+        else { self.roll.push_back(s); if self.roll.len() > if self.spoke { 12 } else { 150 } { self.roll.pop_front(); } } // before the first words everything is kept (3 s): they may have begun at once
     }
     fn pump(&mut self) {
         while let Some(o) = self.out.front() {
@@ -204,7 +214,7 @@ impl Brain {
         let m: Value = serde_json::from_str(&t).unwrap_or_default();
         if std::env::var_os("ADA_EVENTS").is_some() { let c = &m["serverContent"]; let kinds: Vec<&str> = [(!c["modelTurn"].is_null(), "speech"), (c["generationComplete"] == true, "GENERATED"), (c["turnComplete"] == true, "TURN"), (c["interrupted"] == true, "interrupted"), (!m["toolCall"].is_null(), "tool")].iter().filter(|k| k.0).map(|k| k.1).collect(); if !kinds.is_empty() { self.log(&format!("  event {}", kinds.join("+"))) } }
         if let Some(n) = m["usageMetadata"]["promptTokenCount"].as_u64() { self.tokens += n; if std::env::var_os("ADA_EVENTS").is_some() { self.log(&format!("  {n} tokens {}", m["usageMetadata"]["promptTokensDetails"])) } }
-        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() { self.heard += t; self.heard.push(' '); self.log(&format!("heard: {t}")); self.news = true }
+        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() { self.heard += t; self.heard.push(' '); self.log(&format!("heard: {t}")); self.news = true; quiet::heard(&self.heard); ui(Ui::Words(tail(&self.heard))) }
         for c in m["toolCall"]["functionCalls"].as_array().into_iter().flatten() {
             self.send(json!({"toolResponse": {"functionResponses": [{"id": c["id"], "name": c["name"], "response": {"result": "ok"}, "scheduling": "SILENT"}]}})); // SILENT: anything else makes it repeat itself
             self.calls.push(c.clone());
@@ -291,7 +301,7 @@ impl Brain {
                     self.verified = self.done.len(); self.log("checking before done"); let s = self.look(); let f = self.facts();
                     return self.tell(&format!("Check before finishing.{f} Opening something is not the same as deleting, sending or answering it. Compare with the goal, for the whole group and not only one of it. If any part is missing, do it now, going back if needed. Words like latest, free or play count too: the screen must show that they are true. If every part is done, call finish.{}", if self.advised { " You needed help with this one, so be strict: if the screen does not clearly show that it worked, do not call finish; call ask with why = user must choose, say plainly that you could not do it or are not sure, and offer Stop here." } else { "" }), s, true)
                 }
-                "finish" => if self.more_speech() { return } else { let say = if self.big.verdict.is_empty() { std::mem::take(&mut self.kept) } else { std::mem::take(&mut self.big.verdict) }; if say.is_empty() { ui(Ui::Done) } else { self.log(&format!("answer: {say}")); ui(Ui::Answer(say.chars().take(600).collect())) } if a["result"] == "just done" { self.go_home() } return self.finish("done") },
+                "finish" => if self.more_speech() { return } else { let say = if self.big.verdict.is_empty() { std::mem::take(&mut self.kept) } else { std::mem::take(&mut self.big.verdict) }; let say = if !self.done.is_empty() && !asks(&self.heard) && only_confirms(&say) { self.log(&format!("only Done instead of: {say}")); String::new() } else { say }; if say.is_empty() { ui(Ui::Done) } else { self.log(&format!("answer: {say}")); ui(Ui::Answer(say.chars().take(600).collect())) } if a["result"] == "just done" { self.go_home() } return self.finish("done") },
                 _ => return self.idle_answer(),
             }
         }
@@ -299,6 +309,7 @@ impl Brain {
     }
     fn idle_answer(&mut self) { // "wait": more speech is coming, or a page is loading
         if self.more_speech() || self.finding.is_some() || self.advice.is_some() || self.big.busy() { return } self.waits += 1;
+        if self.heard.trim().is_empty() && self.done.is_empty() { self.log("sound, but no words in it"); self.end_job(); let _ = self.fresh(); return ui(Ui::Hint("I didn't catch that. Say it again".into())) }
         if self.waits > 4 { return self.stuck("I don't see how to go on. What should I do?".into(), vec!["Try again".into(), "Stop here".into()]) }
         // Watch the screen ourselves until something changes: asking the model again each time is slow and uses up the free limit.
         let t = Instant::now(); let max = if self.waits == 1 { 1500 } else { 4000 }; while t.elapsed().as_millis() < max && !stopped() { std::thread::sleep(Duration::from_millis(150)); if self.look() != self.sent_screen { break } }
@@ -519,20 +530,22 @@ impl Brain {
         self.tell(&note, s, settle_first || !more || !self.talking && self.out.is_empty());
     }
 
-    /// The talk key is down: microphone, connection and screen, then "Ready". Sound before that is thrown away.
+    /// The talk key is down: other sound off, microphone on, then at once "Ready". What is said while the connection is still being made waits in the queue; nothing is lost.
     fn start(&mut self) -> Result<(), String> {
-        if self.cfg.pcm.is_none() { self.mic = Some(Mic::start(self.tx.clone())?) }
-        if self.ws.is_none() { self.fresh()? }
+        if self.cfg.pcm.is_none() { std::thread::spawn(quiet::on); match Mic::start(self.tx.clone()) { Ok(m) => self.mic = Some(m), Err(e) => { quiet::off(); return Err(e) } } }
+        // Earbuds need a moment to switch over; until then they give pure silence.
+        let t = Instant::now(); while self.mic.is_some() && !mic::ALIVE.load(SeqCst) && t.elapsed() < Duration::from_secs(3) && !stopped() && crate::held() { std::thread::sleep(Duration::from_millis(5)) }
+        if self.mic.is_some() { std::thread::spawn(quiet::again); }
+        let deaf = self.mic.is_some() && !mic::ALIVE.load(SeqCst);
+        if !deaf && !stopped() { self.log(&format!("ready, {} ms after the key", t.elapsed().as_millis())); READY.store(true, SeqCst); ui(Ui::Ready) }
+        if !deaf && !stopped() && self.ws.is_none() { self.fresh()? }
         let s = self.look();
-        let held = |b: &Brain| b.cfg.pcm.is_some() || crate::held(); // a recording has no key
-        let t = Instant::now(); while self.mic.is_some() && !mic::ALIVE.load(SeqCst) && t.elapsed() < Duration::from_millis(1500) && !stopped() && held(self) { std::thread::sleep(Duration::from_millis(10)) }
         // A stop or a release may have happened while this thread was busy. Then nothing is sent.
         if stopped() { ui(Ui::Stopped); self.finish("stopped by the user before it was ready"); return Ok(()) }
-        if !held(self) { self.log("released before ready"); ui(Ui::Hint("Hold the key until it says Ready".into())); if self.heard.trim().is_empty() { self.end_job() } else { self.finish("stopped: the key was released early") } return Ok(()) }
-        if self.mic.is_some() && !mic::ALIVE.load(SeqCst) { return Err("The microphone gives no sound".into()) }
+        if deaf && !crate::held() { self.log("released before the microphone was on"); ui(Ui::Hint("Hold the key while you talk".into())); if self.heard.trim().is_empty() { self.end_job() } else { self.finish("stopped: the key was released early") } return Ok(()) }
+        if deaf { return Err("No sound from the microphone. Is it muted?".into()) }
         let note = match self.ask.take() { Some(Ask::Question(c)) => { self.answered = true; format!("The user is answering your question by voice. The choices were {c:?}.") } Some(Ask::Gate { .. }) => "The last step was NOT done; the user is talking instead.".into(), None => "The user starts talking.".into() };
         let note = format!("{note} It is {} now.", clock()); self.tell(&note, s, false);
-        if self.job { mic::OPEN.store(true, SeqCst); READY.store(true, SeqCst); self.log("ready"); ui(Ui::Ready) } // not if sending failed
         Ok(())
     }
 
@@ -546,9 +559,12 @@ impl Brain {
                 self.in_piece = false; self.roll.clear(); self.rounds = 0; self.waits = 0; self.pauses = Pauses::default(); ui(Ui::Starting);
                 if let Err(e) = self.start() { self.fail(e) }
             }
-            Cmd::TalkUp => { if !self.talking { return } self.log("key up"); self.talking = false; if let Some(m) = self.mic.take() { m.stop() } if self.in_piece { self.out.push_back(Out::End); self.in_piece = false } self.roll.clear();
+            Cmd::TalkUp => { if !self.talking { return } self.log("key up"); self.talking = false; self.hang_up(); if self.in_piece { self.out.push_back(Out::End); self.in_piece = false }
+                // No clear start was found, but there was more than the room: let the model listen to it instead of dropping it.
+                else if !self.spoke && self.roll.len() >= 10 && self.pauses.maybe() { self.log("unclear speech, sent anyway"); self.spoke = true; self.out.push_back(Out::Start); for r in self.roll.drain(..) { self.out.push_back(Out::Audio(r)) } self.out.push_back(Out::End) }
+                self.roll.clear();
                 if self.finding.is_some() { ui(Ui::Working("Reading".into())) } else if self.advice.is_some() { ui(Ui::Working("Thinking harder".into())) }
-                else if self.out.is_empty() && self.awaiting.is_none() && self.ask.is_none() { if self.heard.trim().is_empty() { self.end_job(); ui(Ui::Hint("I heard nothing".into())) } else { let s = self.settle(800); self.tell(DONE_TALKING, s, true) } } }
+                else if self.out.is_empty() && self.awaiting.is_none() && self.ask.is_none() { if self.heard.trim().is_empty() && !self.spoke { self.log(&format!("heard nothing, room noise {:.0}", self.pauses.floor())); self.end_job(); ui(Ui::Hint("I heard nothing. Say it again".into())) } else { let s = self.settle(800); self.tell(DONE_TALKING, s, true) } } }
             // The new session is opened by the next press, or by the main loop if it was used lately.
             Cmd::Settings => { self.log("settings saved"); if !self.job { self.close(); self.retry_at = None; if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } } }
             Cmd::Audio(a) => if self.talking { self.hear(a) },
@@ -568,7 +584,7 @@ impl Brain {
 fn mic_check(mut b: Brain, rx: Receiver<Cmd>) {
     b.log("hold the talk key and speak; this never connects to Google"); let (mut frames, mut peak, mut levels) = (0, 0f32, vec![]);
     for c in rx { match c {
-        Cmd::TalkDown if b.mic.is_none() => { frames = 0; peak = 0.0; levels.clear(); b.pauses = Pauses::default(); b.roll.clear(); b.log("key down"); match Mic::start(b.tx.clone()) { Ok(m) => { b.mic = Some(m); mic::OPEN.store(true, SeqCst) } Err(e) => b.log(&e) } }
+        Cmd::TalkDown if b.mic.is_none() => { frames = 0; peak = 0.0; levels.clear(); b.pauses = Pauses::default(); b.roll.clear(); b.log("key down"); match Mic::start(b.tx.clone()) { Ok(m) => { b.mic = Some(m) } Err(e) => b.log(&e) } }
         Cmd::Audio(a) if b.mic.is_some() => { if frames == 0 { b.log("first sound arrived") } frames += 1; let l = (a.iter().map(|v| (*v as f32).powi(2)).sum::<f32>() / a.len().max(1) as f32).sqrt(); peak = peak.max(l); levels.push(l as u32);
             let was = b.in_piece; b.hear(a); if b.in_piece != was { b.log(if was { "piece ended" } else { "piece started" }) } b.out.clear() }
         Cmd::TalkUp => { if let Some(m) = b.mic.take() { m.stop() } b.in_piece = false; b.log(&format!("key up: {:.2} s of sound, loudest {peak:.0}, room noise {:.0}", frames as f32 * 0.02, b.pauses.floor())); if std::env::var_os("ADA_LEVELS").is_some() { println!("{levels:?}") } }
@@ -603,6 +619,11 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
 #[cfg(test)]
 mod tests {
     #[test] fn questions_and_spoken_answers() { use super::*; assert!(asks("How much space is left on this Mac?")); assert!(!asks("Can you open Safari?")); assert!(!asks("Open Safari.")); assert_eq!(spoken("You have  40 GB."), Some("You have 40 GB.".into())); for t in ["I will open it now.", "I've already called finish.", ""] { assert_eq!(spoken(t), None) } } use super::*;
+    #[test] fn done_is_enough_for_finished_work() {
+        for t in ["I have opened Safari.", "Done!", "Your note is saved."] { assert!(only_confirms(t), "{t}") }
+        for t in ["I couldn't open Safari.", "140 screenshots were moved to the Bin.", "The note was not saved.", "Paris is the capital of France.", "It was already closed.", "Opened. Which one next?"] { assert!(!only_confirms(t), "{t}") }
+        assert_eq!(tail("Open Safari and find  Rahul's latest mail"), "find Rahul's latest mail"); assert_eq!(tail("Stop"), "Stop");
+    }
     #[test] fn words_to_write() { assert_eq!(words("Pintola oats", "Type Pintola oats"), "Pintola oats"); assert_eq!(words("12", "Type A or B"), "Type A or B"); assert_eq!(words("", "hi"), "hi"); assert_eq!(words("hello", ""), "hello") }
     #[test] fn play_words() { assert!(wants_play("Please PLAY some jazz")); assert!(!wants_play("Open the display settings")) }
     #[test] fn set_up_is_needed_before_listening() {

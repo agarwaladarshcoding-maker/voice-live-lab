@@ -19,6 +19,7 @@ With ad-hoc signing, macOS forgets these permissions after every rebuild.
 ## Use
 
 Hold the **right Option** key, wait for "Ready", and talk. Let go when you are done.
+Other sound stops while you hold the key and comes back when you let go. Your last words are shown, so you see that it understood you.
 While it is working, any other key press or click stops it (except clicks on its own buttons).
 
 Give it big jobs too: "Go over the Tata Motors stock and tell me yes or no, should I invest." It splits the job, researches the parts at the same time
@@ -26,7 +27,7 @@ and answers after about 40 s. Meanwhile you can use your Mac; escape stops it. H
 
 ## Where things are stored
 
-- Prompts and settings: `~/Library/Application Support/Adaskive`
+- Prompts, settings and `log.txt` (what it did, for finding mistakes; it contains your words): `~/Library/Application Support/Adaskive`
 - Gemini key: in your Mac's Keychain (item "Adaskive")
 
 ## Remove everything

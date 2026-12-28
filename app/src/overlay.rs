@@ -9,7 +9,7 @@ type Id = *mut AnyObject;
 /// Screen areas (top-left origin) where a click is an answer to us, not a "stop".
 pub static HOT: Mutex<Vec<ffi::CGRect>> = Mutex::new(vec![]);
 const W: f64 = 380.0; const H: f64 = 420.0;
-struct Panel { win: Id, root: Id, ring: Id, bars: Vec<Id>, hits: Vec<(NSRect, Cmd)>, tx: Sender<Cmd>, x: f64, top: f64, scale: f64, screen_h: f64, gen: u64 }
+struct Panel { win: Id, root: Id, ring: Id, bars: Vec<Id>, hits: Vec<(NSRect, Cmd)>, tx: Sender<Cmd>, x: f64, top: f64, scale: f64, screen_h: f64, gen: u64, words: String, cap: Id, plain: bool }
 thread_local!(static P: RefCell<Option<Panel>> = const { RefCell::new(None) });
 
 define_class!(#[unsafe(super(NSView))] #[thread_kind = MainThreadOnly] #[name = "AdaView"] struct View;
@@ -69,12 +69,18 @@ unsafe fn ask(p: &mut Panel, q: &str, choices: &[String], risky: bool) {
     }
 }
 
-/// An answer to read, with one button.
+/// The last words that were understood, under the pill.
+unsafe fn caption(p: &mut Panel) {
+    if !p.cap.is_null() { let _: () = msg_send![p.cap, removeFromSuperlayer]; p.cap = std::ptr::null_mut() } if !p.plain || p.words.is_empty() { return }
+    let s = format!("“{}”", p.words); let w = (width(&s, font(15.0, true)) + 28.0).min(W - 20.0); let g = glass(p.root, r((W - w) / 2.0, 92.0, w, 32.0), 16.0, false); text(p, g, &s, r(14.0, 6.5, w - 24.0, 20.0), 15.0, true, 0xffffff, false, false); p.cap = g;
+}
+/// Seconds an answer stays: 5 for a short one, longer ones as long as slow reading takes (175 words a minute).
+fn stay(s: &str) -> f64 { (1.0 + s.split_whitespace().count() as f64 / 2.9).clamp(5.0, 25.0) }
+/// An answer to read. It goes by itself; a click closes it, the pointer on it keeps it.
 unsafe fn answer(p: &mut Panel, s: &str) {
     let lines = s.lines().map(|l| (width(l, font(14.0, false)) * 1.06 / 300.0).ceil().max(1.0)).sum::<f64>().clamp(1.0, 14.0); let h = lines * 18.0 + 2.0;
-    let g = glass(p.root, r(20.0, 54.0, 340.0, h + 72.0), 20.0, false); text(p, g, s, r(18.0, 18.0, 304.0, h), 14.0, false, 0xffffff, false, true);
-    let f = r(120.0, 28.0 + h, 100.0, 34.0); let b = layer(class!(CALayer), g, f, 11.0); set(b, "backgroundColor", color(0xffffff, 0.17)); text(p, b, "Okay", r(12.0, 8.0, 76.0, 20.0), 14.0, true, 0xffffff, true, false);
-    p.hits.push((r(20.0, 54.0, 340.0, h + 72.0), Cmd::Answer(0)));
+    let g = glass(p.root, r(20.0, 54.0, 340.0, h + 34.0), 20.0, false); text(p, g, s, r(18.0, 17.0, 304.0, h), 14.0, false, 0xffffff, false, true);
+    p.hits.push((r(20.0, 54.0, 340.0, h + 34.0), Cmd::Answer(0)));
 }
 
 unsafe fn panel(f: NSRect) -> Id {
@@ -89,7 +95,7 @@ pub fn setup(tx: Sender<Cmd>) { unsafe {
     let base: Id = msg_send![class!(CALayer), layer]; let _: () = msg_send![&*view, setLayer: base]; // AppKit resets the flip on this layer, so ours sits inside it
     let root = layer(class!(CALayer), base, r(0.0, 0.0, W, H), 0.0); let _: () = msg_send![root, setGeometryFlipped: true]; let _: () = msg_send![&*view, setWantsLayer: true]; let _: () = msg_send![win, setContentView: &*view];
     let ring = panel(r(0.0, 0.0, 10.0, 10.0)); let rv: Id = msg_send![ring, contentView]; let _: () = msg_send![rv, setWantsLayer: true];
-    P.set(Some(Panel { win, root, ring, bars: vec![], hits: vec![], tx, x, top, scale, screen_h: f.origin.y + f.size.height, gen: 0 }));
+    P.set(Some(Panel { win, root, ring, bars: vec![], hits: vec![], tx, x, top, scale, screen_h: f.origin.y + f.size.height, gen: 0, words: String::new(), cap: std::ptr::null_mut(), plain: false }));
 }}
 
 pub fn show(u: Ui) { P.with_borrow_mut(|p| unsafe { let Some(p) = p else { return };
@@ -98,10 +104,11 @@ pub fn show(u: Ui) { P.with_borrow_mut(|p| unsafe { let Some(p) = p else { retur
         match f { None => { let _: () = msg_send![p.ring, orderOut: std::ptr::null_mut::<AnyObject>()]; }
             Some(f) => { let pad = 7.0; let (w, h) = (f.size.width + pad * 2.0, f.size.height + pad * 2.0); let _: () = msg_send![p.ring, setFrame: r(f.origin.x - pad, p.screen_h - f.origin.y - f.size.height - pad, w, h), display: true];
                 let v: Id = msg_send![p.ring, contentView]; let l: Id = msg_send![v, layer]; set(l, "borderWidth", num(3.0)); set(l, "borderColor", color(0x4e78ee, 1.0)); set(l, "cornerRadius", num((h / 2.0).min(16.0))); set(l, "backgroundColor", color(0x5eddfb, 0.16)); let _: () = msg_send![p.ring, orderFrontRegardless]; } } return }
-    let asking = matches!(u, Ui::Ask(..));
+    if let Ui::Words(w) = u { p.words = w; let _: () = msg_send![class!(CATransaction), begin]; let _: () = msg_send![class!(CATransaction), setDisableActions: true]; caption(p); let _: () = msg_send![class!(CATransaction), commit]; return }
+    let asking = matches!(u, Ui::Ask(..)); if matches!(u, Ui::Starting) { p.words.clear() } p.plain = matches!(u, Ui::Ready | Ui::Listening | Ui::Working(_) | Ui::Done | Ui::Stopped);
     p.gen += 1; p.hits.clear(); p.bars.clear();
     let _: () = msg_send![class!(CATransaction), begin]; let _: () = msg_send![class!(CATransaction), setDisableActions: true];
-    set(p.root, "sublayers", std::ptr::null_mut());
+    set(p.root, "sublayers", std::ptr::null_mut()); p.cap = std::ptr::null_mut();
     let mut hide = None;
     match u {
         Ui::Starting => { orb(p, "dots", false); pill(p, "Okay, starting", false) }
@@ -110,17 +117,25 @@ pub fn show(u: Ui) { P.with_borrow_mut(|p| unsafe { let Some(p) = p else { retur
         Ui::Listening => { orb(p, "wave", false); pill(p, "Listening", true) }
         Ui::Working(s) => { orb(p, "dots", false); pill(p, &s, true) }
         Ui::Ask(q, c, risky) => { orb(p, if risky { "!" } else { "?" }, false); ask(p, &q, &c, risky) }
-        Ui::Answer(s) => { orb(p, "", false); answer(p, &s); hide = Some(45.0) }
-        Ui::Done => { orb(p, "", false); pill(p, "Done", false); hide = Some(1.6) }
+        Ui::Answer(s) => { orb(p, "", false); answer(p, &s); hide = Some(stay(&s)) }
+        Ui::Done => { orb(p, "", false); pill(p, "Done", false); hide = Some(2.5) }
         Ui::Stopped => { orb(p, "", true); pill(p, "Stopped. You have control.", false); hide = Some(2.2) }
         Ui::Problem(s) => { orb(p, "!", true); pill(p, &s, false); hide = Some(6.0) }
-        Ui::Level(_) | Ui::Ring(_) => {}
+        Ui::Level(_) | Ui::Ring(_) | Ui::Words(_) => {}
     }
+    caption(p);
     let _: () = msg_send![class!(CATransaction), commit];
     let _: () = msg_send![p.win, setIgnoresMouseEvents: p.hits.is_empty()]; let _: () = msg_send![p.win, orderFrontRegardless];
     *HOT.lock().unwrap() = p.hits.iter().map(|(h, _)| ffi::CGRect { origin: ffi::CGPoint { x: p.x + h.origin.x, y: p.screen_h - p.top + h.origin.y }, size: ffi::CGSize { width: h.size.width, height: h.size.height } }).collect();
     if std::env::var_os("ADA_HOT").is_some() { eprintln!("HOT {} {}", if asking { "ask" } else { "" }, HOT.lock().unwrap().iter().map(|r| format!("{},{}", r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0)).collect::<Vec<_>>().join(" ")) } // for tests: where the buttons are
-    if let Some(s) = hide { let g = p.gen; std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs_f64(s)); crate::on_main(move || hide_if(g)) }); }
+    if let Some(s) = hide { let g = p.gen; std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs_f64(s)); crate::on_main(move || fade(g)) }); }
 }) }
+/// Time is up. While the pointer is on it, it stays.
+fn fade(g: u64) {
+    let on = P.with_borrow(|p| p.as_ref().is_some_and(|p| p.gen == g && { let m: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] }; let (x, y) = (m.x - p.x, p.top - m.y); p.hits.iter().any(|(h, _)| x >= h.origin.x && x <= h.origin.x + h.size.width && y >= h.origin.y && y <= h.origin.y + h.size.height) }));
+    if on { std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(700)); crate::on_main(move || fade(g)) }); } else { hide_if(g) }
+}
 pub fn hide() { hide_if(P.with_borrow(|p| p.as_ref().map_or(0, |p| p.gen))) }
 fn hide_if(g: u64) { P.with_borrow(|p| if let Some(p) = p { if p.gen == g { unsafe { let _: () = msg_send![p.win, orderOut: std::ptr::null_mut::<AnyObject>()]; } } }) }
+#[cfg(test)]
+mod tests { use super::*; #[test] fn long_answers_stay_longer() { assert_eq!(stay("You have 40 GB."), 5.0); assert!((stay(&"word ".repeat(40)) - 14.8).abs() < 0.1); assert_eq!(stay(&"word ".repeat(200)), 25.0) } }

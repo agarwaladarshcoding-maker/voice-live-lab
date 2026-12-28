@@ -190,3 +190,19 @@ Rules the experiments point to:
 7. Type only into a selected text field, and only in the app that was looked at.
 8. Tag our own input, and stop on everything else except movement and scrolling.
 9. Helium belongs in its own file and process, called only when the loop is stuck.
+
+## "I heard nothing" although it said "Ready" (28 December 2026)
+
+Played speech that begins right after "Ready", practice runs:
+
+| Case | Before | After |
+|---|---|---|
+| "Open Calendar", at once | 0/1, nothing was sent | 3/3 |
+| "Open Notes, no, open Calendar", at once | 0/1, nothing was sent | 5/5, Google writes only "Open calendar" but also did so with the untouched recording |
+| The same, very soft (8 %) | not measured | heard 4/4 |
+| The same with loud hiss | not measured | heard 2/2 |
+| Only room noise | | "I heard nothing" 2/2, as it should |
+
+Causes: (1) sound within 0.12 s of "Ready" was dropped up to the next pause, on purpose; one sentence without a pause was lost whole. (2) Sound during connecting (0.3 to 0.9 s) was thrown away. (3) The detector could take a voice that starts at once for room noise. (4) If the text came after the key was released, it also said "I heard nothing".
+
+Other sound, measured with Bluetooth earbuds: first sound of the microphone after 0.6 to 0.9 s; the way back to music takes about 4.5 s. A mute set before the switch is lost while talking and comes back afterwards, so the Mac stayed silent. Now muted after the switch: on while talking, off after, still off 7 s later. Chrome: paused at key down, playing again at key up (1 run). Spotify and Music: not tested.
