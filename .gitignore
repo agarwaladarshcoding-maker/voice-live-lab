@@ -2,3 +2,4 @@ target/
 audio/*.pcm
 __pycache__/
 design/skydive/
+app/dist/
