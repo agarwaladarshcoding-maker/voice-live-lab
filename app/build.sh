@@ -20,6 +20,13 @@ sign="${ADASKIVE_SIGN:--}"
 command -v cargo >/dev/null || die "cargo not found. Install Rust from https://rustup.rs"
 command -v codesign >/dev/null || die "codesign not found. Run: xcode-select --install"
 
+# The helper for the words on the screen while talking. Not needed: without it they come from Gemini, a little later.
+words="$dir/target/AdaskiveWords"
+rm -f "$words"
+if command -v swiftc >/dev/null; then
+  mkdir -p "$dir/target"
+  swiftc -O -target "$(uname -m)-apple-macos13.0" "$dir/bundle/words.swift" -o "$words" 2>/dev/null || echo "Note: built without the live words of this Mac (needs the macOS 26 SDK)."
+fi
 cargo build --release --manifest-path "$dir/Cargo.toml" --target-dir "$dir/target" || die "the build failed"
 
 rm -rf "$app"
@@ -28,6 +35,10 @@ cp "$dir/target/release/adaskive" "$app/Contents/MacOS/Adaskive"
 cp "$dir/bundle/Info.plist" "$app/Contents/Info.plist"
 cp "$dir/bundle/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 xattr -cr "$app"
+if [ -x "$words" ]; then
+  cp "$words" "$app/Contents/MacOS/AdaskiveWords"
+  codesign --force --options runtime --sign "$sign" "$app/Contents/MacOS/AdaskiveWords" || die "signing failed with identity '$sign'"
+fi
 
 codesign --force --options runtime --entitlements "$dir/bundle/Adaskive.entitlements" --sign "$sign" "$app" \
   || die "signing failed with identity '$sign'"

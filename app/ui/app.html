@@ -223,6 +223,7 @@ label{display:block;font-weight:650;font-size:.93rem;margin-bottom:.25rem}
   <div class="card own">
     <label for="phrases">Your own phrases, one on each line</label>
     <textarea id="phrases" rows="2" placeholder="morning = open mail"></textarea>
+    <label class="check"><input type="checkbox" id="earbuds">Listen with my earbuds, not with the Mac’s own microphone (starts later, music sounds worse meanwhile)</label>
   </div>
   </div>
   <datalist id="applist"></datalist>
@@ -350,9 +351,10 @@ function fill() {
     return box;
   }));
   $('phrases').value = s.phrases || '';
+  $('earbuds').checked = s.mic === 'earbuds';
 }
 function saveApps() {
-  const v = { phrases: $('phrases').value };
+  const v = { phrases: $('phrases').value, mic: $('earbuds').checked ? 'earbuds' : '' };
   for (const i of $('fields').querySelectorAll('input')) v[i.dataset.key] = i.value.trim();
   post({ do: 'apps', v });
 }

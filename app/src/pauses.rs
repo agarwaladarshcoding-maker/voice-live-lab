@@ -1,15 +1,16 @@
 //! Finds the short pauses in speech from loudness alone. The room's own noise is the quietest moment of the last 3 s,
 //! so a humming room is not taken for speech, and loud or soft microphones both work. In the first 3 s that quietest moment may be
-//! the voice itself, when somebody talks at once; so until then no room counts as louder than 250.
+//! the voice itself, when somebody talks at once; so until then no room counts as louder than 250. The built-in microphone is empty for 0.16 s at its start;
+//! that is no quiet room, so in the first 0.5 s the measuring starts anew after a nearly empty piece and the three behind it, which only get louder.
 use std::collections::VecDeque;
 const PAUSE: u32 = 10; // 200 ms of quiet ends a piece (20 ms frames)
 const START: u32 = 2; // a click is not speech
-#[derive(Default)] pub struct Pauses { last: VecDeque<f32>, pub speaking: bool, quiet: u32, loud: u32 }
+#[derive(Default)] pub struct Pauses { last: VecDeque<f32>, pub speaking: bool, quiet: u32, loud: u32, heard: u32, rise: u32 }
 #[derive(PartialEq, Debug)] pub enum Now { Same, Starts, Ends }
 impl Pauses {
     pub fn floor(&self) -> f32 { if self.last.len() < 7 { return 250.0 } (0..self.last.len() - 2).map(|i| (self.last[i] + self.last[i + 1] + self.last[i + 2]) / 3.0).fold(f32::MAX, f32::min).min(if self.last.len() < 150 { 250.0 } else { f32::MAX }) }
     pub fn hear(&mut self, rms: f32) -> Now {
-        self.last.push_back(rms); if self.last.len() > 150 { self.last.pop_front(); }
+        self.heard += 1; if self.heard <= 25 && rms < 30.0 { self.last.clear(); self.rise = 3 } else if self.rise > 0 { self.rise -= 1 } else { self.last.push_back(rms) } if self.last.len() > 150 { self.last.pop_front(); }
         let loud = rms > (self.floor() * 2.5).max(100.0); if loud { self.quiet = 0 } else { self.quiet += 1 }
         if !self.speaking { self.loud = if loud { self.loud + 1 } else { 0 }; if self.loud >= START { self.speaking = true; return Now::Starts } }
         else if self.quiet >= PAUSE { self.speaking = false; self.loud = 0; return Now::Ends }
@@ -32,6 +33,13 @@ mod tests { use super::*;
         let mut p = Pauses::default(); assert!([2000; 100].iter().skip(2).all(|v| p.hear(*v as f32) != Now::Ends)); // never cut in the middle of a word
         assert!(all(&THREE[56..100]).maybe());
     }
+    #[test] fn the_empty_start_of_the_built_in_microphone() {
+        for ramp in [[300, 67, 9, 1, 0, 0, 0, 0, 10, 151], [1226, 420, 80, 9, 1, 0, 0, 0, 264, 200], [637, 184, 34, 4, 0, 0, 0, 0, 48, 200]] {
+            let with = |x: &[u16]| ramp.into_iter().chain(x.iter().copied()).collect::<Vec<u16>>();
+            assert_eq!((pieces(&with(&QUIET), 1.0), pieces(&with(&THREE), 1.0), pieces(&with(&TWO), 1.0), pieces(&with(&THREE[56..]), 1.0)), (0, 3, 2, 3)); assert!(!all(&with(&QUIET)).maybe());
+        }
+    }
+    #[test] fn talking_right_after_a_nearly_empty_start() { let x: Vec<u16> = [17; 15].into_iter().chain(TWO[52..].iter().copied()).collect(); assert_eq!(pieces(&x, 1.0), 2) }
     #[test] fn a_quiet_room_is_nothing() { assert!(!all(&QUIET).maybe()); assert!(all(&TWO).maybe()) }
     #[test] fn finds_the_real_pauses() { for g in [0.25, 0.5, 1.0, 2.0] { assert_eq!((pieces(&QUIET, g), pieces(&THREE, g), pieces(&TWO, g)), (0, 3, 2), "loudness x{g}") } }
 }

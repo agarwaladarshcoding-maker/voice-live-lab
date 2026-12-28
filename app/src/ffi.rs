@@ -31,7 +31,7 @@ pub type AqCb = extern "C" fn(*mut c_void, *mut c_void, *mut AqBuffer, *const c_
 #[link(name = "PDFKit", kind = "framework")] extern "C" {}
 #[link(name = "AudioToolbox", kind = "framework")] extern "C" {
     pub fn AudioQueueNewInput(f: *const Asbd, cb: AqCb, u: *mut c_void, r: CFTypeRef, m: CFTypeRef, fl: u32, q: *mut *mut c_void) -> i32; pub fn AudioQueueAllocateBuffer(q: *mut c_void, n: u32, b: *mut *mut AqBuffer) -> i32;
-    pub fn AudioQueueEnqueueBuffer(q: *mut c_void, b: *mut AqBuffer, n: u32, p: CFTypeRef) -> i32; pub fn AudioQueueStart(q: *mut c_void, t: CFTypeRef) -> i32; pub fn AudioQueueDispose(q: *mut c_void, now: u8) -> i32;
+    pub fn AudioQueueEnqueueBuffer(q: *mut c_void, b: *mut AqBuffer, n: u32, p: CFTypeRef) -> i32; pub fn AudioQueueStart(q: *mut c_void, t: CFTypeRef) -> i32; pub fn AudioQueueSetProperty(q: *mut c_void, k: u32, v: *const c_void, n: u32) -> i32; pub fn AudioQueueDispose(q: *mut c_void, now: u8) -> i32;
 }
 extern "C" { pub static _dispatch_main_q: c_void; pub fn dispatch_async_f(q: *const c_void, ctx: *mut c_void, f: extern "C" fn(*mut c_void)); }
 pub fn cfstr(s: &str) -> CFTypeRef { unsafe { CFStringCreateWithBytes(std::ptr::null(), s.as_ptr(), s.len() as isize, 0x08000100, 0) } }
