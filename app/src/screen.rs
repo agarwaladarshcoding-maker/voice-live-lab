@@ -91,8 +91,8 @@ const PAGE_KEEPS: usize = 60;
 fn shares(over: usize, page: usize) -> (usize, usize) { let o = over.min((MAX_ITEMS - page.min(MAX_ITEMS)).max(MAX_ITEMS - PAGE_KEEPS)); (o, page.min(MAX_ITEMS - o)) }
 /// Between the start and the end of a long window only texts are left out, never what can be clicked: the menu button of a long chat stands there. The same name (a button in every row) at most twice.
 fn controls<'a>(items: impl Iterator<Item = (&'a str, &'a str)>, from: usize, to: usize) -> Vec<usize> {
-    let mut seen: Vec<&str> = vec![]; let mut out = vec![];
-    for (i, (role, label)) in items.enumerate() { if i >= from && i < to && matches!(role, "button" | "field" | "checkbox" | "tab" | "slider" | "sign") && seen.iter().filter(|l| **l == label).count() < 2 && out.len() < 20 { seen.push(label); out.push(i) } }
+    let mut seen: Vec<&str> = vec![]; let mut out = vec![]; let mut signs = 0;
+    for (i, (role, label)) in items.enumerate() { if i >= from && i < to && matches!(role, "button" | "field" | "checkbox" | "tab" | "slider" | "sign") && seen.iter().filter(|l| **l == label).count() < 2 && out.len() < 20 { if role == "sign" { signs += 1; if signs > 4 { continue } } seen.push(label); out.push(i) } }
     out
 }
 /// Of `n` things with room for `room`, how many are kept from the start and from the end.
@@ -349,7 +349,7 @@ impl Screen {
         if !self.url.is_empty() { s += &format!(" Page: {}.", self.url) }
         if self.blank && !self.url.is_empty() { s += " THE PAGE IS BLANK." }
         for (i, x) in self.items.iter().enumerate() {
-            if let Some((_, n)) = self.gap.filter(|g| g.0 == i) { s += &format!("\n(… {n} more things stand here, not shown; look_up with where = this window reads all the text …)") }
+            if let Some((_, n)) = self.gap.filter(|g| g.0 == i) { s += &format!("\n(… {n} more texts stand between here and the last part, not shown, only the buttons among them; look_up with where = this window reads all the text …)") }
             s += &format!("\n{} {} \"{}\"", base + i + 1, x.role, x.label);
             if x.on { s += " (selected)" } if x.off { s += " (not available)" }
             if x.role == "field" || !x.value.is_empty() { s += &format!(" value=\"{}\"", x.value) }

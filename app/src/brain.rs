@@ -64,7 +64,10 @@ fn wants_to_know(words: &str) -> bool { let l = words.to_lowercase(); asks(words
 /// A question about the world that is answered better from pages than from memory: how something is done, what is possible, newest, or supported. Not about what is on the screen or in their own things.
 fn needs_source(words: &str) -> bool {
     let l = format!(" {} ", words.to_lowercase().replace('’', "'")); let has = |k: &[&str]| k.iter().any(|x| l.contains(x));
-    l.split_whitespace().count() >= 7 && has(&["how do i ", "how can i ", "how to ", "how do you ", "is it possible", "is there a way", "can i still", "which is the ", "what is the latest", "what is the last", "what is the newest", "what is the best", "latest version", "still supported", "why does ", "why is "])
+    // Their own things, quoted names, addresses and long numbers never go out by themselves.
+    let own = l.split(" my ").skip(1).any(|r| !["mac", "macbook", "imac", "iphone", "ipad", "phone", "laptop", "computer", "airpods", "watch", "tv", "browser", "keyboard", "screen"].contains(&r.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("")));
+    let digits = l.split(|c: char| !(c.is_ascii_digit() || c == ' ' || c == '-')).any(|p| p.chars().filter(char::is_ascii_digit).count() >= 5);
+    !own && !digits && !l.contains(['@', '"', '“', '₹', '$', '€']) && l.split_whitespace().count() >= 7 && has(&["how do i ", "how can i ", "how to ", "how do you ", "is it possible", "is there a way", "can i still", "which is the ", "what is the latest", "what is the last", "what is the newest", "what is the best", "latest version", "still supported", "why does ", "why is "])
         && !has(&[" this ", " here ", " screen", " page ", " open tab", " my last ", " my mail", " my message", " my calendar", " told me", " wrote", " sent me", "do it", "for me"])
 }
 /// "I have already told you": nobody has seen anything yet, so this is no answer.
@@ -83,18 +86,30 @@ fn aside(f: impl FnOnce() -> Option<String> + Send + 'static) -> Option<String> 
 }
 /// The parts that a judge calls missing, without those whose command stands in the log: "delete the newest message" is done when "Delete" was clicked. `open`: buttons on the screen now; one with the same verb that was not clicked (a question "Delete for me?") keeps the part open.
 fn still_missing(missing: &str, heard: &str, done: &[String], open: &[String]) -> Option<String> {
-    let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>(); let same = |a: &str, b: &str| a.chars().count() > 2 && b.chars().count() > 2 && (a.starts_with(b) || b.starts_with(a));
-    let label = |d: &str| (d.starts_with("clicked") || d.starts_with("chose")).then(|| d.split('"').skip(1).step_by(2).collect::<Vec<_>>().join(" "));
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+    // "Archive" does what "archive" or "archived" asks for; "Archived chats" is only a place.
+    let does = |label: &str, verb: &str| words(&label.to_lowercase()).iter().any(|w| w.chars().count() > 2 && verb.starts_with(w.as_str())); let verb_of = |p: &str| words(&p.to_lowercase()).into_iter().find(|w| !matches!(w.as_str(), "to" | "the" | "then" | "also" | "and" | "not"));
+    let label = |d: &str| (d.starts_with("clicked") || d.starts_with("chose")).then(|| d.split('"').skip(1).step_by(2).collect::<Vec<_>>().join(" ")); let all = done.join(" ").to_lowercase(); let dialog = open.iter().any(|o| matches!(o.trim().to_lowercase().as_str(), "cancel" | "don't" | "don’t" | "no"));
     let left: Vec<&str> = missing.split([',', ';']).flat_map(|p| p.split(" and ")).map(str::trim).filter(|p| !p.is_empty()).filter(|p| {
-        let Some(verb) = words(p).into_iter().find(|w| !matches!(w.as_str(), "to" | "the" | "then" | "also" | "and" | "not")) else { return false }; let has = |l: &str| words(l).iter().any(|w| same(w, &verb));
-        let wanted = words(heard).iter().filter(|w| same(w, &verb)).count().max(1); let clicked: Vec<String> = done.iter().filter_map(|d| label(d)).filter(|l| has(l)).collect();
-        clicked.len() < wanted || open.iter().any(|o| has(o) && !clicked.iter().any(|c| c.contains(o.as_str()))) }).collect();
+        let Some(verb) = verb_of(p) else { return false }; let short = verb.trim_end_matches("ing").trim_end_matches('d').to_string();
+        let wanted = words(&heard.to_lowercase()).iter().filter(|w| short.chars().count() > 2 && w.starts_with(&short)).count().max(1); let clicked: Vec<String> = done.iter().filter_map(|d| label(d)).filter(|l| does(l, &verb)).collect();
+        // Somebody named who does not stand in the log at all: that one was not done.
+        let who = words(p.split(" in ").next().unwrap_or(p)).into_iter().skip(1).any(|w| w.chars().count() > 2 && w.chars().next().is_some_and(char::is_uppercase) && !all.contains(&w.to_lowercase()));
+        who || clicked.len() < wanted || open.iter().any(|o| does(o, &verb) && (dialog || !clicked.iter().any(|c| c.contains(o.as_str())))) }).collect();
     (!left.is_empty()).then(|| left.join(", "))
 }
+/// A menu command that only opens something further.
+fn opens_more(label: &str) -> bool { let l = label.trim().to_lowercase(); l.ends_with('…') || l.ends_with("...") || l.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "more" | "options" | "info" | "settings" | "open" | "view" | "details" | "preferences")) }
 /// Do they want more than one thing deleted?
 fn several(words: &str) -> bool {
-    let l = words.to_lowercase(); let w: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    w.iter().any(|w| matches!(*w, "all" | "every" | "everything" | "both" | "each" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine" | "ten" | "messages" | "mails" | "emails" | "files" | "chats" | "photos" | "pictures" | "notes" | "events" | "items" | "these" | "those" | "them") || w.parse::<u32>().is_ok_and(|n| n > 1 && n < 1000)) || w.iter().filter(|w| ["delet", "remov", "eras", "trash"].iter().any(|k| w.starts_with(k))).count() > 1
+    let l = words.to_lowercase(); let mut clauses = 0; let mut many = false;
+    let w: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect(); let del = |w: &str| ["delet", "remov", "eras", "trash", "discard"].iter().any(|k| w.starts_with(k)) || w == "bin";
+    let mut i = 0; while i < w.len() { if !del(w[i]) { i += 1; continue } clauses += 1; i += 1;
+        // Only what is said about the deleting counts, up to the next part of the sentence.
+        while i < w.len() && !del(w[i]) && !matches!(w[i], "then" | "called" | "named" | "titled" | "saying") && !(w[i] == "and" && w.get(i + 1).is_some_and(|n| matches!(*n, "open" | "mute" | "send" | "tell" | "show" | "play" | "close" | "archive" | "star" | "pin" | "reply" | "write" | "go" | "read" | "then" | "call" | "make" | "create"))) {
+            let thing = |x: &str| matches!(x, "messages" | "mails" | "emails" | "files" | "chats" | "photos" | "pictures" | "screenshots" | "notes" | "events" | "items" | "reminders" | "folders" | "documents" | "songs" | "tabs" | "things" | "contacts" | "ones");
+            if thing(w[i]) || matches!(w[i], "all" | "every" | "everything" | "both" | "each" | "these" | "those" | "them") { many = true } i += 1 } }
+    many || clauses > 1
 }
 /// Does it end like a sentence?
 fn complete(s: &str) -> bool { s.trim_end().ends_with(['.', '!', '?', '"', '”', ')', '।', '…', ':']) }
@@ -107,7 +122,7 @@ fn promises(l: &str) -> bool { let w: Vec<&str> = l.split_whitespace().map(|x| x
         w.get(n).is_some_and(|x| matches!(*x, "check" | "look" | "try" | "search" | "open" | "go" | "find" | "see" | "select" | "choose" | "add" | "continue" | "click" | "use" | "start" | "proceed" | "get" | "move" | "put" | "scroll" | "close" | "type" | "pick" | "do")) }) }
 /// The rest of a sentence whose beginning was cut off with the talk before: "mode in Pigeon Chat for you."
 fn fragment(s: &str) -> bool { let mut c = s.trim().chars(); c.next().is_some_and(|a| a.is_ascii_lowercase()) && c.next().is_some_and(|b| !b.is_uppercase()) }
-fn spoken(s: &str) -> Option<String> { let s = s.split("<ctrl").next().unwrap_or(""); let t = s.split_whitespace().collect::<Vec<_>>().join(" "); let l = t.to_lowercase().replace('’', "'"); (t.chars().count() > 3 && !["i will", "i'll", "i'm going", "i am going", "let me", "opening", "searching", "looking", "okay, i", "ok, i", "sure, i", "now i", "one moment", "just a"].iter().any(|p| l.starts_with(p)) && !l.contains("finish") && !promises(&l)).then_some(t) }
+fn spoken(s: &str) -> Option<String> { let s = s.split("<ctrl").next().unwrap_or("").split("<no_speech").next().unwrap_or(""); let t = s.split_whitespace().collect::<Vec<_>>().join(" "); let l = t.to_lowercase().replace('’', "'"); (t.chars().count() > 3 && !["i will", "i'll", "i'm going", "i am going", "let me", "opening", "searching", "looking", "okay, i", "ok, i", "sure, i", "now i", "one moment", "just a"].iter().any(|p| l.starts_with(p)) && !l.contains("finish") && !promises(&l)).then_some(t) }
 /// Only a confirmation of finished work ("I have opened Safari."): "Done" says the same. Anything with a number, a doubt or bad news is still shown.
 fn only_confirms(s: &str) -> bool {
     let l = format!(" {} ", s.to_lowercase().replace('’', "'")); let has = |k: &[&str]| k.iter().any(|x| l.contains(x));
@@ -402,7 +417,7 @@ impl Brain {
     fn written(&mut self, n: u64, a: Option<String>) {
         if self.writing != Some(n) || !self.job || self.cut || self.awaiting.is_none() || !self.calls.is_empty() || self.more_speech() || stopped() { return }
         // Whether something was done is not for the writer to say: it only knows what was found.
-        let fine = self.compared >= 2 || !self.say.trim().is_empty() && self.say.chars().count() > 20 && !habit::gives_up(&self.say); // the log or its own words say that it is done: the writer cannot say no then
+        let fine = self.compared >= 3 || !self.say.trim().is_empty() && self.say.chars().count() > 20 && !habit::gives_up(&self.say); // the log or its own words say that it is done: the writer cannot say no then
         let Some(a) = a.filter(|a| wants_to_know(&self.heard) || !fine && habit::gives_up(a)) else { self.log("the writer has nothing; listening on"); if !self.stub.is_empty() { let s = std::mem::take(&mut self.stub); self.awaiting = None; self.handle(vec![json!({"name": "finish", "args": {"answer": s, "result": "look at it"}})]) } return };
         self.log(&format!("written before it was spoken: {a}")); self.say.clear(); self.cut = self.stub.is_empty(); self.stub.clear(); self.awaiting = None; self.handle(vec![json!({"name": "finish", "args": {"answer": a, "result": "look at it"}})]);
     }
@@ -497,7 +512,7 @@ impl Brain {
             return self.tell(&format!("Nothing was done just now: you wanted to call undo, and it has not happened yet.{f} The user has finished talking. If their words still ask for it, call undo now, with more = true when they also want something else. If they changed their mind, go on without it."), s, true) }
         let mut calls = calls; calls.sort_by_key(|c| c["name"] != "research"); let only = calls.iter().all(|c| c["name"] == "research"); // researchers first: they take longest
         for c in calls {
-            let a = &c["args"]; self.learn(a); self.say.clear(); if let Some(x) = a["answer"].as_str().map(str::trim).filter(|x| !x.is_empty() && !refers_back(x)) { self.kept = x.split("<ctrl").next().unwrap_or("").trim().to_string() }
+            let a = &c["args"]; self.learn(a); self.say.clear(); if let Some(x) = a["answer"].as_str().map(str::trim).filter(|x| !x.is_empty() && !refers_back(x)) { self.kept = x.split("<ctrl").next().unwrap_or("").split("<no_speech").next().unwrap_or("").trim().to_string() }
             match c["name"].as_str().unwrap_or("") {
                 "act" if self.habit.must && self.habit.refused == 0 && !self.more_speech() => { self.habit.refused = 1; self.log("first it has to be looked up"); return self.look_first() }
                 "act" if self.habit.must && !self.more_speech() => { let q = self.own_question(); return self.how_to(google::Kind::Web, &q) }
@@ -583,12 +598,12 @@ impl Brain {
                 }
                 // Several things were wanted: somebody else compares the log with the words, because the one who worked believes too easily that all is done.
                 "finish" if self.compared < 2 && !self.done.is_empty() && (parts(&self.heard) > 1 || !self.acted && !self.habit.untried() && !wants_to_know(&self.heard)) && self.big.asks.is_empty() && self.deal.item.is_empty() && self.undid.is_empty() && !self.more_speech() && !self.cfg.dry => {
-                    let (w, d, h, k, s) = (self.heard.trim().to_string(), self.proven(), self.steps_found(), self.kept.clone(), self.sent_screen.chars().take(6000).collect::<String>()); let t = Instant::now(); let m = aside(move || reader::missing(&w, &d, &h, &k, &s).ok().flatten()); if stopped() { return }
-                    self.log(&format!("compared with the log in {} ms: {}", t.elapsed().as_millis(), m.as_deref().unwrap_or("all there"))); let m = m.and_then(|m| { let l = self.not_in_log(&m); if l.is_none() { self.log("but its command stands in the log: done") } l });
+                    let (w, d, h, k, s) = (self.heard.trim().to_string(), self.proven(), self.steps_found(), self.kept.clone(), self.sent_screen.chars().take(6000).collect::<String>()); let t = Instant::now(); let m = aside(move || Some(match reader::missing(&w, &d, &h, &k, &s) { Ok(m) => m.unwrap_or_default(), Err(()) => "?".into() })); if stopped() { return }
+                    self.log(&format!("compared with the log in {} ms: {}", t.elapsed().as_millis(), match m.as_deref() { Some("") => "all there", None | Some("?") => "nobody could say", Some(m) => m })); let sure = m.as_deref() == Some(""); let m = m.filter(|m| !m.is_empty() && m != "?"); let m = m.and_then(|m| { let l = self.not_in_log(&m); if l.is_none() { self.log("but its command stands in the log: done") } l });
                     // Nothing was done since it was told what is missing: it does not know how. That is looked up, once.
                     if let (Some(m), 1, Some(at)) = (&m, self.compared, self.compared_at) { if at == self.done.len() && self.habit.may_search() && !habit::gives_up(&self.kept) { self.compared_at = Some(usize::MAX); self.kept.clear(); self.log("nothing was done since; looks up how"); let q = google::question(m.trim_end_matches('.'), &self.place(), &self.private()); return self.climb(&q) } }
                     if self.compared == 0 { self.compared_at = Some(self.done.len()) }
-                    self.compared += if m.is_some() { 1 } else { 2 };
+                    self.compared += if m.is_some() { 1 } else if sure { 3 } else { 2 };
                     // It was told once already and still claims it: the log is believed, not the claim.
                     if let (Some(m), 2) = (&m, self.compared) { if !habit::gives_up(&self.kept) { let said = format!("I am not sure that this worked: {}. Please check it.", m.trim_end_matches('.')); self.log(&format!("instead of: {}", self.kept)); self.kept.clear(); self.answer(said); return self.finish("done") } }
                     if let Some(m) = m.filter(|_| self.compared < 2) { self.kept.clear(); let s = self.look(); let f = self.facts(); return self.tell(&format!("Not finished. Compared with the steps that were really done, this is missing: {m}. Do it now; if it is already so on the screen, or cannot be done, call finish and say exactly that. Never say that something was done that is not in the list.{f}"), s, true) }
@@ -603,14 +618,16 @@ impl Brain {
                     return self.tell(&format!("Check before finishing.{f} Opening something is not the same as deleting, sending or answering it. Compare with the goal, for the whole group and not only one of it. If any part is missing, do it now, going back if needed. Words like latest, free or play count too: the screen must show that they are true. If every part is done, call finish. The user has not heard or seen anything from you yet: if they wanted to know something, write the thing itself in answer (the words, the number), never only that it was read.{}", if self.advised { " You needed help with this one, so be strict: if the screen does not clearly show that it worked, do not call finish; call ask with why = user must choose, say plainly that you could not do it or are not sure, and offer Stop here." } else { "" }), s, true)
                 }
                 // Half a sentence is no answer: the writer says it whole.
-                "finish" if !self.kept.is_empty() && !complete(&self.kept) && self.kept.split_whitespace().count() > 4 && wants_to_know(&self.heard) && self.writing != Some(u64::MAX) && self.big.verdict.is_empty() && !self.more_speech() && !self.cfg.dry => {
+                "finish" if !self.kept.is_empty() && !complete(&self.kept) && self.kept.split_whitespace().count() > 4 && self.writing != Some(u64::MAX) && self.big.verdict.is_empty() && !self.more_speech() && !self.cfg.dry => {
                     self.writing = Some(u64::MAX); self.log(&format!("half an answer: {}", self.kept)); let (words, done, found) = (self.heard.trim().to_string(), self.proven(), format!("{}\n{}\n{}", self.learned.join("; "), self.habit.how, self.known)); let screen: String = self.sent_screen.chars().take(9000).collect();
-                    if let Some(a) = aside(move || reader::write(&words, &done, &found, &screen)) { self.kept = a } return self.handle(vec![json!({"name": "finish", "args": {"answer": self.kept.clone(), "result": "look at it"}})]);
+                    self.rounds = self.rounds.saturating_sub(1); let whole = if wants_to_know(&self.heard) { aside(move || reader::write(&words, &done, &found, &screen)) } else { None };
+                    if stopped() { return } if whole.is_none() { let half = std::mem::take(&mut self.kept); let s = self.look(); let f = self.facts(); return self.tell(&format!("Your answer broke off in the middle: \"{half}\". Call finish again with the whole answer, at most two short sentences.{f}"), s, true) }
+                    self.kept = whole.unwrap_or_default(); return self.handle(vec![json!({"name": "finish", "args": {"answer": self.kept.clone(), "result": "look at it"}})]);
                 }
                 // Steps were found and still it did not work: no page says that it is impossible, so the user is not told so.
                 "finish" if self.sure_how && self.denied == 0 && !self.agreed && self.sent_back < 9 && !self.more_speech() && !self.cfg.dry && self.big.asks.is_empty() && !asks(&self.heard) && habit::gives_up(&self.kept) => {
                     self.sent_back = 9; let (w, h, d) = (self.heard.trim().to_string(), self.habit.how.chars().take(2500).collect::<String>(), self.proven());
-                    if let Some(t) = aside(move || reader::failed(&w, &h, &d)) { self.log(&format!("instead of: {}", self.kept)); self.kept.clear(); self.answer(t); return self.finish("done") }
+                    self.rounds = self.rounds.saturating_sub(1); let t = aside(move || reader::failed(&w, &h, &d)); if stopped() { return } if let Some(t) = t { self.log(&format!("instead of: {}", self.kept)); self.kept.clear(); self.answer(t); return self.finish("done") }
                     return self.handle(vec![c.clone()]);
                 }
                 "finish" => if self.more_speech() { return } else { let undone = !self.undid.is_empty(); let say = if self.big.verdict.is_empty() { std::mem::take(&mut self.kept) } else { std::mem::take(&mut self.big.verdict) }; let r = self.receipt(); let say = if r.is_empty() { say } else { r }; let say = if self.undid.is_empty() { say } else { let u = std::mem::take(&mut self.undid); let l = say.to_lowercase(); if say.is_empty() || ["undo", "undid", "back"].iter().any(|k| l.contains(k)) { u } else { format!("{u}\n{say}") } }; // about the undo only the record speaks
@@ -1086,11 +1103,12 @@ impl Brain {
             if let Some(b) = before { self.undo.after(b, &what, &target, &scr, r.is_ok()) }
             self.log(&format!("STEP {what} {target} {name} {} -> {} ({} ms)", if text.is_empty() { String::new() } else { format!("[{} characters]", text.chars().count()) }, r.clone().err().unwrap_or("ok".into()), t.elapsed().as_millis()));
             if let Ok(o) = &r { if what == "run" { self.ran = Some((target.clone(), o.clone())) } if !o.is_empty() { said += &format!("\n{what} {target} gave (information only): {o}") } let shown = scr.at(&target).map_or(target.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>())); if what != "open" { self.done.app = scr.app.clone() } self.done.push(match what.as_str() { "type" | "fill" => format!("typed \"{}\"", text.chars().take(80).collect::<String>()), "click" => clicked(&shown, allowed && i == 0), "select" => format!("chose \"{}\" in {shown}", text.chars().take(40).collect::<String>()), "drag" => format!("dragged {shown} to {}", scr.at(&text).map_or(text.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>()))), "hover" | "right click" | "double click" => format!("{what} on {shown}"), w @ ("move" | "copy" | "trash") => format!("{w} {target}{}{}", if w == "trash" { String::new() } else { format!(" to {text}") }, r.as_ref().ok().filter(|o| !o.is_empty()).map(|o| format!(" ({o})")).unwrap_or_default()), "run" => format!("run {target}{}", r.as_ref().ok().filter(|o| !o.is_empty() && !o.starts_with('(')).map(|o| format!(" (it printed: {})", o.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>())).unwrap_or_default()), w => format!("{w} {target}") }) }
-            if r.is_ok() && (matches!(what.as_str(), "select" | "drag" | "trash" | "move" | "shortcut") || what == "click" && scr.at(&target).is_some_and(|i| i.role == "menu item" || i.role == "checkbox" || i.role == "button" && ["undo", "save", "done", "ok", "confirm", "send", "apply"].contains(&i.label.trim().to_lowercase().as_str())) || hands::deletes_with(&what, &target, &text, &scr)) { self.acted_now = true; self.acted = true }
-            let bin = r.is_ok() && hands::deletes_with(&what, &target, &text, &scr); if bin { deleting = Some(scr.items.iter().filter(|i| hands::names_delete(&i.label)).count()) }
+            if r.is_ok() && (matches!(what.as_str(), "select" | "drag" | "trash" | "move" | "shortcut") || what == "click" && scr.at(&target).is_some_and(|i| i.role == "menu item" && !opens_more(&i.label) || i.role == "checkbox" || i.role == "button" && ["undo", "save", "confirm", "send", "apply"].contains(&i.label.trim().to_lowercase().as_str())) || hands::deletes_with(&what, &target, &text, &scr)) { self.acted_now = true; if !hands::deletes_with(&what, &target, &text, &scr) || what == "trash" { self.acted = true } } // a click on Delete may only open the question
+            let bin = r.is_ok() && hands::deletes_with(&what, &target, &text, &scr); if bin && what == "trash" { self.gone = true; self.acted = true } if bin { deleting = Some(scr.items.iter().filter(|i| hands::names_delete(&i.label)).count()) }
             if basket && r.is_ok() { let line = self.deal.line(); self.deal.basket.push(line); self.deal.taken = true; self.deal.told = false }
             self.scr = Some(scr);
             if let Err(e) = r { let f = format!("{what} {name}{}: {e}", if name.is_empty() { target.as_str() } else { "" }); if !self.failed.contains(&f) && !e.contains("newest") && !e.contains("gone") { self.failed.push(f) } note = format!("Step \"{what} {target}\" was not done: {e}. Later steps were skipped."); break }
+            if bin && i + 1 < steps.len() && !several(&self.heard) { note = "Deleted. Later steps were skipped: look at the new screen first; the user wanted only one thing deleted.".into(); break }
             if what == "open" { let old = self.scr.as_ref().map_or(0, |s| s.pid); let t = Instant::now(); while t.elapsed().as_millis() < 2500 && !stopped() && !self.cfg.dry && screen::front_app().is_none_or(|a| a.0 == old && !a.1.to_lowercase().contains(&target.trim().to_lowercase())) { std::thread::sleep(Duration::from_millis(60)); if target.starts_with("http") && t.elapsed().as_millis() > 700 { break } }
                 // Later steps in the same batch may only go to the app that was asked for, and never use old element numbers.
                 let front = screen::front_app(); let ready = front.as_ref().is_some_and(|a| a.1.to_lowercase().contains(&target.trim().to_lowercase()));
@@ -1112,9 +1130,9 @@ impl Brain {
         if let Some(n) = self.blank_note() { note = format!("{note} {n}") } else if wants_play(&self.heard) && self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) && self.playing() { note += " A video or sound is playing now." }
         self.answered = false; self.checked = false; self.news = true;
         // A question "Delete for me?" that came up means that it is not deleted yet.
-        if let Some(n) = deleting { if self.scr.as_ref().is_none_or(|s| s.items.iter().filter(|i| hands::names_delete(&i.label)).count() < n) || self.scr.as_ref().is_some_and(|s| !s.items.iter().any(|i| hands::names_delete(&i.label))) { self.gone = true } }
+        if let Some(n) = deleting { if self.scr.as_ref().is_none_or(|s| s.items.iter().filter(|i| hands::names_delete(&i.label)).count() < n) || self.scr.as_ref().is_some_and(|s| !s.items.iter().any(|i| hands::names_delete(&i.label))) { self.gone = true; self.acted = true } }
         let seen = self.proof.len(); let stop = self.judge(&steps, first, had, broke, &mut note);
-        if deleting.is_some_and(|n| self.scr.as_ref().is_some_and(|s| s.items.iter().filter(|i| hands::names_delete(&i.label)).count() <= n)) && self.proof.len() > seen && self.proof.iter().skip(seen).any(|p| p.contains("this was gone")) { self.gone = true }
+        if deleting.is_some_and(|n| self.scr.as_ref().is_some_and(|s| s.items.iter().filter(|i| hands::names_delete(&i.label)).count() <= n)) && self.proof.len() > seen && self.proof.iter().skip(seen).any(|p| p.contains("this was gone")) { self.gone = true; self.acted = true }
         if stop && !self.more_speech() { return self.climb("") }
         // The step led to the page where one signs in: that is the user's part.
         if (self.deal.mine || shop::own_job(&self.heard)) && !matches!(self.account(), Account::In(_)) && !self.deal.guest && !self.more_speech() && !["sign in", "log in", "login"].iter().any(|k| self.heard.to_lowercase().contains(k)) && self.scr.as_ref().is_some_and(|x| !x.url.is_empty() && shop::sign_in_page(x.items.iter().map(|i| (i.role.as_str(), i.label.as_str(), i.value.as_str())))) { return self.signed_out() }
@@ -1241,12 +1259,23 @@ mod tests {
         let d = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>(); let h = "Delete the newest message from Asha";
         let log = d(&["clicked \"Asha\"", "hover on \"Asha\"", "clicked \"Message options\"", "clicked \"Delete\"", "clicked \"Delete for me\""]);
         assert_eq!(still_missing("delete the newest message", h, &log, &d(&["Message options", "Send"])), None); assert!(still_missing("delete the newest message", h, &log[..4], &d(&["Delete for me", "Cancel"])).is_some()); assert!(still_missing("delete the newest message", h, &log[..3], &[]).is_some());
-        let h = "star the last message from Meera, mute Kabir for 1 hour, and schedule a voice call with Ravi"; let log = d(&["clicked \"Star\"", "chose \"1 hour\" in \"Mute Kabir\""]);
+        let h = "star the last message from Meera, mute Kabir for 1 hour, and schedule a voice call with Ravi"; let log = d(&["clicked \"Meera\"", "clicked \"Star\"", "chose \"1 hour\" in \"Mute Kabir\""]);
         assert_eq!(still_missing("star the last message from Meera, mute Kabir for 1 hour, schedule a voice call with Ravi", h, &log, &[]).as_deref(), Some("schedule a voice call with Ravi"));
         assert!(still_missing("archive the chat", "archive the chat", &d(&["clicked \"Archived chats\"", "nothing"])[1..], &[]).is_some()); assert!(still_missing("star Ravi's message", "star Meera's message and star Ravi's message", &d(&["clicked \"Star\""]), &[]).is_some());
     }
     #[test] fn what_is_looked_up_first() { for t in ["How do I get back a WhatsApp chat that I deleted yesterday when I never made a backup?", "Which is the last macOS version that runs on a MacBook Air from 2017?"] { assert!(needs_source(t), "{t}") } for t in ["How are you today my friend, all good?", "What does the last message from Ravi say?", "How do I say thank you?", "Open my chat with Ravi and tell me what the last message says.", "How do I close this window here on the screen?"] { assert!(!needs_source(t), "{t}") } }
-    #[test] fn one_or_several_to_delete() { for t in ["Delete the newest message from Asha", "Remove that reminder"] { assert!(!several(t), "{t}") } for t in ["Delete all messages from Asha", "delete the last 3 messages", "trash both files", "Delete Asha's message and delete Ravi's"] { assert!(several(t), "{t}") } }
+    #[test] fn one_or_several_to_delete() {
+        for t in ["Delete the newest message from Asha", "Remove that reminder", "Delete the message from 5 PM", "Delete the message from 20 minutes ago", "Delete message number 2", "Delete the note called all hands", "Delete the newest email and open my photos"] { assert!(!several(t), "{t}") }
+        for t in ["Delete all messages from Asha", "delete the last 3 messages", "trash both files", "Delete Asha's message and delete Ravi's", "Remove these two files", "delete my old screenshots"] { assert!(several(t), "{t}") } }
+    #[test] fn what_the_log_does_not_show() {
+        let d = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(still_missing("archive the Cousins chat", "archive the Cousins chat", &d(&["clicked \"Cousins\"", "clicked \"Archived chats\""]), &[]).is_some());
+        assert!(still_missing("delete the newest message", "delete the newest message", &d(&["clicked \"Delete\""]), &d(&["Delete", "Cancel"])).is_some());
+        assert!(still_missing("star Ravi's message", "Star Meera's message and Ravi's", &d(&["clicked \"Meera\"", "clicked \"Star\""]), &[]).is_some());
+        assert_eq!(still_missing("sync contacts", "sync my contacts", &d(&["clicked \"Sync contacts\""]), &d(&["Sync contacts"])), None);
+        assert!(opens_more("Message options") && opens_more("Export…") && !opens_more("Archive chat"));
+    }
+    #[test] fn private_words_are_not_looked_up() { for t in ["Why is my password 12345678 not working on Chase?", "Why does my file \"tax return 2026.pdf\" fail to open?", "Why does my invoice to Rahul Sharma at rahul@acme.com show ₹45000?", "Why does my bank app reject card 4111 1111 1111 1111?"] { assert!(!needs_source(t), "{t}") } assert!(needs_source("How do I turn on dark mode on my Mac at night?")) }
     #[test] fn parts_of_a_job() { assert_eq!(parts("Open Safari and mute it"), 1); assert!(parts("Do three things: star the last message from Meera, mute Kabir for 1 hour, and call Ravi") > 2); assert_eq!(parts("Give me the newest message that Asha sent to me yesterday evening please"), 1) }
     #[test] fn half_an_answer() { assert!(!complete("The last message from Ravi")); assert!(complete("Ravi wrote: see you on Saturday.")); assert_eq!(aside(|| Some("x".into())), Some("x".into())); }
     #[test] fn names_stay_private() { assert_eq!(names("Please delete the newest message from Asha in WhatsApp. Then tell Ravi's group"), ["Asha", "Ravi"]); assert!(names("Open Safari and mute this chat").is_empty()); let no = |w: &str| names_but(w, &["bear".to_string()]); assert!(no("How to export notes in Obsidian to PDF").is_empty()); assert!(no("Now open Bear").is_empty()); assert!(no("Give me the latest One Piece episode for free").is_empty()); assert_eq!(no("Now send this song to Asha"), ["Asha"]);

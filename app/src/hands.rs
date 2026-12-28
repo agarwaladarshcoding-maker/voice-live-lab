@@ -284,11 +284,13 @@ pub fn call_wanted(words: &str) -> bool { let l = words.to_lowercase(); let w: V
 /// Do their words ask for anything to go out to people? Words of other languages are not judged here.
 pub fn send_wanted(words: &str) -> bool {
     let l = words.to_lowercase(); if l.chars().any(|c| c.is_alphabetic() && !c.is_ascii()) || l.contains("let ") && l.contains(" know") { return true }
-    let w: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    // "the last message from Meera" names a thing; "message Meera" is a wish.
-    let thing = |i: usize| i > 0 && matches!(w[i - 1], "the" | "a" | "an" | "last" | "latest" | "newest" | "new" | "first" | "his" | "her" | "their" | "my" | "your" | "this" | "that" | "these" | "those" | "s" | "all" | "every" | "each" | "unread" | "voice" | "old" | "oldest" | "second" | "third" | "pinned" | "starred" | "disappearing") || matches!(w.get(i + 1), Some(&"from" | &"about" | &"options"));
-    w.iter().enumerate().any(|(i, w)| ["send", "sent", "respond", "tell", "writ", "say", "ask", "forward", "shar", "invit", "publish", "tweet", "thank", "wish", "congrat", "inform", "remind", "submit", "leave", "bhej", "likh", "bol", "bata", "dm", "ping", "drop"].iter().any(|k| if k.len() < 4 { w == k } else { w.starts_with(k) })
-        || ["messag", "repl", "text", "mail", "email", "post", "answer", "comment"].iter().any(|k| w.starts_with(k)) && *w != "messages" && !thing(i))
+    let w: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect(); let next = |i: usize| w.get(i + 1).copied().unwrap_or("");
+    // "the last message from Meera" and "the text message" name a thing; "message Meera" is a wish.
+    let names = |x: &str| matches!(x, "the" | "a" | "an" | "last" | "latest" | "newest" | "new" | "first" | "his" | "her" | "their" | "my" | "your" | "this" | "that" | "these" | "those" | "s" | "all" | "every" | "each" | "unread" | "voice" | "old" | "oldest" | "second" | "third" | "pinned" | "starred" | "disappearing");
+    let thing = |i: usize| i > 0 && names(w[i - 1]) || i > 1 && names(w[i - 2]) && !matches!(w[i - 1], "and" | "then") || matches!(next(i), "from" | "about" | "options");
+    w.iter().enumerate().any(|(i, x)| matches!(*x, "send" | "sending" | "resend" | "tell" | "write" | "writing" | "forward" | "share" | "invite" | "publish" | "tweet" | "thank" | "congratulate" | "inform" | "submit" | "respond" | "bhej" | "bhejo" | "likh" | "likho" | "bol" | "bolo" | "bata" | "batao" | "dm" | "ping")
+        || matches!(*x, "say" | "ask") && !w[..i].iter().any(|p| matches!(*p, "does" | "did" | "do" | "what" | "says")) || *x == "wish" && !matches!(next(i), "to" | "i") || *x == "remind" && next(i) != "me"
+        || matches!(*x, "leave" | "drop") && w[i + 1..].iter().take(4).any(|n| matches!(*n, "message" | "note" | "comment" | "reply" | "line" | "review" | "mail")) || matches!(*x, "message" | "reply" | "text" | "mail" | "email" | "post" | "answer" | "comment") && !thing(i))
 }
 /// Does this step send or post something to people? To whom, or "" when that is not known.
 pub fn sends(what: &str, target: &str, _text: &str, scr: &Screen) -> Option<String> {
@@ -306,7 +308,7 @@ pub fn sends(what: &str, target: &str, _text: &str, scr: &Screen) -> Option<Stri
 
 #[cfg(test)]
 mod tests {
-    #[test] fn nothing_goes_out_unasked() { for t in ["Send Asha hi", "Tell Ravi I am late", "Let Meera know", "Reply yes", "Message Ravi that I am late", "Write a message to Asha", "mute Kabir and email Ravi", "send the last message again", "Ravi ko bhejo hello"] { assert!(send_wanted(t), "{t}") } for t in ["schedule a voice call with Ravi for tomorrow", "mute Kabir for 1 hour", "Archive the Cousins chat", "star the last message from Meera", "pin his last message about the spare keys", "Delete the newest reply", "Turn on disappearing messages"] { assert!(!send_wanted(t), "{t}") } }
+    #[test] fn nothing_goes_out_unasked() { for t in ["Send Asha hi", "Tell Ravi I am late", "Let Meera know", "Reply yes", "Message Ravi that I am late", "Write a message to Asha", "mute Kabir and email Ravi", "send the last message again", "Leave a note for Ravi", "Say hi to Kittu", "mute the group and text Ravi", "Thank Asha", "Ravi ko bhejo hello"] { assert!(send_wanted(t), "{t}") } for t in ["schedule a voice call with Ravi for tomorrow", "mute Kabir for 1 hour", "Archive the Cousins chat", "star the last message from Meera", "pin his last message about the spare keys", "Delete the newest reply", "Turn on disappearing messages", "Leave the group chat", "Delete the text message", "Archive the spam email", "What does the last message from Ravi say?", "Read the message Asha sent me", "Remind me to call Ravi tomorrow", "Turn off screen sharing", "Postpone the meeting"] { assert!(!send_wanted(t), "{t}") } }
     #[test] fn a_call_is_never_a_guess() { for l in ["Voice call", "Call", "Call Ravi", "Start video call"] { assert!(call_button(l), "{l}") } for l in ["End call", "Schedule call", "Call history", "Recall the message"] { assert!(!call_button(l), "{l}") } assert!(call_wanted("Call Ravi")); assert!(!call_wanted("schedule a voice call with Ravi for tomorrow")); assert!(!call_wanted("open Ravi's chat")) }
     use super::*; use crate::screen::{Ax, Item};
     fn scr(app: &str, role: &str, label: &str) -> Screen { Screen { app: app.into(), items: vec![item(role, label)], ..Screen::none() } }
