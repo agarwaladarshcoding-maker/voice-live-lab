@@ -139,7 +139,7 @@ pub struct Deal { pub item: String, pub price: String, pub size: String, pub dat
     /// Something was put into a basket or taken for a booking; whether the model was told about a difference; the question the user said yes to.
     pub taken: bool, pub told: bool, pub asked: String, /** Everything this job has put into the basket. */ pub basket: Vec<String>, pub pushed: bool,
     /// The site and its account; whether the user wants to go on without one; what the page was still doing when we stopped waiting; the last page that stayed nearly empty.
-    pub account: (String, Account), pub guest: bool, pub slow: String, pub thin: String }
+    pub account: (String, Account), pub guest: bool, pub slow: String, pub thin: String, /** An address that never matches its page, so it is no sign of waiting. */ pub odd: String }
 fn put(a: &mut String, v: &serde_json::Value) -> bool { match v.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none") && !s.eq_ignore_ascii_case("unknown") && *a != **s) { Some(s) => { *a = s.chars().take(120).collect(); true } None => false } }
 impl Deal {
     /// Takes over what the model writes down. True when something is new.

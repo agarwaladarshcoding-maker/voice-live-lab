@@ -189,10 +189,10 @@ impl Brain {
         loop {
             std::thread::sleep(Duration::from_millis(100)); if stopped() { return a } let b = self.look(); if shape(&a) != shape(&b) { still = Instant::now() } a = b;
             let ms = t.elapsed().as_millis() as u64; let Some(s) = self.scr.as_ref() else { return a };
-            let why = s.busy.clone().or_else(|| s.blank.then(|| ("the page to show something".to_string(), 5000))).or_else(|| (s.thin && self.deal.thin != s.url).then(|| ("the rest of the page".to_string(), 6000)));
+            let why = s.busy.clone().filter(|b| b.0 != screen::ANSWER || self.deal.odd != s.url).or_else(|| s.blank.then(|| ("the page to show something".to_string(), 5000))).or_else(|| (s.thin && self.deal.thin != s.url).then(|| ("the rest of the page".to_string(), 6000)));
             match why {
                 Some((w, long)) if ms < long => if ms > 700 && !said { said = true; self.log(&format!("waiting for {w}")); ui(Ui::Working(format!("Waiting for {}", if w.starts_with('“') { "the page to load" } else { &w }))) },
-                why => { if let (Some((w, long)), true) = (&why, s.busy.is_some()) { self.deal.slow = format!(" The page is still not ready after {} s; the app waited for {w}. Call wait to give it more time, or reload it once.", long / 1000) } else if s.thin { self.deal.thin = s.url.clone() }
+                why => { if let (Some((w, long)), true) = (&why, s.busy.is_some()) { self.deal.slow = format!(" The page is still not ready after {} s; the app waited for {w}. Call wait to give it more time, or reload it once.", long / 1000) } else if s.thin { self.deal.thin = s.url.clone() } if why.as_ref().is_some_and(|w| w.0 == screen::ANSWER) { self.deal.odd = s.url.clone() }
                     if still.elapsed().as_millis() > 250 || ms > 8000 { if ms > 1500 { self.log(&format!("page ready after {ms} ms")) } return a } }
             }
         }
@@ -589,7 +589,7 @@ impl Brain {
         // A click in a browser often needs a moment before anything changes; without this the model clicks the same thing again.
         if self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) && !self.done.is_empty() && steps.last().is_some_and(|l| l["do"] == "click" || l["do"] == "press") && note.starts_with("Those") {
             let link = steps.last().and_then(|l| l["target"].as_str()).and_then(|t| self.scr.as_ref()?.at(t)).is_some_and(|i| i.role == "link"); // a link always leads somewhere, even when the site is slow to answer
-            let was = self.scr.as_ref().map(|x| x.render_from(0)); let t = Instant::now(); while t.elapsed().as_millis() < if link { 4000 } else { 1500 } && !stopped() && Some(self.look()) == was { std::thread::sleep(Duration::from_millis(100)) } }
+            let items = |x: &Screen| (x.url.clone(), x.busy.is_some(), x.items.iter().map(|i| (i.label.clone(), i.value.clone(), i.on)).collect::<Vec<_>>()); let was = self.scr.as_ref().map(&items); /* what has the keyboard does not count */ let t = Instant::now(); while t.elapsed().as_millis() < if link { 4000 } else { 1500 } && !stopped() && { self.look(); self.scr.as_ref().map(&items) == was } { std::thread::sleep(Duration::from_millis(100)) } }
         let scrolled = steps.last().is_some_and(|l| l["do"] == "scroll") && note.starts_with("Those"); let before: Vec<String> = if scrolled { self.scr.iter().flat_map(|s| s.items.iter().map(|i| i.label.clone())).collect() } else { vec![] };
         let s = self.ready(1800); let (mut s, way) = self.clear_way(s); note += &way;
         if scrolled && self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) { // some lists fetch more only now, and do not say so

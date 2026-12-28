@@ -112,7 +112,9 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
         let framed = AXValueGetValue(at(4), 1, &mut f.origin as *mut _ as _) != 0 && AXValueGetValue(at(5), 2, &mut f.size as *mut _ as _) != 0;
         if web.is_none() && role == "AXWebArea" && framed { web = Some(f);
             let is = |a: &str, want: bool| attr(e.0, a).is_some_and(|v| (CFEqual(v.0, kCFBooleanTrue) != 0) == want);
-            if is("AXLoaded", false) { busy = Some(("the page to load".into(), 20000)) } else if is("AXElementBusy", true) { busy = Some(("the page to finish".into(), 8000)) } }
+            if is("AXLoaded", false) { busy = Some(("the page to load".into(), 20000)) } else if is("AXElementBusy", true) { busy = Some(("the page to finish".into(), 8000)) }
+            // The address is the new one, but the page is still the old one: the site has not answered yet.
+            else if let Some(u) = attr(e.0, "AXURL") { let here = if CFGetTypeID(u.0) == CFURLGetTypeID() { string(CFURLGetString(u.0)) } else { text(u.0) }; if std::env::var_os("ADA_EVENTS").is_some() { eprintln!("  page {here}, window {url}, progress {:?}", attr(e.0, "AXLoadingProgress").map(|v| { let mut n = 0f64; CFNumberGetValue(v.0, 13, &mut n as *mut _ as _); n })) } if elsewhere(&here, &url) { busy = Some((ANSWER.into(), 8000)) } } }
         if web.is_some() && busy.is_none() && matches!(role.as_str(), "AXBusyIndicator" | "AXProgressIndicator") && framed && f.size.width > 3.0 { busy = Some(("the page to finish".into(), 4000)) } // a turning wheel; some pages also draw ratings with it, so not for long
         if bounds.is_none() && framed { bounds = Some(f) }
         let visible = !framed || bounds.is_none_or(|b| f.origin.x < b.origin.x + b.size.width && f.origin.x + f.size.width > b.origin.x && f.origin.y < b.origin.y + b.size.height && f.origin.y + f.size.height > b.origin.y);
@@ -222,6 +224,8 @@ fn pick(names: &[&str], want: &str) -> Result<usize, String> {
 /// Is a browser playing a video or sound? Browsers keep the Mac awake while they do.
 pub fn playing() -> bool { std::process::Command::new("/usr/bin/pmset").args(["-g", "assertions"]).output().is_ok_and(|o| plays(&String::from_utf8_lossy(&o.stdout))) }
 fn plays(s: &str) -> bool { s.lines().any(|l| l.contains("pid ") && ["Chrome", "Safari", "WebKit", "Firefox", "Edge", "Brave", "Arc"].iter().any(|b| l.contains(b)) && ["Video Wake Lock", "Playing audio", "WebKit Media Playback", "video-playing", "audio-playing"].iter().any(|k| l.contains(k))) }
+pub const ANSWER: &str = "the site to answer";
+fn elsewhere(page: &str, window: &str) -> bool { let c = |u: &str| self::page(u).split_once("://").map(|x| x.1.trim_start_matches("www.").trim_end_matches('/').to_lowercase()).unwrap_or_default(); let (p, w) = (c(page), c(window)); !p.is_empty() && !w.is_empty() && p != w }
 /// A web address without its private part; empty for files and anything else.
 pub fn page(u: &str) -> String { if u.starts_with("http") { u.split(|c| c == '?' || c == '#').next().unwrap_or("").chars().take(150).collect() } else { String::new() } }
 
@@ -252,6 +256,7 @@ impl Screen {
 #[cfg(test)]
 mod tests { use super::*;
     #[test] fn addresses_lose_their_private_part() { assert_eq!(page("https://a.com/x?token=1#y"), "https://a.com/x"); assert_eq!(page("file:///Users/me"), "") }
+    #[test] fn an_old_page_under_a_new_address() { assert!(elsewhere("https://a.com/list?x=1", "https://a.com/p/7")); assert!(!elsewhere("https://www.a.com/p/", "https://a.com/p")); assert!(!elsewhere("", "https://a.com")) }
     #[test] fn tabs_are_found_by_window_title() { assert!(same_title("Inbox (2) - me - Google Chrome", "Inbox (2) - me")); assert!(!same_title("Inbox - Google Chrome", "YouTube")); assert!(!same_title("Inbox", "")) }
     #[test] fn menu_commands_by_name() { let n = ["File > Export…", "File > Share > Mail", "Edit > Copy", "View > Copy"]; assert_eq!(pick(&n, "file > export"), Ok(0)); assert_eq!(pick(&n, "Mail"), Ok(1)); assert!(pick(&n, "Copy").is_err()); assert!(pick(&n, "Nope").is_err()) }
     #[test] fn playing_is_seen() { assert!(plays("   pid 5(Google Chrome): [0x1] 00:01 NoDisplaySleepAssertion named: \"Video Wake Lock\"")); assert!(!plays("   pid 5(Google Chrome): [0x1] 00:01 NoIdleSleepAssertion named: \"WebRTC\"")) }
