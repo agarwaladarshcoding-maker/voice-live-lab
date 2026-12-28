@@ -134,6 +134,23 @@ Logs: `results/app_mail6.txt` (A), `app_mail7_stopped.txt` (B), `app_mail9.txt` 
 | Web pages empty on the first look | looks again |
 | A test opened `mail.google.com` in the user's browser | test runs are now locked to one app |
 
+## 8. Big jobs
+
+Practice runs: real research, but nothing on the Mac was changed. How it works: [app/ARCHITECTURE.md](app/ARCHITECTURE.md).
+
+| Job | Before | Now |
+|---|---|---|
+| Tata Motors stock, yes or no | first step after 24 s, one search at a time, 55 s, thin answer | research from 1 to 5 s, "No for now" with dated numbers |
+| iPhone 17 or Pixel 10, with a note | failed | 43 s, note written |
+| Goa trip under 40,000 rupees, note and calendar | not run | 43 s |
+| Interview preparation, one page on the Desktop | not run | 36 s |
+| New battery or new MacBook, open the page | not run | 39 s |
+| Voice: stock, then "also compare it with Mahindra", then "open the calculator" | not run | all three; answer 25 s after the last word |
+| Voice: iPhone or Pixel, "no wait, the Samsung" | not run | answered for the Samsung, 25 s after the last word |
+| Voice: Rust or Go, "salaries too", "dark mode", "a plan in a note" | not run | all four, 31 s after the last word |
+
+Each ran once or twice in its last form, so this shows that it can work, not how often. Four researchers side by side needed 31 s; one after the other the same four would need 101 s. Deciding on the same findings: low 11 s, high 29 s, same decision (one try each).
+
 ## Proven, and not
 
 **Proven on computer speech:** acting mid-speech, speed, keeping the connection open, stopping on real input, the check before deleting.

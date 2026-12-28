@@ -21,6 +21,9 @@ With ad-hoc signing, macOS forgets these permissions after every rebuild.
 Hold the **right Option** key, wait for "Ready", and talk. Let go when you are done.
 While it is working, any other key press or click stops it (except clicks on its own buttons).
 
+Give it big jobs too: "Go over the Tata Motors stock and tell me yes or no, should I invest." It splits the job, researches the parts at the same time
+and answers after about 40 s. Meanwhile you can use your Mac; escape stops it. How it works inside: [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Where things are stored
 
 - Prompts and settings: `~/Library/Application Support/Adaskive`
@@ -35,5 +38,5 @@ While it is working, any other key press or click stops it (except clicks on its
 
 ## Privacy
 
-While you hold the key, your voice and the text of the window in front are sent to Google. When the fast model is stuck, the text also goes to
-Google through `agy`, with your Google account. On the free tier, Google may use it to improve its products.
+While you hold the key, your voice and the text of the window in front are sent to Google. For big jobs and when the fast model is stuck, your words and
+the text also go to Google through `agy`, with your Google account. On the free tier, Google may use it to improve its products.
