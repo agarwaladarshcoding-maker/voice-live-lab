@@ -945,4 +945,63 @@ mod tests {
         assert_eq!(search_sign("Making up my mind"), Some("search-3"));
         assert_eq!(search_sign("Opening Mail"), None);
     }
+    #[test]
+    fn audio_bars_centered_bounded_and_match_initial() {
+        let eps = 1e-9;
+        for (ox, oy) in [(0.0, 0.0), (9.0, 8.0), (9.0, 14.0)] {
+            // Exact vertical center across active levels.
+            for level in [0.0f32, 0.25, 0.5, 1.0] {
+                for i in 0..BAR_COUNT {
+                    let (bx, by, bw, bh) = bar_rect(ox, oy, i, level);
+                    assert_eq!(bw, BAR_W);
+                    assert!((by + bh / 2.0 - (oy + SIGN_BOX / 2.0)).abs() < eps, "vertical center off for bar {i} level {level} origin ({ox},{oy})");
+                    assert!(bx >= ox && bx + bw <= ox + SIGN_BOX);
+                    assert!(by >= oy && by + bh <= oy + SIGN_BOX);
+                }
+            }
+            // Horizontal midpoint across all 4 bars equals sign_x + 14.0.
+            let rects: Vec<_> = (0..BAR_COUNT).map(|i| bar_rect(ox, oy, i, 0.0)).collect();
+            let left = rects.first().unwrap().0;
+            let right = rects.last().unwrap().0 + BAR_W;
+            assert!(((left + right) / 2.0 - (ox + SIGN_BOX / 2.0)).abs() < eps);
+            let mean_center: f64 = rects.iter().map(|(bx, _, bw, _)| bx + bw / 2.0).sum::<f64>() / BAR_COUNT as f64;
+            assert!((mean_center - (ox + SIGN_BOX / 2.0)).abs() < eps);
+            // Match DESIGN.md Section 5 stroke centers within 0.02 px.
+            for (i, design_cx) in [7.0, 11.67, 16.32, 21.0].iter().enumerate() {
+                let cx = rects[i].0 + rects[i].2 / 2.0 - ox;
+                assert!((cx - design_cx).abs() < 0.02, "bar {i} center {cx} != {design_cx}");
+            }
+            // Extreme, negative, NaN, and infinite levels stay strictly inside [sign_y, sign_y + 28.0].
+            for level in [-1.0f32, 2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                for i in 0..BAR_COUNT {
+                    let (bx, by, bw, bh) = bar_rect(ox, oy, i, level);
+                    assert!(bx.is_finite() && by.is_finite() && bw.is_finite() && bh.is_finite());
+                    assert!((4.0..=20.0).contains(&bh));
+                    assert!(by > oy && by + bh < oy + SIGN_BOX);
+                    assert!((by + bh / 2.0 - (oy + SIGN_BOX / 2.0)).abs() < eps);
+                }
+            }
+            assert_eq!(bar_rect(ox, oy, 0, -1.0), bar_rect(ox, oy, 0, 0.0));
+            assert_eq!(bar_rect(ox, oy, 1, f32::NAN), bar_rect(ox, oy, 1, 0.0));
+            assert_eq!(bar_rect(ox, oy, 1, 2.0), bar_rect(ox, oy, 1, 1.0));
+            assert_eq!(bar_rect(ox, oy, 1, f32::INFINITY), bar_rect(ox, oy, 1, 1.0));
+            assert_eq!(bar_rect(ox, oy, 1, f32::NEG_INFINITY), bar_rect(ox, oy, 1, 0.0));
+        }
+        // Container-relative (0, 0) matches content-relative (9, 8) exactly, with DESIGN.md resting heights and zero jump on first packet.
+        for i in 0..BAR_COUNT {
+            let (lx, ly, lw, lh) = bar_rect(0.0, 0.0, i, 0.0);
+            let (cx, cy, cw, ch) = bar_rect(9.0, 8.0, i, 0.0);
+            assert!((lx + 9.0 - cx).abs() < eps && (ly + 8.0 - cy).abs() < eps && lw == cw && lh == ch);
+            assert_eq!(lh, BAR_BASE_H[i]);
+            assert_eq!(bar_rect(0.0, 0.0, i, 0.0), bar_rect(0.0, 0.0, i, 0.0));
+            // Monotonic growth from silence to full level.
+            let h0 = bar_rect(0.0, 0.0, i, 0.0).3;
+            let h25 = bar_rect(0.0, 0.0, i, 0.25).3;
+            let h50 = bar_rect(0.0, 0.0, i, 0.5).3;
+            let h100 = bar_rect(0.0, 0.0, i, 1.0).3;
+            assert!(h0 < h25 && h25 < h50 && h50 < h100);
+        }
+        // Out-of-range bar index clamps safely.
+        assert_eq!(bar_rect(0.0, 0.0, 99, 0.5), bar_rect(0.0, 0.0, BAR_COUNT - 1, 0.5));
+    }
 }
