@@ -1,6 +1,6 @@
 //! Voice in, steps out. One thread owns the socket, the microphone and the work loop.
 //! Speech is cut at short pauses; the next piece waits until the last answer arrived, because new speech cancels it.
-use crate::{hands, helper, history, mic::{self, Mic}, pauses::{Now, Pauses}, screen::{self, Screen}, settings, stopped, ui, Cmd, Ui, BUSY};
+use crate::{hands, helper::{self, Partner}, history, mic::{self, Mic}, pauses::{Now, Pauses}, screen::{self, Screen}, settings, stopped, ui, Cmd, Ui, BUSY};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{Receiver, Sender}}, time::{Duration, Instant}};
@@ -37,6 +37,7 @@ For films, series, music, sport, books and software use only official places: th
 You already have permission to open any app or website, search, click, scroll, reload and go back. Never ask whether you may; just do it. The app itself asks before sending, deleting and paying. \
 When something does not work, think of all the ways before choosing: wait a moment, reload (cmd+r), go back (cmd+[), use another result, search with other words, another official website or app, a menu or a shortcut. Take the most likely one, never the same failed one twice. Work a promising page properly before you leave it: close cookie boxes and pop-ups, scroll, open the right season or list, press the play button. When a site does not lead there, search Google with the goal in other words and compare several results, not only the first. If you are not sure which is best, or you need facts you do not have, call think. \
 If a page asks to sign in, to pay or to start a trial, call ask. Play means it is really playing, not only that its page is open. \
+A partner who thinks slower but better works beside you and sends advice during the job; prefer it to your own guess. \
 If the user corrects themselves, fix what you did. If the words so far contain no new complete step, or a page is still loading, call wait. \
 When everything asked for is done and the screen shows it, call finish. Never speak: every answer is exactly one tool call.";
 
@@ -46,7 +47,11 @@ enum Ask { Question(Vec<String>), Gate { steps: Vec<Value> } }
 
 struct Brain { ws: Option<Ws>, cfg: Cfg, tx: Sender<Cmd>, out: VecDeque<Out>, calls: Vec<Value>, awaiting: Option<Instant>, talking: bool, mic: Option<Mic>, ask: Option<Ask>, job: bool, rounds: u32, waits: u32, answered: bool,
     scr: Option<Screen>, last_key: String, repeats: u32, heard: String, before: String, in_piece: bool, pauses: Pauses, roll: VecDeque<Vec<i16>>, last_tx: Instant, t0: Instant, tokens: u64, retry_at: Option<Instant>, sent_screen: String, base: usize, next: usize, done: Vec<String>, verified: usize, checked: bool, cut: bool,
-    used: Option<Instant>, tried: bool, spoke: bool, id: u64, advised: bool, helps: u32, allowed_open: u32, silent: u32, failed: Vec<String>, renamed: bool, advice: Option<(u64, String, Vec<String>)> }
+    used: Option<Instant>, tried: bool, spoke: bool, id: u64, advised: bool, helps: u32, allowed_open: u32, silent: u32, failed: Vec<String>, renamed: bool, advice: Option<(u64, String, Vec<String>)>,
+    /// The partner (agy); which one; the job its running answer is for (None = it is free); whether something new happened since; its newest thought for the fast model.
+    partner: Option<Partner>, epoch: u64, thinking: Option<Option<u64>>, news: bool, thought: Option<String>,
+    /// The app the user was in when the job began.
+    home: Option<i32> }
 
 fn setup(before: &str) -> Value {
     let mut sys = format!("{RULES}{}", crate::settings::prompt(&crate::settings::load())); if !before.is_empty() { sys += &format!("\nEarlier in this conversation: {before}") }
@@ -58,7 +63,7 @@ fn setup(before: &str) -> Value {
                 "steps": {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["do", "risk"], "properties": {"do": {"type": "STRING", "enum": ["open", "click", "type", "press", "scroll"]}, "target": {"type": "STRING"}, "text": {"type": "STRING"}, "browser": {"type": "STRING", "description": "Only for opening a website, only when the user named a browser just now"}, "risk": {"type": "STRING", "enum": ["none", "send", "delete", "pay"]}}}}}})),
             f("ask", "Show the user a message with the problem and choices, and wait for the answer.", json!({"type": "OBJECT", "required": ["why", "question", "choices"], "properties": {"why": {"type": "STRING", "enum": ["user must choose", "cannot find how", "may I do this"], "description": "user must choose: only the user knows the answer. cannot find how: you know what the user wants but not how to do it here. may I do this: you want permission to open or try something."}, "question": {"type": "STRING"}, "choices": {"type": "ARRAY", "items": {"type": "STRING"}}}})),
             f("think", "Ask a smarter, slower helper that can search the web. Use it when there are several ways and you do not know the best, when a way failed, or when you need facts such as where something is officially available.", json!({"type": "OBJECT", "required": ["question"], "properties": {"question": {"type": "STRING", "description": "What you need to know, with the ways you see"}}})),
-            f("wait", "Nothing new to do yet.", Value::Null), f("finish", "The whole request is done.", Value::Null)]}],
+            f("wait", "Nothing new to do yet.", Value::Null), f("finish", "The whole request is done.", json!({"type": "OBJECT", "required": ["result"], "properties": {"result": {"type": "STRING", "enum": ["look at it", "just done"], "description": "look at it: the user asked to open, show, find or play something and wants to see it now. just done: the work itself was the goal (sent, saved, written, deleted, changed), so the user goes back to the app they came from."}}}))]}],
         "realtimeInputConfig": {"activityHandling": "START_OF_ACTIVITY_INTERRUPTS", "automaticActivityDetection": {"disabled": true}}, "inputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}})
 }
 /// Is this key accepted? For the setup window.
@@ -94,7 +99,7 @@ impl Brain {
         self.close(); self.calls.clear(); self.sent_screen.clear(); self.next = 0; self.cut = false;
         match crate::key::get().ok_or(NOT_SET_UP.to_string()).and_then(|k| connect(&k, &self.before)) { Ok(w) => { self.ws = Some(w); self.retry_at = None; self.last_tx = Instant::now(); Ok(()) } Err(e) => { self.log(&format!("connect failed: {e}")); self.retry_at = Some(Instant::now() + Duration::from_secs(if e.contains("limit") { 20 } else { 4 })); Err(e) } }
     }
-    fn end_job(&mut self) { if let Some(m) = self.mic.take() { m.stop() } self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.renamed = false; self.advice = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; BUSY.store(false, SeqCst); ui(Ui::Ring(None)); }
+    fn end_job(&mut self) { if let Some(m) = self.mic.take() { m.stop() } self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.advised = false; self.helps = 0; self.allowed_open = 0; self.silent = 0; self.failed.clear(); self.renamed = false; self.advice = None; self.news = false; self.thought = None; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; BUSY.store(false, SeqCst); ui(Ui::Ring(None)); }
     fn finish(&mut self, how: &str) {
         self.log(&format!("{how}; {} tokens; heard: {}", self.tokens, self.heard.trim()));
         self.record(if how == "done" { "done" } else { "stopped" }); self.used = Some(Instant::now());
@@ -113,6 +118,7 @@ impl Brain {
     fn settle(&mut self, max: u64) -> String { let t = Instant::now(); let mut a = self.look(); loop { std::thread::sleep(Duration::from_millis(90)); if stopped() { return a } let b = self.look(); if a == b && !b.contains("nothing readable") || t.elapsed().as_millis() as u64 > max { return b } a = b } }
     fn tell(&mut self, note: &str, scr: String, ask: bool) {
         let same = scr == self.sent_screen; if !same { self.base = self.next; self.next += self.scr.as_ref().map_or(0, |s| s.items.len()) }
+        let t = if ask { self.thought.take() } else { None }; let note = &t.map_or(note.to_string(), |t| format!("{note} Your partner, who thinks slower but better and has searched the web, says: {t} Follow it where it fits the user's words and the screen."));
         let list = match self.scr.as_mut() { Some(s) => { s.base = self.base; s.render() } None => scr.clone() }; self.sent_screen = scr;
         let body = if same { format!("{note}\nThe screen has not changed.") } else { format!("{note}\nScreen now:\n{list}") };
         self.send(json!({"clientContent": {"turns": [{"role": "user", "parts": [{"text": body}]}], "turnComplete": ask}})); if ask { self.awaiting = Some(Instant::now()) }
@@ -146,7 +152,7 @@ impl Brain {
         let m: Value = serde_json::from_str(&t).unwrap_or_default();
         if std::env::var_os("ADA_EVENTS").is_some() { let c = &m["serverContent"]; let kinds: Vec<&str> = [(!c["modelTurn"].is_null(), "speech"), (c["generationComplete"] == true, "GENERATED"), (c["turnComplete"] == true, "TURN"), (c["interrupted"] == true, "interrupted"), (!m["toolCall"].is_null(), "tool")].iter().filter(|k| k.0).map(|k| k.1).collect(); if !kinds.is_empty() { self.log(&format!("  event {}", kinds.join("+"))) } }
         if let Some(n) = m["usageMetadata"]["promptTokenCount"].as_u64() { self.tokens += n }
-        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() { self.heard += t; self.heard.push(' '); self.log(&format!("heard: {t}")) }
+        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() { self.heard += t; self.heard.push(' '); self.log(&format!("heard: {t}")); self.news = true }
         for c in m["toolCall"]["functionCalls"].as_array().into_iter().flatten() {
             self.send(json!({"toolResponse": {"functionResponses": [{"id": c["id"], "name": c["name"], "response": {"result": "ok"}, "scheduling": "SILENT"}]}})); // SILENT: anything else makes it repeat itself
             self.calls.push(c.clone());
@@ -204,7 +210,7 @@ impl Brain {
                     self.verified = self.done.len(); self.log("checking before done"); let s = self.look(); let f = self.facts();
                     return self.tell(&format!("Check before finishing.{f} Opening something is not the same as deleting, sending or answering it. If any part of the user's words is not in that list, do it now, going back if needed. Words like latest, free or play count too: the screen must show that they are true. If every part is done, call finish.{}", if self.advised { " You needed help with this one, so be strict: if the screen does not clearly show that it worked, do not call finish; call ask with why = user must choose, say plainly that you could not do it or are not sure, and offer Stop here." } else { "" }), s, true)
                 }
-                "finish" => if self.more_speech() { return } else { ui(Ui::Done); return self.finish("done") },
+                "finish" => if self.more_speech() { return } else { ui(Ui::Done); if a["result"] == "just done" { self.go_home() } return self.finish("done") },
                 _ => return self.idle_answer(),
             }
         }
@@ -229,9 +235,11 @@ impl Brain {
     fn stuck(&mut self, q: String, ch: Vec<String>) {
         if self.helps >= 3 { return self.question(q, ch) }
         self.helps += 1; self.advised = true; self.log(&format!("stuck: {q} Asking the helper")); ui(Ui::Ring(None)); ui(Ui::Working("Thinking harder".into()));
-        let old = self.scr.take(); let s = self.look(); self.scr = old; // keep the numbers the model knows
-        let (tx, id, f) = (self.tx.clone(), self.id, format!("{} Its question: {q}", self.facts())); self.advice = Some((id, q, ch));
-        std::thread::spawn(move || { let a = helper::advise(&f, &s); let _ = tx.send(Cmd::Advice(id, a)); });
+        let id = self.id * 10 + self.helps as u64; self.advice = Some((id, q, ch)); // each call for help has its own number
+        // It may have thought of something already. Otherwise it answers next; if it does not, the user is asked.
+        if let Some(t) = self.thought.take() { return self.advised(id, Some(t)) }
+        self.wake(); if self.partner.is_none() { return self.ask_new_helper() }
+        let tx = self.tx.clone(); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(50)); let _ = tx.send(Cmd::Advice(id, None)); });
     }
     fn advised(&mut self, id: u64, a: Option<String>) {
         if !wanted(self.advice.as_ref().map(|x| x.0), id, stopped()) { return }
@@ -239,6 +247,35 @@ impl Brain {
         let Some(a) = a else { self.log("no advice"); return self.question(q, ch) };
         self.log(&format!("advice: {a}")); if !self.talking && self.out.is_empty() && self.fresh().is_ok() { self.log("clean start with the advice") } self.waits = 0; self.rounds = 0; self.repeats = 0; self.last_key.clear();
         let s = self.look(); self.tell(&format!("A smarter helper suggests, best way first: {a} Start with the first way that fits the user's words; if it fails, take the next one yourself. Do not ask the user whether you may.{}", self.facts()), s, true)
+    }
+    fn go_home(&mut self) { if let Some(h) = self.home.filter(|h| screen::front_app().is_some_and(|f| f.0 != *h)) { self.log("back to where the user was"); screen::activate(h) } }
+    // ---- the partner ----
+    /// Starts agy when it is not running. It gets ready in the background; nothing waits for it.
+    fn wake(&mut self) {
+        if self.partner.as_ref().is_some_and(|p| p.turns > 25 && self.thinking.is_none()) { self.partner = None } // a long talk makes it slow
+        if self.partner.is_some() { return } self.epoch += 1; let (tx, e) = (self.tx.clone(), self.epoch);
+        self.partner = Partner::start(move |a| { let _ = tx.send(Cmd::Thought(e, a)); }); self.thinking = self.partner.is_some().then_some(None); if self.partner.is_some() { self.log("partner starting") }
+    }
+    /// While a job runs, the partner always thinks about the newest state: as soon as it is free and something has changed, it gets an update.
+    fn think_along(&mut self) {
+        if !self.job || self.thinking.is_some() || self.partner.is_none() || self.heard.trim().is_empty() || stopped() { return }
+        let urgent = self.advice.as_ref().map(|a| a.1.clone()); if !self.news && urgent.is_none() || self.ask.is_some() { return }
+        self.news = false; let u = urgent.map_or("Update.".to_string(), |q| format!("URGENT, the agent is stuck and waits for you. Do not answer OK. Its question: {q}"));
+        let q = format!("{u}{}{}\nScreen now:\n{}", self.facts(), if self.more_speech() { " The user is still talking." } else { "" }, self.sent_screen);
+        if self.partner.as_mut().is_some_and(|p| p.ask(&q)) { self.thinking = Some(Some(self.id)); self.log("partner thinks") } else { self.partner = None }
+    }
+    fn thought(&mut self, epoch: u64, a: Option<String>) {
+        if epoch != self.epoch { return } let about = self.thinking.take().flatten();
+        let Some(a) = a else { self.log("partner has gone"); self.partner = None; if self.advice.is_some() { self.ask_new_helper() } return };
+        if about != Some(self.id) || !self.job { return }
+        if helper::plain(&a) { return self.log("partner: fine so far") }
+        self.log(&format!("partner: {a}"));
+        if let Some(id) = self.advice.as_ref().map(|x| x.0) { return self.advised(id, Some(a)) }
+        self.thought = Some(a);
+    }
+    fn ask_new_helper(&mut self) {
+        let Some((id, q, _)) = &self.advice else { return }; let (tx, id, f) = (self.tx.clone(), *id, format!("URGENT, the agent is stuck and waits for you. Do not answer OK. Its question: {q}{}\nScreen now:\n{}", self.facts(), self.sent_screen));
+        std::thread::spawn(move || { let a = helper::advise(&f); let _ = tx.send(Cmd::Advice(id, a)); });
     }
     fn question(&mut self, q: String, ch: Vec<String>) { self.log(&format!("ASK {q} {ch:?}")); self.ask = Some(Ask::Question(ch.clone())); ui(Ui::Ring(None)); ui(Ui::Ask(q, ch, false)); }
 
@@ -285,7 +322,7 @@ impl Brain {
         let mut s = self.settle(1800); let t = Instant::now(); while self.scr.as_ref().is_some_and(|x| x.blank) && t.elapsed().as_millis() < 3500 && !stopped() { std::thread::sleep(Duration::from_millis(200)); s = self.look() }
         ui(Ui::Ring(None)); if stopped() { return }
         if let Some(n) = self.blank_note() { note = format!("{note} {n}") } else if self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) && self.playing() { note += " A video or sound is playing now." }
-        self.answered = false; self.checked = false;
+        self.answered = false; self.checked = false; self.news = true;
         if allowed { note += ALLOWED }
         note += &self.facts();
         let more = self.more_speech(); if more { ui(Ui::Listening) }
@@ -316,7 +353,7 @@ impl Brain {
                 if self.talking { return } crate::clear_stop(); self.log("key down"); self.tried = true;
                 let testing = self.cfg.text.is_some() || self.cfg.pcm.is_some() || self.cfg.only.is_some();
                 if not_set_up(testing, crate::key::get().is_some(), settings::ready()) { ui(Ui::Problem(NOT_SET_UP.into())); return crate::on_main(|| crate::window::show()) }
-                self.talking = true; self.job = true; BUSY.store(true, SeqCst); self.used = Some(Instant::now()); self.spoke = false;
+                self.wake(); if !self.job { self.home = screen::front_app().map(|a| a.0) } self.talking = true; self.job = true; BUSY.store(true, SeqCst); self.used = Some(Instant::now()); self.spoke = false;
                 self.in_piece = false; self.roll.clear(); self.rounds = 0; self.waits = 0; self.pauses = Pauses::default(); ui(Ui::Starting);
                 if let Err(e) = self.start() { self.fail(e) }
             }
@@ -326,9 +363,10 @@ impl Brain {
             // The new session is opened by the next press, or by the main loop if it was used lately.
             Cmd::Settings => { self.log("settings saved"); if !self.job { self.close(); self.retry_at = None; if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } } }
             Cmd::Audio(a) => if self.talking { self.hear(a) },
-            Cmd::Text(t) => { crate::clear_stop(); self.tried = true; self.used = Some(Instant::now()); if self.ws.is_none() { if let Err(e) = self.fresh() { return ui(Ui::Problem(e)) } } self.job = true; self.heard = t.clone(); BUSY.store(true, SeqCst); let s = self.look(); self.tell(&format!("The user said: \"{t}\". The user has finished talking."), s, true) }
+            Cmd::Text(t) => { crate::clear_stop(); self.wake(); self.news = true; self.home = screen::front_app().map(|a| a.0); self.tried = true; self.used = Some(Instant::now()); if self.ws.is_none() { if let Err(e) = self.fresh() { return ui(Ui::Problem(e)) } } self.job = true; self.heard = t.clone(); BUSY.store(true, SeqCst); let s = self.look(); self.tell(&format!("The user said: \"{t}\". The user has finished talking."), s, true) }
             Cmd::Stop => { if !self.job { return } self.log("STOPPED by the user"); ui(Ui::Stopped); self.finish("stopped by the user before it was finished"); }
             Cmd::Advice(id, a) => self.advised(id, a),
+            Cmd::Thought(e, a) => self.thought(e, a),
             Cmd::Answer(i) => match self.ask.take() {
                 Some(Ask::Question(c)) => { let a = c.get(i).cloned().unwrap_or_default(); self.log(&format!("answer: {a}")); self.done.push(format!("the user chose \"{a}\"")); if a == "Stop here" { ui(Ui::Stopped); return self.finish("stopped by the user") } self.answered = true; self.waits = 0; self.rounds = 0; self.repeats = 0; self.last_key.clear(); ui(Ui::Working("Okay".into())); let s = self.look(); self.tell(&format!("You asked, and the user answered: \"{a}\". Carry on."), s, true) }
                 Some(Ask::Gate { steps }) => if i == 1 { self.log("user said yes"); self.steps(steps, true) } else { self.log("user said no"); ui(Ui::Stopped); self.finish("stopped: the user said no to the last step") },
@@ -350,7 +388,7 @@ fn mic_check(mut b: Brain, rx: Receiver<Cmd>) {
 
 pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
     let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
-    let mut b = Brain { ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, helps: 0, allowed_open: 0, silent: 0, failed: vec![], renamed: false, advice: None };
+    let mut b = Brain { ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, mic: None, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: vec![], verified: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, advised: false, helps: 0, allowed_open: 0, silent: 0, failed: vec![], renamed: false, advice: None, partner: None, epoch: 0, thinking: None, news: false, thought: None, home: None };
     if b.cfg.mic_check { return mic_check(b, rx) }
     if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } // no connection until the key is used
     // Test runs: typed words, or a recording played in real time instead of the microphone.
@@ -359,14 +397,14 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
     loop {
         let active = b.job || b.awaiting.is_some();
         if let Ok(c) = rx.recv_timeout(Duration::from_millis(if active { 3 } else { 400 })) { b.command(c); while let Ok(c) = rx.try_recv() { b.command(c) } }
-        while b.read() {} b.pump();
+        while b.read() {} b.pump(); b.think_along();
         // Answers take about 0.5 s, 2.5 s at worst. A cough or a scrap of a word gets none: don't let it hold up what was said next.
         if b.awaiting.is_some_and(|t| t.elapsed().as_secs() >= 3) && matches!(b.out.front(), Some(Out::Start)) && b.calls.is_empty() { b.awaiting = None; b.log("no answer; going on with the next words") }
         if b.awaiting.is_some_and(|t| t.elapsed().as_secs() >= 8) { b.awaiting = None; b.log("no answer in 8 s"); if b.job && !b.more_speech() { b.idle_answer() } }
         if !b.job && b.ws.is_some() && b.last_tx.elapsed().as_secs() > 95 { b.send(json!({"realtimeInput": {"audio": {"data": B64.encode([0u8; 640]), "mimeType": "audio/pcm;rate=16000"}}})) } // idle sessions are closed after 120 s
-        if !b.job { let now = Instant::now(); if !keep(b.used, now) { if b.ws.is_some() { b.log("not used for a while; disconnecting"); b.close() } } else if b.ws.is_none() && b.retry_at.is_none_or(|t| now > t) { let _ = b.fresh(); } } // silent
+        if !b.job { let now = Instant::now(); if !keep(b.used, now) { if b.ws.is_some() { b.log("not used for a while; disconnecting"); b.close(); b.partner = None; b.thinking = None; b.epoch += 1 } } else if b.ws.is_none() && b.retry_at.is_none_or(|t| now > t) { let _ = b.fresh(); } } // silent
         if testing && b.tried && !b.job { std::thread::sleep(Duration::from_millis(300)); std::process::exit(0) }
-        if testing && b.t0.elapsed().as_secs() > 60 { b.log("test ran out of time"); std::process::exit(3) }
+        if testing && b.t0.elapsed().as_secs() > std::env::var("ADA_MAX").ok().and_then(|s| s.parse().ok()).unwrap_or(60) { b.log("test ran out of time"); std::process::exit(3) }
     }
 }
 

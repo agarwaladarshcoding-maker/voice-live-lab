@@ -4,7 +4,7 @@ use ffi::*;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
 
-#[derive(Clone, Debug)] pub enum Cmd { TalkDown, TalkUp, Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>) }
+#[derive(Clone, Debug)] pub enum Cmd { TalkDown, TalkUp, Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Thought(u64, Option<String>) }
 #[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), Ask(String, Vec<String>, bool), Done, Stopped, Problem(String), Level(f32), Ring(Option<CGRect>) }
 
 static STOP: AtomicBool = AtomicBool::new(false);

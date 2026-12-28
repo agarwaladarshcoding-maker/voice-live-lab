@@ -36,6 +36,8 @@ pub fn front_app() -> Option<(i32, String)> { unsafe {
     CFRelease(info); out
 }}
 
+/// Brings an app back to the front.
+pub fn activate(pid: i32) { unsafe { let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.5); let k = cfstr("AXFrontmost"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); } }
 /// Where an element is now; None when it is gone (the page changed since we looked).
 pub fn frame(e: CFTypeRef) -> Option<CGRect> { unsafe {
     let (p, s) = (attr(e, "AXPosition")?, attr(e, "AXSize")?); let mut f = CGRect::default();
