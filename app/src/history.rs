@@ -8,4 +8,4 @@ pub fn add(words: &str, how: &str) {
     let _ = std::fs::create_dir_all(crate::settings::dir()); if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(file()) { let _ = f.write_all(body.as_bytes()); }
 }
 pub fn load() -> Vec<Value> { std::fs::read_to_string(file()).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() }
-pub fn clear() { let _ = std::fs::remove_file(file()); }
+pub fn clear() { let _ = std::fs::remove_file(file()); crate::memory::clear() }

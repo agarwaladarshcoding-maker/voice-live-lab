@@ -1,16 +1,18 @@
 //! Hold right Option and talk. The model decides every step; real keys and clicks stop it.
-mod brain; mod ffi; mod hands; mod helper; mod history; mod key; mod mic; mod overlay; mod pauses; mod screen; mod settings; mod window;
+mod brain; mod ffi; mod files; mod hands; mod helper; mod history; mod key; mod memory; mod mic; mod overlay; mod pauses; mod reader; mod screen; mod settings; mod window;
 use ffi::*;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
 
-#[derive(Clone, Debug)] pub enum Cmd { TalkDown, TalkUp, Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Thought(u64, Option<String>) }
-#[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), Ask(String, Vec<String>, bool), Done, Stopped, Problem(String), Level(f32), Ring(Option<CGRect>) }
+#[derive(Clone, Debug)] pub enum Cmd { TalkDown, TalkUp, Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Thought(u64, Option<String>), Found(u64, Result<String, String>) }
+#[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), Ask(String, Vec<String>, bool), Answer(String), Done, Stopped, Problem(String), Level(f32), Ring(Option<CGRect>) }
 
 static STOP: AtomicBool = AtomicBool::new(false);
 /// True while there is something to stop: a job, a queue or a question.
 pub static BUSY: AtomicBool = AtomicBool::new(false);
 static HELD: AtomicBool = AtomicBool::new(false);
+/// A test run with typed words or a recording never listens to the user's talk key.
+static DEAF: AtomicBool = AtomicBool::new(false);
 /// Is the talk key down right now? Known even while the working thread is busy.
 pub fn held() -> bool { HELD.load(SeqCst) }
 static TX: OnceLock<Sender<Cmd>> = OnceLock::new();
@@ -34,6 +36,7 @@ extern "C" fn tap(_: *const c_void, ty: u32, e: *mut c_void, _: *mut c_void) -> 
     if ty >= 0xfffffffe { CGEventTapEnable(TAP.load(SeqCst), true); return e }
     let (tag, key, flags) = (CGEventGetIntegerValueField(e, 42), CGEventGetIntegerValueField(e, 9), CGEventGetFlags(e));
     let tx = TX.get().unwrap();
+    if ty == 12 && key == TALK && DEAF.load(SeqCst) { return e }
     if ty == 12 && key == TALK && tag != hands::TAG { HELD.store(flags & 0x40 != 0, SeqCst); let _ = tx.send(if flags & 0x40 != 0 { Cmd::TalkDown } else { Cmd::TalkUp }); return e }
     if !BUSY.load(SeqCst) { return e }
     let p = CGEventGetLocation(e); let on = matches!(ty, 1 | 3 | 25) && overlay::HOT.lock().unwrap().iter().any(|r| p.x >= r.origin.x && p.x <= r.origin.x + r.size.width && p.y >= r.origin.y && p.y <= r.origin.y + r.size.height);
@@ -60,7 +63,7 @@ fn main() {
         if args.iter().any(|a| a == "--settings") { window::setup(); window::show(); let _: () = msg_send![app, run]; return }
         if let Some(d) = opt("--demo") { demo(d); let _: () = msg_send![app, run]; return }
         let testing = args.iter().any(|a| a == "--mic-check") || opt("--text").is_some() || opt("--pcm").is_some();
-        let on = watch(); if !on && testing { eprintln!("cannot watch the keyboard, so stopping would not work; not starting"); std::process::exit(1) }
+        DEAF.store(opt("--text").is_some() || opt("--pcm").is_some(), SeqCst); let on = watch(); if !on && testing { eprintln!("cannot watch the keyboard, so stopping would not work; not starting"); std::process::exit(1) }
         if !testing { window::setup(); if !on { window::show() } }
         if !on { std::thread::spawn(|| while TAP.load(SeqCst).is_null() { std::thread::sleep(std::time::Duration::from_secs(1)); on_main(|| if watch() { ui(Ui::Hint("Hold right ⌥ to talk".into())) }) }); }
         let cfg = brain::Cfg { only: opt("--only"), text: opt("--text"), pcm: opt("--pcm"), dry: args.iter().any(|a| a == "--dry"), mic_check: args.iter().any(|a| a == "--mic-check") };

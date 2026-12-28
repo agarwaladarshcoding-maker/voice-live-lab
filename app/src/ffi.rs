@@ -10,7 +10,7 @@ pub type TapCb = extern "C" fn(*const c_void, u32, *mut c_void, *mut c_void) -> 
 pub type AqCb = extern "C" fn(*mut c_void, *mut c_void, *mut AqBuffer, *const c_void, u32, *const c_void);
 #[link(name = "CoreFoundation", kind = "framework")] extern "C" {
     pub fn CFRelease(x: CFTypeRef); pub fn CFRetain(x: CFTypeRef) -> CFTypeRef; pub fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8; pub fn CFGetTypeID(x: CFTypeRef) -> usize;
-    pub fn CFStringGetTypeID() -> usize; pub fn CFArrayGetTypeID() -> usize;
+    pub fn CFStringGetTypeID() -> usize; pub fn CFURLGetTypeID() -> usize; pub fn CFURLGetString(u: CFTypeRef) -> CFTypeRef; pub fn CFArrayGetTypeID() -> usize;
     pub fn CFStringCreateWithBytes(a: CFTypeRef, b: *const u8, n: isize, e: u32, x: u8) -> CFTypeRef; pub fn CFStringGetLength(s: CFTypeRef) -> isize; pub fn CFStringGetCString(s: CFTypeRef, b: *mut u8, n: isize, e: u32) -> u8;
     pub fn CFArrayGetCount(a: CFTypeRef) -> isize; pub fn CFArrayGetValueAtIndex(a: CFTypeRef, i: isize) -> CFTypeRef; pub fn CFArrayCreate(a: CFTypeRef, v: *const CFTypeRef, n: isize, cb: *const c_void) -> CFTypeRef;
     pub fn CFDictionaryGetValue(d: CFTypeRef, k: CFTypeRef) -> CFTypeRef; pub fn CFNumberGetValue(n: CFTypeRef, t: isize, o: *mut c_void) -> u8;
@@ -28,6 +28,7 @@ pub type AqCb = extern "C" fn(*mut c_void, *mut c_void, *mut AqBuffer, *const c_
     pub fn CGEventCreateKeyboardEvent(s: CFTypeRef, k: u16, down: bool) -> *mut c_void; pub fn CGEventCreateMouseEvent(s: CFTypeRef, t: u32, p: CGPoint, b: u32) -> *mut c_void; pub fn CGEventCreateScrollWheelEvent2(s: CFTypeRef, u: u32, n: u32, a: i32, b: i32, c: i32) -> *mut c_void;
     pub fn CGEventKeyboardSetUnicodeString(e: *mut c_void, n: usize, s: *const u16); pub fn CGEventPost(t: u32, e: *mut c_void);
 }
+#[link(name = "PDFKit", kind = "framework")] extern "C" {}
 #[link(name = "AudioToolbox", kind = "framework")] extern "C" {
     pub fn AudioQueueNewInput(f: *const Asbd, cb: AqCb, u: *mut c_void, r: CFTypeRef, m: CFTypeRef, fl: u32, q: *mut *mut c_void) -> i32; pub fn AudioQueueAllocateBuffer(q: *mut c_void, n: u32, b: *mut *mut AqBuffer) -> i32;
     pub fn AudioQueueEnqueueBuffer(q: *mut c_void, b: *mut AqBuffer, n: u32, p: CFTypeRef) -> i32; pub fn AudioQueueStart(q: *mut c_void, t: CFTypeRef) -> i32; pub fn AudioQueueDispose(q: *mut c_void, now: u8) -> i32;

@@ -39,7 +39,8 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
     if stopped() { return Err("stopped by the user".into()) }
     match what {
         "open" => {
-            let t = target.trim(); if t.is_empty() || t.starts_with('-') || t.starts_with('/') || t.starts_with('~') { return Err("open needs an app name or a web address".into()) }
+            let t = target.trim(); if t.is_empty() || t.starts_with('-') { return Err("open needs an app name, a web address or a file".into()) }
+            if t.starts_with('/') || t.starts_with('~') { let p = crate::files::openable(t)?; let mut c = Command::new("/usr/bin/open"); let a = text.trim(); if !a.is_empty() && !a.starts_with('-') && !a.contains('/') { c.args(["-a", a]); } return if c.arg(&p).output().is_ok_and(|o| o.status.success()) { Ok(()) } else { Err("it could not be opened".into()) } }
             let web = t.starts_with("https://") || t.starts_with("http://");
             if !web && t.contains("://") { return Err("only web addresses and apps can be opened".into()) }
             let named = Some(text.trim().to_string()).filter(|b| !b.is_empty() && !b.starts_with('-') && !b.contains('/')); let by = |b: Option<String>| b.and_then(|b| Command::new("/usr/bin/open").args(["-a", &b, t]).output().ok()).filter(|o| o.status.success());
@@ -77,6 +78,9 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             if plain { return Err("to write characters use type; press is for special keys and shortcuts".into()) }
             key(c, f); Ok(())
         }
+        "move" | "copy" | "folder" | "trash" => crate::files::change(what, target, text),
+        "shortcut" => crate::files::shortcut(target),
+        "menu" => { same_app(scr)?; crate::screen::choose(scr.pid, target) }
         "scroll" => { let d = if target.contains("up") { 8 } else { -8 }; for _ in 0..4 { unsafe { post(CGEventCreateScrollWheelEvent2(ptr::null(), 1, 1, d, 0, 0)) } ms(20) } Ok(()) }
         _ => Err("unknown step".into()),
     }
@@ -87,7 +91,7 @@ const PAY: &[&str] = &["pay", "buy", "purchase", "checkout", "order", "subscribe
 const SEND: &[&str] = &["send", "post", "publish", "submit", "tweet", "share", "forward"];
 /// The one fixed safety check. Returns what is about to happen if the user has to say yes first.
 pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen) -> Option<&'static str> {
-    let label = if what == "click" { scr.at(target).map(|i| i.label.to_lowercase()).unwrap_or_default() } else { String::new() };
+    let label = if what == "click" { scr.at(target).map(|i| i.label.to_lowercase()).unwrap_or_default() } else if what == "menu" { target.rsplit('>').next().unwrap_or("").to_lowercase() } else { String::new() };
     let first: Vec<String> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
     let row = what == "click" && scr.at(target).is_some_and(|i| matches!(i.role.as_str(), "row" | "text" | "heading" | "field" | "tab"));
     let has = |ws: &[&str]| !row && first.len() <= 8 && first.iter().any(|w| ws.contains(&w.as_str()));
@@ -95,6 +99,7 @@ pub fn risky(what: &str, target: &str, text: &str, declared: &str, scr: &Screen)
     let chat = ["Messages", "WhatsApp", "Slack", "Telegram", "Discord", "Teams", "Signal", "Messenger"].iter().any(|a| scr.app.contains(a) || scr.title.contains(a));
     let terminal = ["Terminal", "iTerm", "Ghostty", "Warp", "kitty", "Alacritty", "WezTerm"].iter().any(|a| scr.app.contains(a));
     if terminal && (matches!(what, "type" | "fill") && text.contains('\n') || matches!(keys, Some((36, _)))) { return Some("run") }
+    if what == "trash" { return Some("delete") } if what == "shortcut" { return Some("shortcut") }
     // Return or space outside a text field presses a button we can't be sure of: ask if a dangerous one is on screen.
     let blind = matches!(keys, Some((36 | 49, _))) && !scr.focused.starts_with("field");
     let near = |ws: &[&str]| blind && scr.items.iter().filter(|i| i.role == "button").any(|i| i.label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ws.contains(&w)));
@@ -113,7 +118,7 @@ mod tests {
         assert_eq!(risky("click", "1", "", "none", &scr("Mail", "button", "Send")), Some("send")); assert_eq!(risky("click", "1", "", "none", &scr("Finder", "button", "Move to Trash")), Some("delete"));
         assert_eq!(risky("click", "1", "", "none", &scr("Safari", "button", "Buy now")), Some("pay")); assert_eq!(risky("press", "cmd+return", "", "none", &scr("Mail", "field", "")), Some("send"));
         assert_eq!(risky("press", "return", "", "none", &scr("Slack", "field", "")), Some("send")); assert_eq!(risky("press", "cmd+backspace", "", "none", &scr("Finder", "row", "a")), Some("delete"));
-        assert_eq!(risky("click", "1", "", "send", &scr("Odd app", "button", "Go")), Some("send"));
+        assert_eq!(risky("menu", "File > Move to Trash", "", "none", &scr("Finder", "row", "a")), Some("delete")); assert_eq!(risky("menu", "File > Export", "", "none", &scr("Finder", "row", "a")), None); assert_eq!(risky("click", "1", "", "send", &scr("Odd app", "button", "Go")), Some("send"));
     }
     #[test] fn ordinary_steps_do_not_ask() {
         assert_eq!(risky("click", "1", "", "none", &scr("Mail", "button", "Reply")), None); assert_eq!(risky("click", "1", "", "none", &scr("Mail", "row", "Your order has shipped")), None);

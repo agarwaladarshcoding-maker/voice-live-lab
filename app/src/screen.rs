@@ -73,6 +73,7 @@ pub fn read() -> Option<Screen> {
         std::thread::sleep(std::time::Duration::from_millis(60));
     }
 }
+unsafe fn window(ax: CFTypeRef) -> Option<Ax> { attr(ax, "AXFocusedWindow").or_else(|| attr(ax, "AXMainWindow")).or_else(|| attr(ax, "AXWindows").and_then(|l| (CFGetTypeID(l.0) == CFArrayGetTypeID() && CFArrayGetCount(l.0) > 0).then(|| Ax(CFRetain(CFArrayGetValueAtIndex(l.0, 0)))))) }
 fn read_once() -> Option<(Screen, bool)> { unsafe {
     let (pid, app) = front_app()?;
     let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.6);
@@ -80,7 +81,7 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
     let k = cfstr("AXManualAccessibility"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k);
     if ["Chrome", "Edge", "Brave", "Arc", "Vivaldi"].iter().any(|b| app.contains(b)) { let k = cfstr("AXEnhancedUserInterface"); AXUIElementSetAttributeValue(ax.0, k, kCFBooleanTrue); CFRelease(k); }
     let empty = |app| Some((Screen { pid, app, title: String::new(), focused: String::new(), items: vec![], cut: false, url: String::new(), blank: true, base: 0 }, false)); let mut hollow = false;
-    let Some(win) = attr(ax.0, "AXFocusedWindow").or_else(|| attr(ax.0, "AXMainWindow")).or_else(|| attr(ax.0, "AXWindows").and_then(|l| (CFGetTypeID(l.0) == CFArrayGetTypeID() && CFArrayGetCount(l.0) > 0).then(|| Ax(CFRetain(CFArrayGetValueAtIndex(l.0, 0)))))) else { return empty(app) };
+    let Some(win) = window(ax.0) else { return empty(app) };
     let title = attr(win.0, "AXTitle").map(|t| clean(&text(t.0), 80)).unwrap_or_default();
     let url = attr(win.0, "AXDocument").map(|t| page(&text(t.0))).unwrap_or_default(); let mut web: Option<CGRect> = None;
     let focused_el = attr(ax.0, "AXFocusedUIElement");
@@ -129,6 +130,72 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
     Some((Screen { pid, app, title, focused, items, cut, url, blank, base: 0 }, hollow))
 }}
 
+// ---- whole pages, tabs and menus ----
+pub struct Node { role: String, sub: String, name: String, value: String, url: String, el: CFTypeRef }
+#[derive(PartialEq)] enum Go { In, Over, Stop }
+/// Goes through everything under `root` in reading order, for at most `ms`.
+unsafe fn each(root: Ax, ms: u128, f: &mut dyn FnMut(&Node) -> Go) {
+    let names: Vec<CFTypeRef> = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXURL", "AXChildren"].iter().map(|a| cfstr(a)).collect(); let attrs = CFArrayCreate(ptr::null(), names.as_ptr(), names.len() as isize, &kCFTypeArrayCallBacks as *const _ as _);
+    let t = Instant::now(); let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if t.elapsed().as_millis() > ms || crate::stopped() { break }
+        let mut v = ptr::null(); if AXUIElementCopyMultipleAttributeValues(e.0, attrs, 0, &mut v) != 0 || v.is_null() { continue }
+        let v = Ax(v); let at = |i| CFArrayGetValueAtIndex(v.0, i); let (u, d) = (at(5), text(at(3)));
+        let n = Node { role: text(at(0)), sub: text(at(1)), name: Some(text(at(2))).filter(|s| !s.trim().is_empty()).unwrap_or(d), value: text(at(4)), url: if CFGetTypeID(u) == CFURLGetTypeID() { string(CFURLGetString(u)) } else { text(u) }, el: e.0 };
+        let kids = at(6); match f(&n) { Go::Stop => break, Go::Over => continue, Go::In => {} }
+        if CFGetTypeID(kids) == CFArrayGetTypeID() { for i in (0..CFArrayGetCount(kids)).rev() { stack.push(Ax(CFRetain(CFArrayGetValueAtIndex(kids, i)))) } }
+    }
+    for n in names { CFRelease(n) } CFRelease(attrs);
+}
+unsafe fn app(pid: i32) -> Ax { let a = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(a.0, 0.6); a }
+unsafe fn press(e: CFTypeRef) -> bool { let k = cfstr("AXPress"); let r = AXUIElementPerformAction(e, k); CFRelease(k); r == 0 }
+unsafe fn web(pid: i32) -> Option<Ax> { let mut w = None; each(window(app(pid).0)?, 1500, &mut |n| if n.role == "AXWebArea" { w = Some(Ax(CFRetain(n.el))); Go::Stop } else { Go::In }); w }
+/// The whole page (or window) in front as text, also what is below the edge of the window, and its links to other pages (name, address).
+pub fn whole(pid: i32) -> (Vec<String>, Vec<(String, String)>) { unsafe {
+    let (mut lines, mut links): (Vec<String>, Vec<(String, String)>) = (vec![], vec![]); let Some(w) = web(pid).or_else(|| window(app(pid).0)) else { return (lines, links) };
+    each(w, 2500, &mut |n| {
+        if n.role == "AXLink" && n.url.starts_with("http") { let mut l = clean(&n.name, 120); if l.is_empty() { let mut o = vec![]; child_text(n.el, 0, &mut o); l = clean(&o.join(" "), 120) } if l.chars().count() > 11 && !links.iter().any(|x| x.1 == n.url) { links.push((l, n.url.clone())) } }
+        if n.role == "AXStaticText" { let t = clean(&n.value, 1500); if !t.is_empty() && lines.last() != Some(&t) { lines.push(t) } return Go::Over }
+        if n.role == "AXTextArea" && n.sub != "AXSecureTextField" { let t = clean(&n.value, 8000); if !t.is_empty() { lines.push(t) } return Go::Over }
+        if lines.len() > 3000 { Go::Stop } else { Go::In }
+    }); (lines, links)
+}}
+/// Goes back to the browser tab with this title.
+pub fn show_tab(pid: i32, title: &str) -> bool { unsafe {
+    let mut ok = false; let a = app(pid); let Some(l) = attr(a.0, "AXWindows") else { return false }; if CFGetTypeID(l.0) != CFArrayGetTypeID() { return false }
+    for i in 0..CFArrayGetCount(l.0) { if ok { break } let w = CFArrayGetValueAtIndex(l.0, i); let mut hit = false;
+        each(Ax(CFRetain(w)), 1000, &mut |n| if n.role == "AXWebArea" { Go::Over } else if n.role == "AXRadioButton" && n.sub == "AXTabButton" && same_title(title, &n.name) { hit = press(n.el); Go::Stop } else { Go::In });
+        if hit { let k = cfstr("AXRaise"); AXUIElementPerformAction(w, k); CFRelease(k); ok = true } }
+    ok
+}}
+/// Window titles carry the browser's name after the page's title; both may be cut short.
+fn same_title(window: &str, tab: &str) -> bool { let c = |s: &str| clean(s, 60).trim_end_matches('…').to_string(); let (w, t) = (c(window), c(tab)); t.chars().count() > 2 && w.starts_with(&t) }
+/// Every usable command in the menus of an app, as "File > Export". Lists of the user's own things (history, bookmarks, recent files) are left out.
+pub fn menus(pid: i32) -> Vec<(String, Ax)> { unsafe {
+    fn deep(e: CFTypeRef, path: &str, out: &mut Vec<(String, Ax)>, t: Instant) { unsafe {
+        let Some(kids) = attr(e, "AXChildren") else { return }; if CFGetTypeID(kids.0) != CFArrayGetTypeID() { return }
+        for i in 0..CFArrayGetCount(kids.0) {
+            if out.len() >= 260 || t.elapsed().as_millis() > 2500 { return }
+            let k = CFArrayGetValueAtIndex(kids.0, i); let name = attr(k, "AXTitle").map(|x| clean(&text(x.0), 60)).unwrap_or_default(); let role = attr(k, "AXRole").map(|x| text(x.0)).unwrap_or_default();
+            if role == "AXMenu" { deep(k, path, out, t); continue }
+            if name.is_empty() || ["Apple", "History", "Bookmarks", "Profiles", "Tab", "Services", "Open Recent", "Recent Items"].contains(&name.as_str()) || attr(k, "AXEnabled").is_some_and(|v| CFEqual(v.0, kCFBooleanTrue) == 0) { continue }
+            let p = if path.is_empty() { name } else { format!("{path} > {name}") };
+            if attr(k, "AXChildren").is_some_and(|c| CFGetTypeID(c.0) == CFArrayGetTypeID() && CFArrayGetCount(c.0) > 0) { deep(k, &p, out, t) } else { out.push((p, Ax(CFRetain(k)))) }
+        }
+    } }
+    let mut out = vec![]; let a = app(pid); if let Some(b) = attr(a.0, "AXMenuBar") { deep(b.0, "", &mut out, Instant::now()) } out
+}}
+/// Chooses a menu command by its path, or by its last part when only one command has it.
+pub fn choose(pid: i32, want: &str) -> Result<(), String> {
+    let all = menus(pid); let names: Vec<&str> = all.iter().map(|x| x.0.as_str()).collect(); let i = pick(&names, want)?;
+    if unsafe { press(all[i].1.0) } { Ok(()) } else { Err("the menu did not react".into()) }
+}
+fn pick(names: &[&str], want: &str) -> Result<usize, String> {
+    let c = |s: &str| s.to_lowercase().replace('…', "").replace("...", "").split('>').map(|p| p.trim().to_string()).collect::<Vec<_>>(); let w = c(want);
+    if let Some(i) = names.iter().position(|n| c(n) == w) { return Ok(i) }
+    let end: Vec<usize> = names.iter().enumerate().filter(|(_, n)| c(n).ends_with(&w[w.len() - 1..])).map(|x| x.0).collect();
+    match end[..] { [i] => Ok(i), [] => Err("there is no such menu command now; call look_up with where = app menus to see them all".into()), _ => Err(format!("several menu commands have that name: {}", end.iter().take(4).map(|i| names[*i]).collect::<Vec<_>>().join(", "))) }
+}
 /// Is a browser playing a video or sound? Browsers keep the Mac awake while they do.
 pub fn playing() -> bool { std::process::Command::new("/usr/bin/pmset").args(["-g", "assertions"]).output().is_ok_and(|o| plays(&String::from_utf8_lossy(&o.stdout))) }
 fn plays(s: &str) -> bool { s.lines().any(|l| l.contains("pid ") && ["Chrome", "Safari", "WebKit", "Firefox", "Edge", "Brave", "Arc"].iter().any(|b| l.contains(b)) && ["Video Wake Lock", "Playing audio", "WebKit Media Playback", "video-playing", "audio-playing"].iter().any(|k| l.contains(k))) }
@@ -156,5 +223,7 @@ impl Screen {
 #[cfg(test)]
 mod tests { use super::*;
     #[test] fn addresses_lose_their_private_part() { assert_eq!(page("https://a.com/x?token=1#y"), "https://a.com/x"); assert_eq!(page("file:///Users/me"), "") }
+    #[test] fn tabs_are_found_by_window_title() { assert!(same_title("Inbox (2) - me - Google Chrome", "Inbox (2) - me")); assert!(!same_title("Inbox - Google Chrome", "YouTube")); assert!(!same_title("Inbox", "")) }
+    #[test] fn menu_commands_by_name() { let n = ["File > Export…", "File > Share > Mail", "Edit > Copy", "View > Copy"]; assert_eq!(pick(&n, "file > export"), Ok(0)); assert_eq!(pick(&n, "Mail"), Ok(1)); assert!(pick(&n, "Copy").is_err()); assert!(pick(&n, "Nope").is_err()) }
     #[test] fn playing_is_seen() { assert!(plays("   pid 5(Google Chrome): [0x1] 00:01 NoDisplaySleepAssertion named: \"Video Wake Lock\"")); assert!(!plays("   pid 5(Google Chrome): [0x1] 00:01 NoIdleSleepAssertion named: \"WebRTC\"")) }
 }
