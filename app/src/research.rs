@@ -161,7 +161,7 @@ fn take(desk: &Desk, url: &str, ms: u64, scroll: bool, off: &dyn Fn() -> bool) -
     let ours = || !desk.dedicated() || if url.is_empty() { at_google(pid) } else { screen::page_url(pid).is_some_and(|u| bare(&u) == bare(&screen::page(url))) };
     while (t.elapsed().as_millis() as u64) < ms && !off() {
         if !ours() { nap(80); continue }
-        let (l, k) = screen::whole(pid); if !ours() { continue } here = true; text = l.join("\n"); links = k; let n = text.chars().count(); if n > 250 && n.abs_diff(last) * 20 < n { still += 1 } else { still = 0 } last = n; if still >= if n > 3000 || url.is_empty() { 1 } else { 2 } { break } nap(110);
+        let (l, k) = screen::whole(pid); if !ours() { continue } here = true; text = l.join("\n"); links = k; let n = text.chars().count(); if (n > 250 && n.abs_diff(last) * 20 < n) || (!desk.dedicated() && n > 40 && n == last) { still += 1 } else { still = 0 } last = n; if still >= if n > 3000 || url.is_empty() { 1 } else { 2 } { break } nap(110);
     }
     if !here { return Got::Away }
     if guarded(&text) { return Got::Guarded }
@@ -212,13 +212,13 @@ enum Combined {
     NeedTieBreak { items: Vec<Solved> },
     NeedScreenshot { url: String },
     Denied { items: Vec<Solved> },
-    Unsolved { partials: Vec<Solved>, suggested: String, summary: Vec<String> },
+    Unsolved { partials: Vec<Solved>, follow: Vec<Hit>, suggested: String, summary: Vec<String> },
     AllFailed,
 }
 
 /// Combines parallel JSON worker verdicts in pure code.
 fn combine_verdicts(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdict, String>], simple: bool, has_more_box: bool) -> Combined {
-    let (mut solved, mut partials, mut denied, mut summary, mut shot_url, mut suggested) = (vec![], vec![], vec![], vec![], None::<String>, String::new());
+    let (mut solved, mut partials, mut denied, mut follow, mut summary, mut shot_url, mut suggested) = (vec![], vec![], vec![], vec![], vec![], None::<String>, String::new());
     let (mut ok_count, mut any_clash_flag) = (0usize, false);
     for (shard, r) in shards.iter().zip(results.iter()) {
         let Ok(v) = r else { continue };
@@ -239,9 +239,28 @@ fn combine_verdicts(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdict, Strin
             BoxStatus::Solved => {
                 if crate::habit::gives_up(&item.answer) { denied.push(item) } else { solved.push(item) }
             }
+            BoxStatus::FollowLink => {
+                if let Some(p) = picked.filter(|p| p.depth < 3) {
+                    if let Some((lt, lu)) = v.follow_link_index.checked_sub(1).and_then(|i| p.links.get(i)) {
+                        follow.push(Hit { title: lt.clone(), url: lu.clone() });
+                    }
+                    // Also keep promising links on this page if the chosen one turns out to be paywalled.
+                    for (lt, lu) in p.links.iter().take(3) {
+                        if !follow.iter().any(|h| same(&h.url) == same(lu)) { follow.push(Hit { title: lt.clone(), url: lu.clone() }); }
+                    }
+                }
+                if !item.key.is_empty() || !item.answer.is_empty() { partials.push(item) }
+            }
             BoxStatus::Cannot => denied.push(item),
             BoxStatus::Contradiction => { any_clash_flag = true; if !item.answer.is_empty() { partials.push(item) } }
-            BoxStatus::Partial => { if !item.answer.is_empty() || !item.key.is_empty() { partials.push(item) } }
+            BoxStatus::Partial => {
+                if !item.answer.is_empty() || !item.key.is_empty() { partials.push(item) }
+                if let Some(p) = picked.filter(|p| p.depth < 3) {
+                    for (lt, lu) in p.links.iter().take(2) {
+                        if !follow.iter().any(|h| same(&h.url) == same(lu)) { follow.push(Hit { title: lt.clone(), url: lu.clone() }); }
+                    }
+                }
+            }
             BoxStatus::NeedsScreenshot => { if shot_url.is_none() && !url.is_empty() { shot_url = Some(url) } }
             BoxStatus::NoAnswer => {}
         }
@@ -258,19 +277,18 @@ fn combine_verdicts(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdict, Strin
             let proof = solved[0].url.clone();
             return Combined::Solved { items: solved, proof, settled: false }
         }
-        // Volatile fact with only 1 source and another box available: keep as partial so Box 2 confirms it.
-        if need_more { partials.extend(solved); return Combined::Unsolved { partials, suggested, summary } }
+        if need_more { partials.extend(solved); return Combined::Unsolved { partials, follow, suggested, summary } }
         let proof = solved[0].url.clone();
         return Combined::Solved { items: solved, proof, settled: false }
     }
-    if !denied.is_empty() && partials.is_empty() && shot_url.is_none() { return Combined::Denied { items: denied } }
+    if !denied.is_empty() && partials.is_empty() && follow.is_empty() && shot_url.is_none() { return Combined::Denied { items: denied } }
     if any_clash_flag && !partials.is_empty() { return Combined::NeedTieBreak { items: partials } }
     if let Some(url) = shot_url { return Combined::NeedScreenshot { url } }
-    Combined::Unsolved { partials, suggested, summary }
+    Combined::Unsolved { partials, follow, suggested, summary }
 }
 
 /// Filters a fetched page using free local checks (0 model tokens).
-fn accept_local(hit: &Hit, rank: usize, text: String, links: Vec<(String, String)>, want: &str, q: &str, least: usize, had: &mut Vec<std::collections::HashSet<u64>>, on: &dyn Fn(Event), rep: &mut Report) -> Option<BoxPage> {
+fn accept_local(hit: &Hit, rank: usize, text: String, links: Vec<(String, String)>, depth: u8, far: Option<&str>, seen: &[String], want: &str, q: &str, least: usize, had: &mut Vec<std::collections::HashSet<u64>>, on: &dyn Fn(Event), rep: &mut Report) -> Option<BoxPage> {
     let place = google::place(hit);
     let log_no = |why: &str| {
         on(Event::Log(format!("  Box skip #{rank} {place}: {why}")));
@@ -279,12 +297,13 @@ fn accept_local(hit: &Hit, rank: usize, text: String, links: Vec<(String, String
     if crate::shop::paying_address(&hit.url) { log_no("a page for paying"); rep.other.push(format!("{place}: a page for paying")); return None }
     if let Some(why) = bad(&text, q, least) { log_no(why); rep.other.push(format!("{place}: {why}")); return None }
     let sh = shingles(&text);
-    if copy(&sh, had) { log_no("a copy of another page"); rep.other.push(format!("{place}: a copy of another page")); return None }
+    // Followed links (show page -> player page) often share the show's description paragraph; skip fuzzy dupe check there (URL dedupe still applies).
+    if depth == 0 && copy(&sh, had) { log_no("a copy of another page"); rep.other.push(format!("{place}: a copy of another page")); return None }
     had.push(sh);
     let trimmed = passages(&text, want, PASSAGE_ROOM);
+    let useful_links = if depth < 3 { google::further_in(&links, &hit.url, seen, far) } else { vec![] };
     on(Event::Page(Page { url: hit.url.clone(), title: hit.title.clone(), counted: true, why: String::new(), text: cut(&text, 12000) }));
-    let _ = links;
-    Some(BoxPage { rank, title: hit.title.clone(), url: hit.url.clone(), text: trimmed })
+    Some(BoxPage { rank, title: hit.title.clone(), url: hit.url.clone(), text: trimmed, links: useful_links, depth })
 }
 
 /// Tier 1: parallel SSRF-safe curl + browser UA scrape for one box of up to 10 pages.
@@ -406,13 +425,14 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
     let mut had: Vec<std::collections::HashSet<u64>> = vec![];
     let mut denied_all: Vec<Solved> = vec![];
     let mut carried_partials: Vec<Solved> = vec![];
-    let mut candidates: Vec<Hit> = vec![];
+    let mut candidates: Vec<(Hit, u8)> = vec![];
+    let mut depths_followed = 0usize;
 
     // Check already-read pages from earlier searches before opening any window.
     if !job.old.is_empty() {
         let old_pages: Vec<BoxPage> = job.old.iter().enumerate().map(|(i, p)| {
             had.push(shingles(&p.text));
-            BoxPage { rank: i + 1, title: p.title.clone(), url: p.url.clone(), text: passages(&p.text, &job.want, PASSAGE_ROOM) }
+            BoxPage { rank: i + 1, title: p.title.clone(), url: p.url.clone(), text: passages(&p.text, &job.want, PASSAGE_ROOM), links: vec![], depth: 9 }
         }).collect();
         on(Event::Log(format!("Checks {} pages read before", old_pages.len())));
         let (shards, verdicts) = judge_box(&old_pages, "", &job.want, on);
@@ -425,22 +445,22 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
     }
 
     // Add direct hint URLs first.
-    let add_hits = |list: Vec<Hit>, dst: &mut Vec<Hit>, seen_ref: &mut Vec<String>| -> usize {
+    let add_hits = |list: Vec<Hit>, depth: u8, dst: &mut Vec<(Hit, u8)>, seen_ref: &mut Vec<String>| -> usize {
         let mut n = 0;
         for h in list {
             let place = google::place(&h);
             if walled(&place, &job.words) { on(Event::Log(format!("  {place} left out: needs account"))); continue }
             let key = same(&h.url);
-            if seen_ref.contains(&key) || dst.iter().any(|x| same(&x.url) == key) { continue }
-            dst.push(h); n += 1;
+            if seen_ref.contains(&key) || dst.iter().any(|(x, _)| same(&x.url) == key) { continue }
+            dst.push((h, depth)); n += 1;
         }
         n
     };
-    add_hits(job.hints.clone(), &mut candidates, &mut seen);
+    add_hits(job.hints.clone(), 0, &mut candidates, &mut seen);
 
     let first = match (&job.q, candidates.first()) {
         (Some(q), _) => google::url(q, 0),
-        (None, Some(h)) => h.url.clone(),
+        (None, Some((h, _))) => h.url.clone(),
         _ => { rep.secs = t0.elapsed().as_secs_f64(); return Ok(rep) }
     };
 
@@ -469,29 +489,33 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         let (h, s) = said.ok_or("the page of Google stayed empty")?;
         rep.shows = s;
         lists_fetched = 1;
-        add_hits(h, &mut candidates, &mut seen);
+        add_hits(h, 0, &mut candidates, &mut seen);
         // Sort official/relevant sites first while preserving Google's diversity order.
-        candidates.sort_by_key(|h| !good_site(h, q, &job.site));
-        on(Event::Log(format!("“{q}”: {} results in 1 tab after {:.1} s: {}", candidates.len(), t0.elapsed().as_secs_f64(), candidates.iter().take(8).map(google::place).collect::<Vec<_>>().join(", "))));
+        candidates.sort_by_key(|(h, _)| !good_site(h, q, &job.site));
+        on(Event::Log(format!("“{q}”: {} results in 1 tab after {:.1} s: {}", candidates.len(), t0.elapsed().as_secs_f64(), candidates.iter().take(8).map(|(h, _)| google::place(h)).collect::<Vec<_>>().join(", "))));
     }
 
-    // Box 1 (pages 1-10), then Box 2 (pages 11-20) ONLY if Box 1 did not solve it.
+    // Box 1 (pages 1-10), Box 2 (pages 11-20), plus follow-link waves (only when links were discovered on promising pages!).
     let mut cursor = 0usize;
-    for box_num in 1..=MAX_BOXES {
+    let mut box_num = 0usize;
+    let far = job.watch.then_some(job.words.as_str());
+    loop {
         if off() { return Err("stopped".into()) }
         if t0.elapsed().as_secs() >= job.secs || rep.good >= MOST_GOOD { break }
+        if box_num >= MAX_BOXES && cursor >= candidates.len() { break }
+        if box_num >= MAX_BOXES + 2 { break }
 
         // If Box 2 needs more URLs and page 2 of Google hasn't been fetched yet, reuse the SAME 1 tab!
-        if box_num > 1 && cursor >= candidates.len() && lists_fetched < LISTS {
+        if box_num >= 1 && cursor >= candidates.len() && lists_fetched < LISTS {
             if let Some(q) = &job.q {
                 let p2_url = google::url(q, lists_fetched);
                 lists_fetched += 1;
                 if let Some(desk) = keep.as_mut() {
-                    on(Event::Log(format!("Box {box_num}: loading Google result page {lists_fetched} in same tab")));
+                    on(Event::Log(format!("Box {}: loading Google result page {lists_fetched} in same tab", box_num + 1)));
                     let _ = desk.navigate(&p2_url);
                     if let Got::Text(t, l) = take(desk, "", 3500, false, off) {
                         let (h, _) = results(&t, &l, job.watch);
-                        let added = add_hits(h, &mut candidates, &mut seen);
+                        let added = add_hits(h, 0, &mut candidates, &mut seen);
                         on(Event::Log(format!("  {added} more results from page {lists_fetched}")));
                     }
                 }
@@ -499,28 +523,28 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         }
         if cursor >= candidates.len() { break }
 
+        box_num += 1;
         let end = (cursor + BOX_SIZE).min(candidates.len());
-        let box_items: Vec<(usize, Hit)> = candidates[cursor..end].iter().cloned().enumerate().map(|(i, h)| (cursor + i + 1, h)).collect();
+        let box_items: Vec<(usize, Hit, u8)> = candidates[cursor..end].iter().cloned().enumerate().map(|(i, (h, d))| (cursor + i + 1, h, d)).collect();
         cursor = end;
         rep.opened += box_items.len();
         on(Event::Log(format!("=== Box {box_num} (pages {}-{}) ===", box_items[0].0, box_items.last().unwrap().0)));
         on(Event::Shows(format!("Box {box_num}: scraping {} pages", box_items.len())));
 
         let mut ready: Vec<BoxPage> = vec![];
-        let mut fallback_queue: Vec<(usize, Hit)> = vec![];
+        let mut fallback_queue: Vec<(usize, Hit, u8)> = vec![];
 
         if near {
-            // Pretend local sites run on 127.0.0.1 (which fetch.rs rightly blocks). Reuse 1 single tab.
             if keep.is_none() { let (d, _) = Desk::open(&box_items[0].1.url)?; *keep = Some(d); }
             let desk = keep.as_mut().unwrap();
-            for (rank, hit) in box_items {
+            for (rank, hit, depth) in box_items {
                 if off() { return Err("stopped".into()) }
                 seen.push(same(&hit.url));
                 let _ = desk.navigate(&hit.url);
                 match take(desk, &hit.url, 3000, true, off) {
                     Got::Text(t, links) => {
                         on(Event::Log(format!("  [Tab #{rank:02}] {} -> {} chars", google::place(&hit), t.chars().count())));
-                        if let Some(bp) = accept_local(&hit, rank, t, links, &job.want, q_text, least, &mut had, on, &mut rep) {
+                        if let Some(bp) = accept_local(&hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
                             rep.good += 1; ready.push(bp);
                         }
                     }
@@ -529,19 +553,20 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 }
             }
         } else {
-            // Tier 1: silent parallel curl + browser UA scrape (0 Chrome tabs opened!).
-            let scraped = scrape_box_silent(box_items, off, on);
+            let depth_map: HashMap<String, u8> = box_items.iter().map(|(_, h, d)| (same(&h.url), *d)).collect();
+            let scraped = scrape_box_silent(box_items.into_iter().map(|(r, h, _)| (r, h)).collect(), off, on);
             for s in scraped {
+                let depth = *depth_map.get(&same(&s.hit.url)).unwrap_or(&0);
                 seen.push(same(&s.hit.url));
                 match s.status {
                     FetchStatus::Ready => {
                         if s.text.chars().count() < least {
-                            fallback_queue.push((s.rank, s.hit));
-                        } else if let Some(bp) = accept_local(&s.hit, s.rank, s.text, s.links, &job.want, q_text, least, &mut had, on, &mut rep) {
+                            fallback_queue.push((s.rank, s.hit, depth));
+                        } else if let Some(bp) = accept_local(&s.hit, s.rank, s.text, s.links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
                             rep.good += 1; ready.push(bp);
                         }
                     }
-                    FetchStatus::Blocked(_) | FetchStatus::RateLimited | FetchStatus::NeedsJs => fallback_queue.push((s.rank, s.hit)),
+                    FetchStatus::Blocked(_) | FetchStatus::RateLimited | FetchStatus::NeedsJs => fallback_queue.push((s.rank, s.hit, depth)),
                     FetchStatus::Failed(e) => {
                         rep.other.push(format!("{}: {e}", google::place(&s.hit)));
                         on(Event::Page(Page { url: s.hit.url, title: s.hit.title, counted: false, why: e, text: String::new() }));
@@ -552,9 +577,22 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
 
         let has_more_box = box_num < MAX_BOXES && (cursor < candidates.len() || lists_fetched < LISTS && job.q.is_some());
         let mut shot_tried = 0usize;
-        let resolve_combined = |combined: Combined, rep: &mut Report, denied_all: &mut Vec<Solved>, carried: &mut Vec<Solved>, ready_pages: &[BoxPage]| -> Option<Result<Report, String>> {
+        let resolve_combined = |combined: Combined, rep: &mut Report, denied_all: &mut Vec<Solved>, carried: &mut Vec<Solved>, candidates: &mut Vec<(Hit, u8)>, seen_ref: &mut Vec<String>, depths_followed: &mut usize, ready_pages: &[BoxPage]| -> Option<Result<Report, String>> {
             match combined {
                 Combined::Solved { items, proof, settled } => {
+                    // For watch/play jobs, if a solved item is just a news/list page pointing to a player link, follow that link first!
+                    let follow_hits: Vec<Hit> = if job.watch && *depths_followed < 6 && !items.iter().any(|s| s.url.contains("/play/") || s.url.contains("/watch")) {
+                        ready_pages.iter().filter(|p| p.depth < 2 && items.iter().any(|s| same(&s.url) == same(&p.url))).flat_map(|p| p.links.iter().take(2).map(|(t, u)| Hit { title: t.clone(), url: u.clone() })).collect()
+                    } else { vec![] };
+                    if !follow_hits.is_empty() {
+                        let added = add_hits(follow_hits, 1, candidates, seen_ref);
+                        if added > 0 {
+                            *depths_followed += added;
+                            on(Event::Log(format!("  Following {added} promising link(s) to find playable page")));
+                            carried.extend(items);
+                            return None
+                        }
+                    }
                     rep.solved = true; rep.proof = proof; rep.secs = t0.elapsed().as_secs_f64();
                     let _ = settled;
                     rep.answers = items.into_iter().take(6).map(|s| format!("From {}{}:\n{}", s.place, if s.date.is_empty() { String::new() } else { format!(", dated {}", s.date) }, s.answer)).collect();
@@ -566,8 +604,25 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                     let said = items.iter().map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 450))).collect::<Vec<_>>().join("\n");
                     match reader::settle(&format!("{} (today is {})", job.want, crate::brain::clock()), &said) {
                         Ok(Some(winner)) => {
-                            rep.solved = true; rep.proof = items.first().map(|s| s.url.clone()).unwrap_or_default();
+                            let win_nums = marks(&winner).1;
+                            let mut matching: Vec<&Solved> = items.iter().filter(|s| !s.key.is_empty() && marks(&s.key).1.iter().any(|n| win_nums.contains(n))).collect();
+                            if matching.is_empty() { matching = items.iter().collect(); }
+                            // For watch jobs, follow any link on the winning page (e.g. news -> show -> /play/42)!
+                            if job.watch && *depths_followed < 6 && !matching.iter().any(|s| s.url.contains("/play/") || s.url.contains("/watch")) {
+                                let follow_hits: Vec<Hit> = ready_pages.iter().filter(|p| p.depth < 2 && matching.iter().any(|s| same(&s.url) == same(&p.url))).flat_map(|p| p.links.iter().take(3).map(|(t, u)| Hit { title: t.clone(), url: u.clone() })).collect();
+                                let added = add_hits(follow_hits, 1, candidates, seen_ref);
+                                if added > 0 {
+                                    *depths_followed += added;
+                                    on(Event::Log(format!("  Tie-break chose \"{}\" -> following {added} link(s) to find playable page", cut(&winner, 60))));
+                                    carried.extend(matching.into_iter().cloned());
+                                    return None
+                                }
+                            }
+                            rep.solved = true; rep.proof = matching.first().map(|s| s.url.clone()).unwrap_or_default();
                             rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {winner}"));
+                            for m in matching.into_iter().take(4) {
+                                rep.answers.push(format!("Source {}: {}", m.place, m.answer));
+                            }
                             rep.secs = t0.elapsed().as_secs_f64();
                             Some(Ok(rep.clone()))
                         }
@@ -582,8 +637,15 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                     denied_all.extend(items);
                     None
                 }
-                Combined::Unsolved { partials, suggested, summary } => {
+                Combined::Unsolved { partials, follow, suggested, summary } => {
                     carried.extend(partials);
+                    if !follow.is_empty() && *depths_followed < 8 {
+                        let added = add_hits(follow, 1, candidates, seen_ref);
+                        if added > 0 {
+                            *depths_followed += added;
+                            on(Event::Log(format!("  Queued {added} follow_link URL(s) for next box")));
+                        }
+                    }
                     if !suggested.is_empty() { rep.other.push(format!("Try query: {suggested}")) }
                     for s in summary { rep.other.push(s) }
                     None
@@ -607,7 +669,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
             let (shards, verdicts) = judge_box(&ready, overview, &job.want, on);
             let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
             if let Combined::NeedScreenshot { url } = &combined { need_shot_url = Some(url.clone()) }
-            if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &ready) {
+            if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &mut candidates, &mut seen, &mut depths_followed, &ready) {
                 return done
             }
         }
@@ -616,15 +678,15 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         if !near && !off() && (!fallback_queue.is_empty() || need_shot_url.is_some()) {
             let mut tier2_list = fallback_queue.into_iter().take(TIER2_LIMIT).collect::<Vec<_>>();
             if let Some(u) = need_shot_url {
-                if !tier2_list.iter().any(|(_, h)| same(&h.url) == same(&u)) {
-                    tier2_list.insert(0, (0, Hit { title: "visual page".into(), url: u }));
+                if !tier2_list.iter().any(|(_, h, _)| same(&h.url) == same(&u)) {
+                    tier2_list.insert(0, (0, Hit { title: "visual page".into(), url: u }, 0));
                 }
             }
             if !tier2_list.is_empty() {
                 if keep.is_none() { let (d, _) = Desk::open(&tier2_list[0].1.url)?; *keep = Some(d); }
                 let desk = keep.as_mut().unwrap();
                 let mut t2_pages: Vec<BoxPage> = vec![];
-                for (rank, hit) in tier2_list {
+                for (rank, hit, depth) in tier2_list {
                     if off() { return Err("stopped".into()) }
                     let host = google::place(&hit);
                     on(Event::Log(format!("  [Tier 2 tab] loading {host} (reusing single tab)")));
@@ -632,13 +694,13 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                     match take(desk, &hit.url, 3500, true, off) {
                         Got::Text(t, links) => {
                             if t.chars().count() >= 250 {
-                                if let Some(bp) = accept_local(&hit, rank, t, links, &job.want, q_text, least, &mut had, on, &mut rep) {
+                                if let Some(bp) = accept_local(&hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
                                     rep.good += 1; t2_pages.push(bp);
                                 }
                             } else if shot_tried < TIER3_LIMIT {
                                 shot_tried += 1;
                                 if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
-                                    if let Some(bp) = accept_local(&hit, rank, ocr, vec![], &job.want, q_text, 60, &mut had, on, &mut rep) {
+                                    if let Some(bp) = accept_local(&hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
                                         rep.good += 1; t2_pages.push(bp);
                                     }
                                 }
@@ -649,7 +711,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                             if shot_tried < TIER3_LIMIT {
                                 shot_tried += 1;
                                 if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
-                                    if let Some(bp) = accept_local(&hit, rank, ocr, vec![], &job.want, q_text, 60, &mut had, on, &mut rep) {
+                                    if let Some(bp) = accept_local(&hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
                                         rep.good += 1; t2_pages.push(bp);
                                     }
                                 }
@@ -660,7 +722,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 if !t2_pages.is_empty() {
                     let (shards, verdicts) = judge_box(&t2_pages, "", &job.want, on);
                     let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
-                    if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &t2_pages) {
+                    if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &mut candidates, &mut seen, &mut depths_followed, &t2_pages) {
                         return done
                     }
                 }
@@ -673,9 +735,15 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         on(Event::Log("  Boxes 1 & 2 disagree -> running tie-break".into()));
         let said = carried_partials.iter().map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 450))).collect::<Vec<_>>().join("\n");
         if let Ok(Some(winner)) = reader::settle(&format!("{} (today is {})", job.want, crate::brain::clock()), &said) {
+            let win_nums = marks(&winner).1;
+            let mut matching: Vec<&Solved> = carried_partials.iter().filter(|s| !s.key.is_empty() && marks(&s.key).1.iter().any(|n| win_nums.contains(n))).collect();
+            if matching.is_empty() { matching = carried_partials.iter().collect(); }
             rep.solved = true; rep.doubt = false;
-            rep.proof = carried_partials[0].url.clone();
+            rep.proof = matching.first().map(|s| s.url.clone()).unwrap_or_default();
             rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {winner}"));
+            for m in matching.into_iter().take(4) {
+                rep.answers.push(format!("Source {}: {}", m.place, m.answer));
+            }
         } else {
             rep.doubt = true;
             rep.answers = carried_partials.into_iter().take(4).map(|s| format!("From {}:\n{}", s.place, s.answer)).collect();
@@ -694,9 +762,9 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
 
 #[cfg(test)]
 mod tests { use super::*;
-    fn bp(rank: usize, title: &str, url: &str) -> BoxPage { BoxPage { rank, title: title.into(), url: url.into(), text: "Some body text about the goal.".into() } }
+    fn bp(rank: usize, title: &str, url: &str) -> BoxPage { BoxPage { rank, title: title.into(), url: url.into(), text: "Some body text about the goal.".into(), links: vec![], depth: 0 } }
     fn verdict(status: BoxStatus, conf: Confidence, idx: usize, key: &str, corr: bool) -> Result<BoxVerdict, String> {
-        Ok(BoxVerdict { status, confidence: conf, source_index: idx, answer: format!("Answer {key}"), exact_steps: vec![], key_value: key.into(), source_date: "27 December 2026".into(), needs_corroboration: corr, needs_screenshot: status == BoxStatus::NeedsScreenshot, suggested_next_query: String::new(), other_summary: String::new() })
+        Ok(BoxVerdict { status, confidence: conf, source_index: idx, follow_link_index: 0, answer: format!("Answer {key}"), exact_steps: vec![], key_value: key.into(), source_date: "27 December 2026".into(), needs_corroboration: corr, needs_screenshot: status == BoxStatus::NeedsScreenshot, suggested_next_query: String::new(), other_summary: String::new() })
     }
     #[test] fn host_spread_interleaves_domains() {
         let mk = |r: usize, u: &str| (r, Hit { title: format!("T{r}"), url: u.into() });
@@ -779,11 +847,11 @@ mod tests { use super::*;
                 } else {
                     assert!(is_schema, "expected strict JSON responseSchema in dig_box call");
                     let v = match (m.as_str(), idx) {
-                        ("solve_box1", 0) => serde_json::json!({"status":"solved","confidence":"high","source_index":1,"answer":"Click the dropdown arrow next to Send and choose Schedule send.","exact_steps":[{"action":"click","target":"dropdown arrow next to Send"},{"action":"click","target":"Schedule send"}],"key_value":"","source_date":"2026-12-20","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"gmail schedule send guide"}),
-                        ("solve_box1", _) => serde_json::json!({"status":"no_answer","confidence":"low","source_index":0,"answer":"","exact_steps":[],"key_value":"","source_date":"","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"checked"}),
-                        ("box2_and_tiebreak", 0..=2) => serde_json::json!({"status":"partial","confidence":"medium","source_index":1,"answer":"Need more details","exact_steps":[],"key_value":"","source_date":"","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"schedule send gmail arrow","other_summary":"partial info in box 1"}),
-                        ("box2_and_tiebreak", 3) => serde_json::json!({"status":"solved","confidence":"high","source_index":1,"answer":"Use Schedule send (option 41).","exact_steps":[],"key_value":"41","source_date":"10 November 2026","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"older page"}),
-                        _ => serde_json::json!({"status":"solved","confidence":"high","source_index":1,"answer":"Use Schedule send (option 42).","exact_steps":[],"key_value":"42","source_date":"27 December 2026","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"newer page"}),
+                        ("solve_box1", 0) => serde_json::json!({"status":"solved","confidence":"high","source_index":1,"follow_link_index":0,"answer":"Click the dropdown arrow next to Send and choose Schedule send.","exact_steps":[{"action":"click","target":"dropdown arrow next to Send"},{"action":"click","target":"Schedule send"}],"key_value":"","source_date":"2026-12-20","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"gmail schedule send guide"}),
+                        ("solve_box1", _) => serde_json::json!({"status":"no_answer","confidence":"low","source_index":0,"follow_link_index":0,"answer":"","exact_steps":[],"key_value":"","source_date":"","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"checked"}),
+                        ("box2_and_tiebreak", 0..=2) => serde_json::json!({"status":"partial","confidence":"medium","source_index":1,"follow_link_index":0,"answer":"Need more details","exact_steps":[],"key_value":"","source_date":"","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"schedule send gmail arrow","other_summary":"partial info in box 1"}),
+                        ("box2_and_tiebreak", 3) => serde_json::json!({"status":"solved","confidence":"high","source_index":1,"follow_link_index":0,"answer":"Use Schedule send (option 41).","exact_steps":[],"key_value":"41","source_date":"10 November 2026","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"older page"}),
+                        _ => serde_json::json!({"status":"solved","confidence":"high","source_index":1,"follow_link_index":0,"answer":"Use Schedule send (option 42).","exact_steps":[],"key_value":"42","source_date":"27 December 2026","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"newer page"}),
                     };
                     v.to_string()
                 };
