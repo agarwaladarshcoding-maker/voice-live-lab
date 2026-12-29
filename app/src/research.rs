@@ -184,13 +184,13 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &impl Fn(Event), keep: &mut Optio
             if i == GOOGLE { if let Ok(Dug::Found(a)) = r { log("Google itself answers it".into()); rep.good.push(format!("From Google's own page:\n{a}")); on(Event::Fact(format!("Google's own page says: {a}"))) } continue }
             let (place, title, deep, url) = { let t = &tabs[i]; (google::place(&t.hit), t.hit.title.clone(), t.deep, t.hit.url.clone()) };
             match r {
-                Ok(Dug::Found(a)) => { log(format!("{place} answers it")); if crate::habit::gives_up(&a) { rep.denied += if google::same_site(&url, &job.site) { 2 } else { 1 } } on(Event::Fact(format!("{place} says: {a}"))); rep.good.push(format!("From {title} ({place}):\n{a}")) }
+                Ok(Dug::Found(a)) => { log(format!("{place} answers it")); if crate::habit::gives_up(&a) { rep.denied += if google::same_site(&url, &job.site) { 2 } else { 1 } } let at = address_of(&url); on(Event::Fact(format!("{place}{at} says: {a}"))); rep.good.push(format!("From {title} ({place}{at}):\n{a}")) }
                 Ok(Dug::Next(n)) if deep < 3 && at_site(&pool, &place) < 4 => { let (name, u) = links[n].clone(); log(format!("{place} leads on to: {name}")); make(vec![Hit { title: name, url: u }], deep + 1, desk, &mut tabs, "") }
                 // The right site, but another page of it: it is searched, as with "site:" by hand.
                 Ok(Dug::Site(w)) if deep < 2 && !near && !searched.contains(&google::site_of(&url)) => { let s = google::site_of(&url); searched.push(s.clone()); log(format!("{place} is the right place; searches in it for: {w}")); make(vec![Hit { title: format!("in {s}: {w}"), url: google::url(Kind::Web, &format!("site:{s} {w}")) }], 9, desk, &mut tabs, "") }
                 Ok(Dug::Missing(m)) => { log(format!("{place} does not answer it")); rep.other.push(format!("{place}: {}", cut(&m, 160))) } Ok(_) => { log(format!("{place} does not answer it")); rep.other.push(format!("{place}: only leads on")) }
                 Err(e) => { log(format!("nobody could judge {place}: {e}")); // No judge left today: the fast brain, which has a limit of its own, gets the right parts of the page itself.
-                    if rep.raw.len() < 5 { let t = passages(&text, &job.q, 2200); on(Event::Fact(format!("{place}, parts of its text; look yourself whether it answers this: {t}"))); rep.raw.push(format!("From {title} ({place}), look yourself whether it answers this:\n{t}")) } }
+                    if rep.raw.len() < 5 { let t = passages(&text, &job.q, 2200); let at = address_of(&url); on(Event::Fact(format!("{place}{at}, parts of its text; look yourself whether it answers this: {t}"))); rep.raw.push(format!("From {title} ({place}{at}), look yourself whether it answers this:\n{t}")) } }
             }
         }
         if let Ok(more) = qrx.try_recv() { asking = false; if !more.is_empty() { log(format!("also searches: {}", more.join(" | "))); let front = tabs.iter().find(|t| t.open).map_or(home.clone(), |t| t.id.clone()); make(more.iter().map(|q| Hit { title: q.clone(), url: google::url(Kind::Web, q) }).collect(), 9, desk, &mut tabs, &front); tried.extend(more) } }
@@ -239,6 +239,8 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &impl Fn(Event), keep: &mut Optio
     if off() { return Err("stopped".into()) } let mut rest: Vec<Hit> = tabs.into_iter().filter(|t| t.open && t.deep == 0).map(|t| t.hit).collect(); rest.extend(left); rep.left = rest; rep.secs = t0.elapsed().as_secs_f64();
     log(format!("{} pages read in {:.1} s: {} answer it, {} do not, {} left", rep.read, rep.secs, rep.good.len(), rep.other.len(), rep.left.len())); Ok(rep)
 }
+/// The address of a page that was read, so that it can be opened again for the user.
+fn address_of(u: &str) -> String { if u.starts_with("http") && !google::sealed(u) && u.chars().count() < 200 { format!(", {u}") } else { String::new() } }
 fn shop_page(u: &str) -> bool { crate::shop::paying_address(u) }
 
 #[cfg(test)]
