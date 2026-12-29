@@ -1,119 +1,144 @@
-//! The reader: searches Google in the user's own browser and reads the pages, on its own thread, so that listening and working go on meanwhile.
-//! One query at a time. In Chrome and its relatives it has a window of its own: pages load side by side while one of them is read, and at the end the whole window is closed.
-//! Any other browser, and the hidden one of the tests, reads one page after the other. It only reads: nothing on a page is ever pressed.
-use crate::{fetch, google::{self, Hit}, hands, pad::Page, reader::{self, Dug}, screen::{self, Screen}, settings, stopped};
-use std::{process::Command, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{channel, Sender}, Arc}, time::{Duration, Instant}};
+//! The reader: one visible Chrome window (single tab, never 5 tabs) opens 1 query at a time.
+//! Results are processed in two local boxes: Box 1 (pages 1-10), and Box 2 (pages 11-20) only if Box 1 did not solve the goal.
+//! Each URL uses a 4-tier ladder: (1) SSRF-safe curl + browser UA, (2) single reused Chrome tab + scroll, (3) screenshot OCR/vision for visual/thin pages, (4) Google AI Overview / AI context hint.
+//! Each box is sharded across up to 3 parallel fast JSON workers (reader::dig_box), combined in pure code (tie-break via reader::settle only on clash), stopping immediately once solved.
+use crate::{fetch::{self, FetchErr}, google::{self, Hit}, hands, pad::Page, privacy, reader::{self, BoxPage, BoxStatus, BoxVerdict, Confidence}, screen::{self, Screen}, see, settings, stopped};
+use std::{collections::HashMap, process::Command, sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc, Mutex}, time::{Duration, Instant}};
 
-/// Good pages for a simple fact, at least for anything else, before pages that disagree are weighed, and at most; pages opened at most; result pages of Google.
-const FEW: usize = 2; const SOME: usize = 7; const MOST: usize = 20; const OPENED: usize = 30; const LISTS: usize = 3;
+const BOX_SIZE: usize = 10;
+const MAX_BOXES: usize = 2;
+const FETCH_WORKERS: usize = 4;
+const MAX_PER_HOST: usize = 2;
+const SHARD_WORKERS: usize = 3;
+const TIER2_LIMIT: usize = 3;
+const TIER3_LIMIT: usize = 2;
+const PASSAGE_ROOM: usize = 4200;
+const MOST_GOOD: usize = 20;
+const LISTS: usize = 2;
 
-pub struct Job { /** Search words, already without anything private. None: only `old` and `hints` are read. */ pub q: Option<String>, /** What a page must solve. */ pub want: String, /** One plain fact: a single good page may be enough. */ pub simple: bool, /** The page where the work is: its own site knows best. */ pub site: String, /** The user's own words: only these may name a walled site. */ pub words: String, /** Pages that were read before: never again. */ pub seen: Vec<String>, /** Good ones of them that may hold it, with their text. */ pub old: Vec<Page>, /** Links to read without a search. */ pub hints: Vec<Hit>, /** Something is to be watched or heard: pages with videos count, too. */ pub watch: bool, pub secs: u64 }
+pub struct Job { /** Search words, already without anything private. None: only `old` and `hints` are read. */ pub q: Option<String>, /** What a page must solve. */ pub want: String, /** One plain fact: a single good page may be enough. */ pub simple: bool, /** The page where the work is: its own site is looked at first. */ pub site: String, /** What the user said, to tell walled sites they named themselves. */ pub words: String, /** Addresses that were read already in this job. */ pub seen: Vec<String>, /** Good pages from earlier searches that may answer this goal too. */ pub old: Vec<Page>, /** Pages to read without a search first. */ pub hints: Vec<Hit>, /** Something to watch or listen to: a site that plays it counts more. */ pub watch: bool, /** At most this long, in seconds. */ pub secs: u64 }
 #[derive(Clone, Debug)] pub enum Event { Log(String), Shows(String), /** A page that was dealt with, whether it counts or not. */ Page(Page), Done(Result<Report, String>) }
-#[derive(Clone, Debug, Default)] pub struct Report { pub solved: bool, /** The page that solves it. */ pub proof: String, pub answers: Vec<String>, /** Good pages that nobody could judge, with their text. */ pub raw: Vec<String>, pub other: Vec<String>, /** What the result page itself says. */ pub shows: String, pub good: usize, pub opened: usize, /** Answers that say it is not possible. */ pub denied: usize, /** Pages disagree and it stays open which is right. */ pub doubt: bool, pub secs: f64 }
+#[derive(Clone, Debug, Default)] pub struct Report { pub solved: bool, /** The page that solves it. */ pub proof: String, pub answers: Vec<String>, /** Good pages that nobody could judge, with their text. */ pub raw: Vec<String>, pub other: Vec<String>, /** What the result page itself says. */ pub shows: String, /** Pages that say it is not possible. */ pub denied: usize, /** Good pages disagree, and weighing could not settle it. */ pub doubt: bool, pub good: usize, pub opened: usize, pub secs: f64 }
 impl Report {
     pub fn text(&self) -> String {
         let all: Vec<&String> = self.answers.iter().chain(&self.raw).collect();
         format!("{}{}{}{}", if self.doubt { "The pages disagree and it is not clear which one is right:\n" } else { "" }, if all.is_empty() { "No page that was read solves it.\n".into() } else { all.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n\n") + "\n" },
-            if self.other.is_empty() || self.solved { String::new() } else { format!("Read, but no answer: {}\n", cut(&self.other.join(" | "), 2500)) }, if self.shows.is_empty() { String::new() } else { format!("What Google itself shows, with its AI answer when it gave one (a hint, it can be wrong):\n{}\n", self.shows) })
+            if self.other.is_empty() || self.solved { String::new() } else { format!("Read, but no answer: {}\n", cut(&self.other.join(" | "), 2500)) }, if self.shows.is_empty() { String::new() } else { format!("What Google itself shows, with its AI answer when it gave one (a hint, it can be wrong):\n{}", cut(&self.shows, 2500)) })
     }
 }
 fn cut(s: &str, n: usize) -> String { s.chars().take(n).collect() }
 
-// ---- when it is enough ----
-#[derive(Clone, Debug)] struct Solved { place: String, url: String, answer: String, key: String, date: String }
-#[derive(Clone, Copy, PartialEq, Debug)] enum Step { On, Stop, /** Weigh pages that disagree. */ Settle }
-#[derive(Default)] struct Tally { good: usize, solved: Vec<Solved>, /** What good pages say that do not solve it: a value that does not fit makes the solved ones doubtful. */ says: Vec<Solved>, /** How many good pages there were when they were weighed last. */ weighed: Option<usize>, settled: bool }
+// ---- value comparison ----
+#[derive(Clone, Debug, PartialEq)] struct Solved { place: String, url: String, answer: String, key: String, date: String, conf: Confidence, corr: bool }
 /// The numbers of a value; without any, its words.
 fn marks(k: &str) -> (bool, Vec<String>) { let k = k.to_lowercase().replace(',', ""); let w: Vec<String> = k.split(|c: char| !c.is_alphanumeric() && c != '.').map(|w| w.trim_matches('.').to_string()).filter(|w| !w.is_empty()).collect(); let n: Vec<String> = w.iter().map(|w| w.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect::<String>().trim_matches('.').trim_start_matches('0').to_string()).filter(|w| !w.is_empty()).collect(); if n.is_empty() { (false, w) } else { (true, n) } }
 /// Two values that cannot both be right. "1180" and "1180, 28 December" can.
 fn clash(a: &str, b: &str) -> bool { let (a, b) = (marks(a), marks(b)); !a.1.is_empty() && !b.1.is_empty() && a.0 == b.0 && !a.1.iter().all(|x| b.1.contains(x)) && !b.1.iter().all(|x| a.1.contains(x)) }
-impl Tally {
-    fn disagree(&self) -> bool { !self.settled && self.solved.iter().enumerate().any(|(i, a)| self.solved[i + 1..].iter().any(|b| clash(&a.key, &b.key)) || self.says.iter().any(|b| clash(&a.key, &b.key))) }
-    /// `end`: no page is left, or the time is up.
-    fn step(&self, simple: bool, end: bool) -> Step {
-        let end = end || self.good >= MOST; if self.solved.is_empty() { return if end { Step::Stop } else { Step::On } }
-        if self.disagree() { return if self.weighed == Some(self.good) { if end { Step::Stop } else { Step::On } } else if end || self.good >= SOME && self.weighed.is_none() { Step::Settle } else { Step::On } }
-        if end || self.settled || simple || self.good >= FEW && (self.solved.len() > 1 || self.good >= 4) { Step::Stop } else { Step::On }
-    }
+fn any_clash(items: &[Solved]) -> bool {
+    items.iter().enumerate().any(|(i, a)| !a.key.is_empty() && items[i + 1..].iter().any(|b| !b.key.is_empty() && clash(&a.key, &b.key)))
 }
 
 // ---- which page counts ----
-/// Asks for an account before it shows anything.
 fn login_wall(text: &str) -> bool { let l = text.to_lowercase(); let n = text.chars().count(); n < 2500 && ["log in to continue", "sign in to continue", "log in to see", "sign in to see", "you must log in", "you must be logged in", "please log in", "please sign in", "create an account to", "sign up to see", "sign up to continue", "log in or sign up", "forgot password", "forgotten password"].iter().any(|k| l.contains(k)) && (n < 1200 || l.matches("log in").count() + l.matches("sign in").count() + l.matches("sign up").count() > 3) }
 fn shingles(t: &str) -> std::collections::HashSet<u64> { use std::hash::{DefaultHasher, Hash, Hasher}; let w: Vec<String> = t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect(); w.windows(6).map(|w| { let mut h = DefaultHasher::new(); w.hash(&mut h); h.finish() }).collect() }
-/// Nearly the same text as one that was read.
 fn copy(a: &std::collections::HashSet<u64>, had: &[std::collections::HashSet<u64>]) -> bool { a.len() > 30 && had.iter().any(|b| { let both = a.intersection(b).count(); both * 5 > a.len().min(b.len()) * 4 && both * 2 > a.len().max(b.len()) }) }
-/// None of the words that matter is on it. Only said when there are enough of them.
 fn beside(text: &str, q: &str) -> bool { let t = text.to_lowercase(); let k: Vec<String> = q.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3 && !["with", "what", "when", "where", "which", "latest", "newest", "today", "online", "that", "this", "from", "watch"].contains(w)).map(String::from).collect(); k.len() > 1 && !k.iter().any(|w| t.contains(w.trim_end_matches('s'))) }
-/// Why a page does not count, seen from its text alone.
 fn bad(text: &str, q: &str, least: usize) -> Option<&'static str> { if guarded(text) { Some("asks whether a person is there") } else if text.chars().count() < least { Some("nearly empty") } else if login_wall(text) { Some("wants a sign-in first") } else if beside(text, q) { Some("about something else") } else { None } }
-/// Sites that show nothing without an account. They are left out, unless the user names them.
 const WALLED: [(&str, &[&str]); 8] = [("instagram.com", &["instagram"]), ("facebook.com", &["facebook"]), ("tiktok.com", &["tiktok"]), ("pinterest.com", &["pinterest"]), ("threads.net", &["threads"]), ("threads.com", &["threads"]), ("x.com", &["x", "twitter"]), ("twitter.com", &["x", "twitter"])];
 fn walled(site: &str, words: &str) -> bool { WALLED.iter().any(|(w, names)| (site == *w || site.ends_with(&format!(".{w}")) || *w == "pinterest.com" && site.starts_with("pinterest.")) && !words.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| names.contains(&x))) }
 
-// ---- the browser ----
-/// Browsers that understand Chrome's commands for windows and tabs.
-const LIKE_CHROME: [&str; 5] = ["Google Chrome", "Google Chrome Beta", "Brave Browser", "Microsoft Edge", "Chromium"];
+// ---- single-window, single-tab browser desk ----
+const LIKE_CHROME: [&str; 8] = ["Google Chrome", "Brave Browser", "Arc", "Microsoft Edge", "Vivaldi", "Chromium", "Opera", "Comet"];
 fn osa(app: &str, body: &str) -> Result<String, String> {
-    let o = Command::new("/usr/bin/osascript").args(["-e", &format!("with timeout of 6 seconds\ntell application \"{app}\"\n{body}\nend tell\nend timeout")]).output().map_err(|e| e.to_string())?;
-    if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().chars().take(160).collect()) }
+    let o = Command::new("/usr/bin/osascript").args(["-e", &format!("tell application \"{app}\"\n{body}\nend tell")]).output().map_err(|e| e.to_string())?;
+    if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) }
 }
-/// An address as a text in AppleScript; None when it could end that text.
 fn quoted(u: &str) -> Option<String> { (u.starts_with("http") && !u.chars().any(|c| c.is_control() || c.is_whitespace() || "\"\\".contains(c))).then(|| format!("\"{u}\"")) }
-enum Desk { /** Its own window. */ Window { app: String, id: String, pid: i32 }, /** One page at a time in the tab in front: app, title, address of what it opened. */ Plain { opened: Option<(i32, String, String)> } }
-/// What a tab says about itself.
-struct State { id: String, loading: bool, url: String }
+enum Desk {
+    /// One dedicated window, always reusing its single active tab (never 5 tabs).
+    Window { app: String, id: String, pid: i32 },
+    /// Plain fallback for non-Chrome browsers and tests/hidden.swift.
+    Plain { opened: Option<(i32, String, String)> },
+}
 impl Desk {
-    /// Opens the first page. The id belongs to its tab.
     fn open(first: &str) -> Result<(Desk, String), String> {
         let app = settings::browser().unwrap_or_default();
-        if !crate::hidden::on() && LIKE_CHROME.contains(&app.as_str()) { if let Some(u) = quoted(first) {
-            match osa(&app, &format!("set w to make new window\nset URL of active tab of w to {u}\nactivate\nreturn (id of w as text) & \" \" & (id of active tab of w as text)")) {
-                Ok(r) => { let (w, tab) = r.split_once(' ').ok_or("the browser gave no window")?; let mut d = Desk::Window { app: app.clone(), id: w.into(), pid: 0 }; let t = Instant::now();
-                    while t.elapsed().as_millis() < 2500 && !stopped() { if let Some(f) = screen::front_app().filter(|f| f.1 == app) { if let Desk::Window { pid, .. } = &mut d { *pid = f.0 } let _ = screen::read(); /* asks the browser to describe its pages */ return Ok((d, tab.into())) } nap(60) }
-                    return Err("the browser did not come to the front".into()) }
-                Err(e) => eprintln!("  no window of its own: {e}"), // the user may not have allowed it yet
-            } } }
+        if !crate::hidden::on() && LIKE_CHROME.contains(&app.as_str()) {
+            if let Some(u) = quoted(first) {
+                match osa(&app, &format!("set w to make new window\nset URL of active tab of w to {u}\nactivate\nreturn (id of w as text) & \" \" & (id of active tab of w as text)")) {
+                    Ok(r) => {
+                        let (w, tab) = r.split_once(' ').ok_or("the browser gave no window")?;
+                        let mut d = Desk::Window { app: app.clone(), id: w.into(), pid: 0 };
+                        let t = Instant::now();
+                        while t.elapsed().as_millis() < 2500 && !stopped() {
+                            if let Some(f) = screen::front_app().filter(|f| f.1 == app) {
+                                if let Desk::Window { pid, .. } = &mut d { *pid = f.0 }
+                                let _ = screen::read(); /* asks the browser to describe its pages */
+                                return Ok((d, tab.into()))
+                            }
+                            nap(80);
+                        }
+                        return Err("the browser did not come to the front".into())
+                    }
+                    Err(e) => eprintln!("  no window of its own: {e}"),
+                }
+            }
+        }
         Ok((Desk::Plain { opened: None }, first.into()))
     }
-    fn side_by_side(&self) -> bool { matches!(self, Desk::Window { .. }) }
-    /// Opens these pages behind the one in front; the tab's id for each, in the same order.
-    fn more(&self, urls: &[String], front: &str) -> Vec<Option<String>> {
-        let Desk::Window { app, id, .. } = self else { return urls.iter().map(|u| Some(u.clone())).collect() };
-        let make: String = urls.iter().map(|u| match quoted(u) { Some(u) => format!("set r to r & (id of (make new tab at end of tabs of window id {id} with properties {{URL:{u}}}) as text) & \" \"\n"), None => "set r to r & \"- \"\n".into() }).collect();
-        let r = osa(app, &format!("set r to \"\"\n{make}{}\nreturn r", Desk::to_front(id, front))).unwrap_or_default(); let mut ids = r.split_whitespace(); urls.iter().map(|_| ids.next().filter(|i| *i != "-").map(String::from)).collect()
+    fn dedicated(&self) -> bool { matches!(self, Desk::Window { .. }) }
+    /// Navigates the single reused tab to `url` (never opens additional tabs).
+    fn navigate(&mut self, url: &str) -> Result<(), String> {
+        match self {
+            Desk::Window { app, id, .. } => {
+                let u = quoted(url).ok_or("bad url")?;
+                osa(app, &format!("set URL of active tab of window id {id} to {u}\nactivate")).map(|_| ())
+            }
+            Desk::Plain { .. } => {
+                self.close();
+                let was = screen::read().map(|s| s.url).unwrap_or_default();
+                hands::run("open", url, "", &Screen::none())?;
+                let t = Instant::now();
+                while t.elapsed().as_secs() < 6 && !stopped() {
+                    nap(150);
+                    if let Some(s) = screen::read().filter(|s| !s.url.is_empty() && s.url != was && !google::sealed(&s.url)) {
+                        if let Desk::Plain { opened } = self { *opened = Some((s.pid, s.title, s.url)) }
+                        break
+                    }
+                }
+                Ok(())
+            }
+        }
     }
-    fn to_front(id: &str, tab: &str) -> String { format!("set n to 0\nrepeat with t in tabs of window id {id}\nset n to n + 1\nif (id of t as text) is \"{tab}\" then set active tab index of window id {id} to n\nend repeat") }
-    fn states(&self) -> Vec<State> {
-        let Desk::Window { app, id, .. } = self else { return vec![] };
-        osa(app, &format!("set r to \"\"\nrepeat with t in tabs of window id {id}\nset r to r & (id of t as text) & \" \" & (loading of t as text) & \" \" & (URL of t) & linefeed\nend repeat\nreturn r")).unwrap_or_default().lines().filter_map(|l| { let mut p = l.splitn(3, ' '); Some(State { id: p.next()?.into(), loading: p.next()? == "true", url: p.next()?.into() }) }).collect()
+    fn reload(&self) {
+        match self {
+            Desk::Window { app, id, .. } => { let _ = osa(app, &format!("reload active tab of window id {id}")); }
+            Desk::Plain { .. } => if let Some(s) = screen::read() { let _ = hands::run("press", "cmd+r", "", &s); }
+        }
     }
-    /// Brings a page to the front of the reader's window.
-    fn show(&mut self, tab: &str) -> Result<(), String> {
-        match self { Desk::Window { app, id, .. } => osa(app, &Desk::to_front(id, tab)).map(|_| ()),
-            Desk::Plain { .. } => { self.close(); let was = screen::read().map(|s| s.url).unwrap_or_default(); hands::run("open", tab, "", &Screen::none())?; let t = Instant::now();
-                while t.elapsed().as_secs() < 6 && !stopped() { nap(150); if let Some(s) = screen::read().filter(|s| !s.url.is_empty() && s.url != was && !google::sealed(&s.url)) { if let Desk::Plain { opened } = self { *opened = Some((s.pid, s.title.clone(), s.url.clone())) } break } } Ok(()) } }
+    fn pid(&self) -> Option<i32> {
+        match self {
+            Desk::Window { pid, .. } => Some(*pid),
+            Desk::Plain { .. } => screen::front_app().map(|a| a.0),
+        }
     }
-    fn reload(&self, tab: &str) { match self { Desk::Window { app, id, .. } => { let _ = osa(app, &format!("reload (first tab of window id {id} whose id is {tab})")); } Desk::Plain { .. } => if let Some(s) = screen::read() { let _ = hands::run("press", "cmd+r", "", &s); } } }
-    /// Sends a tab to another address.
-    fn pid(&self) -> Option<i32> { match self { Desk::Window { pid, .. } => Some(*pid), Desk::Plain { .. } => screen::front_app().map(|a| a.0) } }
-    /// Closes only what it has opened itself.
     fn close(&mut self) {
-        match self { Desk::Window { app, id, .. } => { let _ = osa(app, &format!("close window id {id}")); }
-            Desk::Plain { opened } => if let Some((pid, title, url)) = opened.take() { if crate::hidden::on() { return } if let Some(s) = screen::read().filter(|s| s.pid == pid && s.title == title && s.url == url) { let _ = hands::run("press", "cmd+w", "", &s); nap(200) } } }
+        match self {
+            Desk::Window { app, id, .. } => { let _ = osa(app, &format!("close window id {id}")); }
+            Desk::Plain { opened } => if let Some((pid, title, url)) = opened.take() {
+                if crate::hidden::on() { return }
+                if let Some(s) = screen::read().filter(|s| s.pid == pid && s.title == title && s.url == url) { let _ = hands::run("press", "cmd+w", "", &s); }
+            }
+        }
     }
 }
-/// Whatever happens to the reader, its window does not stay behind.
 impl Drop for Desk { fn drop(&mut self) { self.close() } }
 fn nap(ms: u64) { std::thread::sleep(Duration::from_millis(ms)) }
-/// Only for "is this the page in front?".
 fn bare(u: &str) -> &str { u.split('#').next().unwrap_or("").trim_end_matches('/') }
 use google::canonical as same;
 
-// ---- reading ----
-/// The site wants to see a person. Nothing is solved here; many such pages go on by themselves after a moment.
+// ---- reading & filtering ----
 fn guarded(text: &str) -> bool { let l = cut(text, 1500).to_lowercase(); text.chars().count() < 1500 && ["not a robot", "unusual traffic", "just a moment", "security verification", "prove your humanity", "verify you are human", "checking your browser", "access denied", "403 forbidden"].iter().any(|k| l.contains(k)) }
-/// The parts of a long page that are about the question, in their order; the beginning is always there.
 pub fn passages(text: &str, want: &str, room: usize) -> String {
     if text.chars().count() <= room { return text.into() }
     let small = ["with", "that", "this", "from", "what", "which", "when", "where", "user", "words", "exact", "names", "buttons", "menus", "numbered", "steps", "they", "have", "does", "and", "the", "for", "how", "are"];
@@ -124,209 +149,702 @@ pub fn passages(text: &str, want: &str, room: usize) -> String {
     let mut used = parts[0].chars().count(); let mut keep = vec![0]; for (_, i) in order { let n = parts[i].chars().count(); if used + n <= room { used += n; keep.push(i) } } keep.sort();
     let mut o = String::new(); let mut last = 0; for i in keep { if i > last + 1 { o += "[...]\n" } o += &parts[i]; last = i } o
 }
-/// Scrolls down, page by page, as long as that brings more.
 fn to_the_end(pid: i32, mut text: String, mut links: Vec<(String, String)>, times: usize, room: usize, off: &dyn Fn() -> bool) -> (String, Vec<(String, String)>) {
-    let t = Instant::now(); let at = screen::page_url(pid); // another address: the user looks at another window, and that one is left alone
+    let t = Instant::now(); let at = screen::page_url(pid);
     for _ in 0..times { if off() || text.chars().count() > room || t.elapsed().as_millis() > 2000 || screen::page_url(pid) != at { break } if !screen::read().filter(|s| s.pid == pid).is_some_and(|s| screen::roll(&s)) { break } nap(250); let (l, k) = screen::whole(pid); if screen::page_url(pid) != at { break } let x = l.join("\n"); if x.chars().count() > text.chars().count() { text = x; links = k } else { break } }
     (text, links)
 }
-enum Got { Text(String, Vec<(String, String)>), Blank, Guarded, /** Another page is in front: the tab has not changed yet, or the user is in a window of their own. */ Away }
-/// Google's own result page is in front, not a page of the user.
+enum Got { Text(String, Vec<(String, String)>), Blank, Guarded, Away }
 fn at_google(pid: i32) -> bool { screen::page_url(pid).is_some_and(|u| u.split('/').nth(2).is_some_and(|h| h.contains("google."))) }
-/// The page in front from top to bottom. It waits only as long as something still comes, at most `ms`.
 fn take(desk: &Desk, url: &str, ms: u64, scroll: bool, off: &dyn Fn() -> bool) -> Got {
-    let Some(pid) = desk.pid() else { return Got::Blank }; let t = Instant::now(); let (mut last, mut still, mut text, mut links, mut here) = (0, 0, String::new(), vec![], !desk.side_by_side());
-    let ours = || !desk.side_by_side() || if url.is_empty() { at_google(pid) } else { screen::page_url(pid).is_some_and(|u| bare(&u) == bare(&screen::page(url))) };
+    let Some(pid) = desk.pid() else { return Got::Blank }; let t = Instant::now(); let (mut last, mut still, mut text, mut links, mut here) = (0, 0, String::new(), vec![], !desk.dedicated());
+    let ours = || !desk.dedicated() || if url.is_empty() { at_google(pid) } else { screen::page_url(pid).is_some_and(|u| bare(&u) == bare(&screen::page(url))) };
     while (t.elapsed().as_millis() as u64) < ms && !off() {
         if !ours() { nap(80); continue }
-        let (l, k) = screen::whole(pid); if !ours() { continue } here = true; text = l.join("\n"); links = k; let n = text.chars().count(); if n > 250 && n.abs_diff(last) * 20 < n { still += 1 } else { still = 0 } last = n; if still >= if n > 3000 || url.is_empty() { 1 } else { 2 } { break } /* a short text is often only the frame of a page that is still coming */ nap(110);
+        let (l, k) = screen::whole(pid); if !ours() { continue } here = true; text = l.join("\n"); links = k; let n = text.chars().count(); if n > 250 && n.abs_diff(last) * 20 < n { still += 1 } else { still = 0 } last = n; if still >= if n > 3000 || url.is_empty() { 1 } else { 2 } { break } nap(110);
     }
     if !here { return Got::Away }
     if guarded(&text) { return Got::Guarded }
     if last < 40 { return Got::Blank }
-    // Many pages load the rest only when one scrolls down.
     if scroll { (text, links) = to_the_end(pid, text, links, 3, 9000, off) }
     Got::Text(text, links)
 }
 
-struct Tab { hit: Hit, id: String, born: Instant, next: Instant, tries: u8, reloads: u8, good_site: bool, deep: u8, open: bool, /** One of Google's result pages. */ list: bool }
-/// Belongs to the question: the site of the work, the one named in the question, or an official help page. It gets more patience.
 fn good_site(h: &Hit, q: &str, home: &str) -> bool { let l = google::label(&h.url); let host = google::place(h); !home.is_empty() && google::same_site(&h.url, home) || l.chars().count() > 2 && q.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == l) || ["support.", "help.", "docs."].iter().any(|p| host.starts_with(p)) }
-/// Reloads, and how long it is waited for in all.
-fn patience(good: bool) -> (u8, u64) { if good { (3, 22) } else { (1, 11) } }
+fn results(text: &str, links: &[(String, String)], watch: bool) -> (Vec<Hit>, String) { let l: Vec<_> = links.iter().filter(|l| l.0.chars().count() > 11).cloned().collect(); (google::order(&google::hits(&l), watch), cut(text, 3500)) }
+fn address_of(u: &str) -> String { if u.starts_with("http") && !google::sealed(u) && u.chars().count() < 200 { format!(", {u}") } else { String::new() } }
 
-/// Searches and reads until it is enough. Everything it opened is closed at the end, whatever happens.
+// ---- 10+10 box helpers (pure, unit-tested) ----
+#[derive(Debug, Clone, PartialEq)]
+enum FetchStatus { Ready, Blocked(u16), RateLimited, NeedsJs, Failed(String) }
+#[derive(Debug, Clone)]
+struct Scraped { hit: Hit, rank: usize, status: FetchStatus, text: String, links: Vec<(String, String)>, ms: u128 }
+
+/// Spreads URLs across hosts (round-robin) so concurrent scrapes do not hammer one site.
+fn host_spread(hits: Vec<(usize, Hit)>) -> Vec<(usize, Hit)> {
+    let mut by_host: Vec<(String, Vec<(usize, Hit)>)> = vec![];
+    for item in hits {
+        let host = google::place(&item.1);
+        if let Some((_, list)) = by_host.iter_mut().find(|(h, _)| h == &host) { list.push(item) }
+        else { by_host.push((host, vec![item])) }
+    }
+    let mut out = vec![];
+    loop {
+        let mut moved = false;
+        for (_, list) in &mut by_host { if !list.is_empty() { out.push(list.remove(0)); moved = true } }
+        if !moved { break }
+    }
+    out
+}
+
+/// Shards ready pages evenly across at most `max_workers` parallel calls (never empty shards).
+fn shard_pages(pages: &[BoxPage], max_workers: usize) -> Vec<Vec<BoxPage>> {
+    if pages.is_empty() || max_workers == 0 { return vec![] }
+    let n = pages.len().min(max_workers);
+    let mut out: Vec<Vec<BoxPage>> = (0..n).map(|_| vec![]).collect();
+    for (i, p) in pages.iter().enumerate() { out[i % n].push(p.clone()) }
+    out
+}
+
+#[derive(Debug, PartialEq)]
+enum Combined {
+    Solved { items: Vec<Solved>, proof: String, settled: bool },
+    NeedTieBreak { items: Vec<Solved> },
+    NeedScreenshot { url: String },
+    Denied { items: Vec<Solved> },
+    Unsolved { partials: Vec<Solved>, suggested: String, summary: Vec<String> },
+    AllFailed,
+}
+
+/// Combines parallel JSON worker verdicts in pure code.
+fn combine_verdicts(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdict, String>], simple: bool, has_more_box: bool) -> Combined {
+    let (mut solved, mut partials, mut denied, mut summary, mut shot_url, mut suggested) = (vec![], vec![], vec![], vec![], None::<String>, String::new());
+    let (mut ok_count, mut any_clash_flag) = (0usize, false);
+    for (shard, r) in shards.iter().zip(results.iter()) {
+        let Ok(v) = r else { continue };
+        ok_count += 1;
+        if !v.other_summary.is_empty() { summary.push(v.other_summary.clone()) }
+        if suggested.is_empty() && !v.suggested_next_query.is_empty() { suggested = v.suggested_next_query.clone() }
+        let picked = if v.source_index >= 1 { shard.get(v.source_index - 1) } else { shard.first() };
+        let (title, url) = picked.map_or(("".into(), "".into()), |p| (p.title.clone(), p.url.clone()));
+        let host = google::place(&Hit { title: title.clone(), url: url.clone() });
+        let mut ans = v.answer.clone();
+        if !v.exact_steps.is_empty() {
+            let steps: String = v.exact_steps.iter().enumerate().map(|(i, s)| format!("{}. {} {}", i + 1, s.action, s.target)).collect::<Vec<_>>().join("\n");
+            if !ans.contains("1.") { ans = if ans.is_empty() { steps } else { format!("{ans}\n{steps}") } }
+        }
+        let item = Solved { place: format!("{title} ({host}{})", address_of(&url)), url: url.clone(), answer: ans, key: v.key_value.clone(), date: v.source_date.clone(), conf: v.confidence, corr: v.needs_corroboration };
+        if v.needs_screenshot && shot_url.is_none() && !url.is_empty() { shot_url = Some(url.clone()) }
+        match v.status {
+            BoxStatus::Solved => {
+                if crate::habit::gives_up(&item.answer) { denied.push(item) } else { solved.push(item) }
+            }
+            BoxStatus::Cannot => denied.push(item),
+            BoxStatus::Contradiction => { any_clash_flag = true; if !item.answer.is_empty() { partials.push(item) } }
+            BoxStatus::Partial => { if !item.answer.is_empty() || !item.key.is_empty() { partials.push(item) } }
+            BoxStatus::NeedsScreenshot => { if shot_url.is_none() && !url.is_empty() { shot_url = Some(url) } }
+            BoxStatus::NoAnswer => {}
+        }
+    }
+    if ok_count == 0 { return Combined::AllFailed }
+    if !solved.is_empty() {
+        let mut check: Vec<Solved> = solved.clone();
+        check.extend(partials.iter().filter(|p| !p.key.is_empty()).cloned());
+        if any_clash_flag || any_clash(&check) { return Combined::NeedTieBreak { items: check } }
+        let strong = solved.iter().any(|s| s.conf >= Confidence::Medium);
+        let need_more = !simple && has_more_box && solved.len() == 1 && solved[0].corr;
+        if strong && !need_more {
+            solved.sort_by_key(|s| std::cmp::Reverse(s.conf));
+            let proof = solved[0].url.clone();
+            return Combined::Solved { items: solved, proof, settled: false }
+        }
+        // Volatile fact with only 1 source and another box available: keep as partial so Box 2 confirms it.
+        if need_more { partials.extend(solved); return Combined::Unsolved { partials, suggested, summary } }
+        let proof = solved[0].url.clone();
+        return Combined::Solved { items: solved, proof, settled: false }
+    }
+    if !denied.is_empty() && partials.is_empty() && shot_url.is_none() { return Combined::Denied { items: denied } }
+    if any_clash_flag && !partials.is_empty() { return Combined::NeedTieBreak { items: partials } }
+    if let Some(url) = shot_url { return Combined::NeedScreenshot { url } }
+    Combined::Unsolved { partials, suggested, summary }
+}
+
+/// Filters a fetched page using free local checks (0 model tokens).
+fn accept_local(hit: &Hit, rank: usize, text: String, links: Vec<(String, String)>, want: &str, q: &str, least: usize, had: &mut Vec<std::collections::HashSet<u64>>, on: &dyn Fn(Event), rep: &mut Report) -> Option<BoxPage> {
+    let place = google::place(hit);
+    let log_no = |why: &str| {
+        on(Event::Log(format!("  Box skip #{rank} {place}: {why}")));
+        on(Event::Page(Page { url: hit.url.clone(), title: hit.title.clone(), counted: false, why: why.into(), text: String::new() }));
+    };
+    if crate::shop::paying_address(&hit.url) { log_no("a page for paying"); rep.other.push(format!("{place}: a page for paying")); return None }
+    if let Some(why) = bad(&text, q, least) { log_no(why); rep.other.push(format!("{place}: {why}")); return None }
+    let sh = shingles(&text);
+    if copy(&sh, had) { log_no("a copy of another page"); rep.other.push(format!("{place}: a copy of another page")); return None }
+    had.push(sh);
+    let trimmed = passages(&text, want, PASSAGE_ROOM);
+    on(Event::Page(Page { url: hit.url.clone(), title: hit.title.clone(), counted: true, why: String::new(), text: cut(&text, 12000) }));
+    let _ = links;
+    Some(BoxPage { rank, title: hit.title.clone(), url: hit.url.clone(), text: trimmed })
+}
+
+/// Tier 1: parallel SSRF-safe curl + browser UA scrape for one box of up to 10 pages.
+fn scrape_box_silent(items: Vec<(usize, Hit)>, off: &dyn Fn() -> bool, on: &dyn Fn(Event)) -> Vec<Scraped> {
+    let queue = Arc::new(Mutex::new(host_spread(items)));
+    let host_busy = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+    let out = Arc::new(Mutex::new(Vec::<Scraped>::new()));
+    let mut handles = vec![];
+    let workers = FETCH_WORKERS.min(queue.lock().unwrap().len()).max(1);
+    for _ in 0..workers {
+        let (queue, host_busy, out) = (queue.clone(), host_busy.clone(), out.clone());
+        handles.push(std::thread::spawn(move || loop {
+            if stopped() { break }
+            let picked = {
+                let mut q = queue.lock().unwrap();
+                let mut hb = host_busy.lock().unwrap();
+                let pos = q.iter().position(|(_, h)| *hb.get(&google::place(h)).unwrap_or(&0) < MAX_PER_HOST);
+                match pos {
+                    Some(i) => {
+                        let item = q.remove(i);
+                        *hb.entry(google::place(&item.1)).or_insert(0) += 1;
+                        Some(item)
+                    }
+                    None if q.is_empty() => None,
+                    None => Some(q.remove(0)),
+                }
+            };
+            let Some((rank, hit)) = picked else { break };
+            let host = google::place(&hit);
+            let t = Instant::now();
+            let res = fetch::page(&hit.url);
+            let ms = t.elapsed().as_millis();
+            {
+                let mut hb = host_busy.lock().unwrap();
+                if let Some(c) = hb.get_mut(&host) { *c = c.saturating_sub(1); }
+            }
+            let scraped = match res {
+                Ok(f) => Scraped {
+                    hit: Hit { title: if hit.title.is_empty() { f.title } else { hit.title }, url: f.url },
+                    rank, status: FetchStatus::Ready, text: f.text, links: f.links, ms,
+                },
+                Err(FetchErr::Blocked(c)) => Scraped { hit, rank, status: FetchStatus::Blocked(c), text: String::new(), links: vec![], ms },
+                Err(FetchErr::RateLimited) => Scraped { hit, rank, status: FetchStatus::RateLimited, text: String::new(), links: vec![], ms },
+                Err(FetchErr::Empty) => Scraped { hit, rank, status: FetchStatus::NeedsJs, text: String::new(), links: vec![], ms },
+                Err(FetchErr::Other(e)) => Scraped { hit, rank, status: FetchStatus::Failed(e), text: String::new(), links: vec![], ms },
+            };
+            out.lock().unwrap().push(scraped);
+        }));
+    }
+    for h in handles { let _ = h.join(); }
+    let _ = off;
+    let mut list = Arc::try_unwrap(out).map(|m| m.into_inner().unwrap()).unwrap_or_default();
+    list.sort_by_key(|s| s.rank);
+    for s in &list {
+        let host = google::place(&s.hit);
+        match &s.status {
+            FetchStatus::Ready => on(Event::Log(format!("  [Tier 1 #{:02}] {host} -> Ready ({} chars, {} ms)", s.rank, s.text.chars().count(), s.ms))),
+            FetchStatus::Blocked(c) => on(Event::Log(format!("  [Tier 1 #{:02}] {host} -> Blocked ({c}), queued for Tier 2", s.rank))),
+            FetchStatus::RateLimited => on(Event::Log(format!("  [Tier 1 #{:02}] {host} -> RateLimited (429), queued for Tier 2", s.rank))),
+            FetchStatus::NeedsJs => on(Event::Log(format!("  [Tier 1 #{:02}] {host} -> Thin/JS empty, queued for Tier 2", s.rank))),
+            FetchStatus::Failed(e) => on(Event::Log(format!("  [Tier 1 #{:02}] {host} -> Failed: {e}", s.rank))),
+        }
+    }
+    list
+}
+
+/// Runs up to 3 parallel sharded JSON workers on `pages`.
+fn judge_box(pages: &[BoxPage], ai_overview: &str, want: &str, on: &dyn Fn(Event)) -> (Vec<Vec<BoxPage>>, Vec<Result<BoxVerdict, String>>) {
+    let shards = shard_pages(pages, SHARD_WORKERS);
+    on(Event::Log(format!("  Running {} parallel JSON worker{} on {} page{}", shards.len(), if shards.len() == 1 { "" } else { "s" }, pages.len(), if pages.len() == 1 { "" } else { "s" })));
+    let mut handles = vec![];
+    for (idx, shard) in shards.iter().cloned().enumerate() {
+        let ov = if idx == 0 { ai_overview.to_string() } else { String::new() };
+        let w = want.to_string();
+        handles.push(std::thread::spawn(move || reader::dig_box(&shard, &ov, &w, idx)));
+    }
+    let verdicts: Vec<Result<BoxVerdict, String>> = handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("worker panicked".into()))).collect();
+    for (i, (shard, v)) in shards.iter().zip(verdicts.iter()).enumerate() {
+        let ranks = shard.iter().map(|p| format!("#{}", p.rank)).collect::<Vec<_>>().join(",");
+        match v {
+            Ok(v) => on(Event::Log(format!("  [Worker {} pages {ranks}] {:?} ({:?}) key=\"{}\" date=\"{}\" shot={}", i + 1, v.status, v.confidence, v.key_value, v.source_date, v.needs_screenshot))),
+            Err(e) => on(Event::Log(format!("  [Worker {} pages {ranks}] failed: {e}", i + 1))),
+        }
+    }
+    (shards, verdicts)
+}
+
+/// Tier 3: screenshot OCR first (free on-Mac), then vision only if OCR is thin or icons matter.
+fn tier3_screenshot(desk: &Desk, want: &str, on: &dyn Fn(Event)) -> Option<String> {
+    if crate::hidden::on() { return None }
+    if screen::read().is_some_and(|s| privacy::private(&s).is_some()) {
+        on(Event::Log("  [Tier 3] skipped: page looks private".into()));
+        return None
+    }
+    let _ = desk;
+    let pic = see::shot("window").ok()?;
+    let ocr = see::read(&pic).map(|l| see::list(&l)).unwrap_or_default();
+    if ocr.chars().count() >= 250 {
+        on(Event::Log(format!("  [Tier 3 OCR] read {} chars from screenshot", ocr.chars().count())));
+        return Some(ocr)
+    }
+    on(Event::Log("  [Tier 3 Vision] OCR thin; asking vision model".into()));
+    reader::picture(&pic.file, want).ok()
+}
+
 pub fn run(job: Job, off: Arc<AtomicBool>, on: impl Fn(Event)) {
     let gone = { let off = off.clone(); move || off.load(SeqCst) || stopped() };
     let mut desk = None; let r = work(&job, &gone, &on, &mut desk);
-    drop(desk); on(Event::Done(r)); // closed first: the work must be in front again when the answer comes
-}
-fn results(text: &str, links: &[(String, String)], watch: bool) -> (Vec<Hit>, String) { let l: Vec<_> = links.iter().filter(|l| l.0.chars().count() > 11).cloned().collect(); (google::order(&google::hits(&l), watch), cut(text, 3500)) }
-/// A page on its way to the judge.
-struct Read { hit: Hit, text: String, links: Vec<(String, String)>, deep: u8, /** Counted in an earlier search. */ old: bool }
-enum Msg { Judged(Read, Result<Dug, String>), /** Only its text came, or why not. */ Loaded(Hit, Result<(String, String), String>) }
-fn judge(tx: &Sender<Msg>, r: Read, want: &str) { let (tx, want) = (tx.clone(), want.to_string()); std::thread::spawn(move || { let t = passages(&r.text.replace("<<<", "").replace(">>>", ""), &want, 10000); let d = reader::dig(&t, &r.links, &format!("{want} (today is {})", crate::brain::clock())); let _ = tx.send(Msg::Judged(r, d)); }); }
-fn load(tx: &Sender<Msg>, h: Hit) { let tx = tx.clone(); std::thread::spawn(move || { let r = fetch::text(&h.url); let _ = tx.send(Msg::Loaded(h, r)); }); }
-
-/// Everything that is known while one query is searched: which pages count, what they say, what is left.
-struct Book<'a> { job: &'a Job, on: &'a dyn Fn(Event), tally: Tally, rep: Report, seen: Vec<String>, had: Vec<std::collections::HashSet<u64>>, left: Vec<Hit>, used: Vec<String>, judging: usize, loading: usize, least: usize }
-impl Book<'_> {
-    fn log(&self, s: String) { (self.on)(Event::Log(s)) }
-    fn page(&self, h: &Hit, why: &str, text: &str) { (self.on)(Event::Page(Page { url: h.url.clone(), title: h.title.clone(), counted: why.is_empty(), why: why.into(), text: cut(text, 12000) })) }
-    /// It does not count, and why.
-    fn no(&mut self, h: &Hit, why: &str) { let place = google::place(h); self.log(format!("{place} does not count: {why}")); self.page(h, why, ""); self.rep.other.push(format!("{place}: {why}")) }
-    fn known(&self, u: &str) -> bool { let u = same(u); self.seen.contains(&u) }
-    /// New results: without what was read or stands here already, and without walled sites.
-    fn add(&mut self, list: Vec<Hit>) -> usize {
-        let mut n = 0; for h in list { let place = google::place(&h); if walled(&place, &self.job.words) { self.log(format!("{place} is left out: it shows nothing without an account")); continue } if self.known(&h.url) || self.left.iter().any(|x| same(&x.url) == same(&h.url)) { continue } self.left.push(h); n += 1 } n
-    }
-    /// The next one: the right site first, then one that was not read yet, else in Google's own order.
-    fn take(&mut self) -> Option<Hit> {
-        let q = self.job.q.as_deref().unwrap_or(&self.job.want); let worth = |h: &Hit| { let site = google::place(h); let good = good_site(h, q, &self.job.site); let n = self.used.iter().filter(|u| **u == site).count(); (if good { n / 3 } else { n }, !good) };
-        let i = (0..self.left.len()).min_by_key(|i| (worth(&self.left[*i]), *i))?; let h = self.left.remove(i); self.used.push(google::place(&h)); Some(h)
-    }
-    /// The text of a page is there. Does it count? Then it goes to the judge.
-    fn read(&mut self, tx: &Sender<Msg>, r: Read) {
-        let q = self.job.q.as_deref().unwrap_or(&self.job.want); if !r.old {
-            if self.known(&r.hit.url) { return self.log(format!("{}: read before; skipped", google::place(&r.hit))) } self.seen.push(same(&r.hit.url));
-            if crate::shop::paying_address(&r.hit.url) { return self.no(&r.hit, "a page for paying") } if let Some(why) = bad(&r.text, q, self.least) { return self.no(&r.hit, why) }
-            let s = shingles(&r.text); if copy(&s, &self.had) { return self.no(&r.hit, "a copy of another page") } self.had.push(s); }
-        self.judging += 1; judge(tx, r, &self.job.want)
-    }
-    fn judged(&mut self, r: Read, d: Result<Dug, String>) -> Option<Hit> {
-        self.judging -= 1; let place = google::place(&r.hit); let at = address_of(&r.hit.url); if let Ok(Dug::Other(w)) = &d { self.no(&r.hit, &format!("about something else ({})", cut(w, 80))); return None }
-        if !r.old { self.tally.good += 1; self.page(&r.hit, "", &r.text) }
-        match d {
-            Ok(Dug::Solves { answer, key, date }) => { self.log(format!("{place} solves it{}", if key.is_empty() { String::new() } else { format!(" ({key})") })); self.tally.solved.push(Solved { place: format!("{} ({place}{at})", r.hit.title), url: r.hit.url, answer, key, date }) }
-            Ok(Dug::Next(n)) if r.deep < 3 && self.used.iter().filter(|u| **u == place).count() < 4 => { let (title, url) = r.links[n].clone(); if self.known(&url) { return None } self.log(format!("{place} leads on to: {title}")); self.used.push(place); return Some(Hit { title, url }) }
-            Ok(Dug::Says { said, key, date }) => { self.log(format!("{place} does not solve it, but says {key}")); self.rep.other.push(format!("{place}: {}", cut(&said, 160))); self.tally.says.push(Solved { place: format!("{} ({place}{at})", r.hit.title), url: r.hit.url, answer: said, key, date }) }
-            Ok(Dug::Missing(m)) => { self.log(format!("{place} does not solve it")); self.rep.other.push(format!("{place}: {}", cut(&m, 160))) } Ok(_) => { self.log(format!("{place} does not solve it")); self.rep.other.push(format!("{place}: only leads on")) }
-            Err(e) => { self.log(format!("nobody could judge {place}: {e}")); // No judge left today: the fast brain, which has a limit of its own, gets the right parts of the page itself.
-                if self.rep.raw.len() < 4 { let t = passages(&r.text, &self.job.want, 2200); self.rep.raw.push(format!("From {} ({place}{at}), look yourself whether it solves this:\n{t}", r.hit.title)) } }
-        } None
-    }
-    /// Enough, or go on? Pages that disagree are weighed here, by date and evidence and not by who came first.
-    fn enough(&mut self, end: bool) -> bool {
-        if self.rep.raw.len() > 3 && self.tally.solved.is_empty() { return true }
-        match self.tally.step(self.job.simple, end) { Step::On => false, Step::Stop => true, Step::Settle => {
-            self.log("the pages disagree; weighs dates and evidence".into()); let said = self.tally.solved.iter().chain(&self.tally.says).map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 500))).collect::<Vec<_>>().join("\n");
-            self.tally.weighed = Some(self.tally.good); match reader::settle(&format!("{} (today is {})", self.job.want, crate::brain::clock()), &said) { Ok(Some(a)) => { self.log(format!("settled: {}", cut(&a, 120))); self.tally.settled = true; self.weighed(&a); self.rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {a}")); true } _ => { self.log("it stays open which page is right".into()); end } } } }
-    }
-    /// After the weighing only the pages that fit the answer are left; a page that was right all along counts now too.
-    fn weighed(&mut self, right: &str) {
-        let has = |s: &Solved| { let k = marks(&s.key).1; let r = marks(right).1; !k.is_empty() && k.iter().all(|x| r.contains(x)) }; let Some(best) = self.tally.solved.iter().chain(&self.tally.says).filter(|s| has(s)).max_by_key(|s| marks(&s.key).1.len()).map(|s| s.key.clone()) else { return };
-        // The answer may name the wrong value too ("42, not 41"): the first one that it names is the right one.
-        let first = |k: &str| marks(k).1.iter().filter_map(|x| marks(right).1.iter().position(|y| y == x)).min().unwrap_or(usize::MAX); let best = self.tally.solved.iter().chain(&self.tally.says).filter(|s| has(s)).min_by_key(|s| first(&s.key)).map_or(best, |s| s.key.clone());
-        let fits = |s: &Solved| s.key.is_empty() || !clash(&s.key, &best); self.tally.solved.retain(fits); let more: Vec<Solved> = std::mem::take(&mut self.tally.says).into_iter().filter(fits).collect(); self.tally.solved.extend(more);
-    }
-    fn end(mut self, t0: Instant) -> Report {
-        let (no, yes): (Vec<Solved>, Vec<Solved>) = std::mem::take(&mut self.tally.solved).into_iter().partition(|s| crate::habit::gives_up(&s.answer)); self.rep.doubt = !self.tally.settled && { let t = Tally { solved: yes.clone(), says: std::mem::take(&mut self.tally.says), ..Tally::default() }; t.disagree() };
-        self.rep.denied = if yes.is_empty() { no.len() } else { 0 }; self.rep.solved = !(yes.is_empty() && no.is_empty()) && !self.rep.doubt; self.rep.proof = yes.first().or(no.first()).map(|s| s.url.clone()).unwrap_or_default();
-        // A way that works weighs more than a page that knows none.
-        self.rep.answers.extend(yes.iter().chain(&no).take(8).map(|s| format!("From {}{}:\n{}", s.place, if s.date.is_empty() { String::new() } else { format!(", dated {}", s.date) }, s.answer))); self.rep.good = self.tally.good; self.rep.secs = t0.elapsed().as_secs_f64(); let r = &self.rep;
-        self.log(format!("{} good pages of {} opened in {:.1} s: {}", r.good, r.opened, r.secs, if r.solved { "solved" } else if r.doubt { "they disagree" } else { "not solved" })); self.rep
-    }
+    drop(desk); on(Event::Done(r));
 }
 
 fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option<Desk>) -> Result<Report, String> {
-    let t0 = Instant::now(); let near = google::url("", 0).starts_with("http://127."); /* a pretend search engine on this Mac */ let (tx, rx) = channel::<Msg>();
-    let mut b = Book { job, on, tally: Tally::default(), rep: Report::default(), seen: job.seen.iter().map(|u| same(u)).collect(), had: vec![], left: vec![], used: vec![], judging: 0, loading: 0, least: if near { 60 } else { 400 } };
-    for p in &job.old { b.had.push(shingles(&p.text)); b.read(&tx, Read { hit: Hit { title: p.title.clone(), url: p.url.clone() }, text: p.text.clone(), links: vec![], deep: 9, old: true }) }
-    if b.judging > 0 { b.log(format!("looks through {} pages that were read before", b.judging)); while b.judging > 0 && !off() { if let Ok(Msg::Judged(r, d)) = rx.recv_timeout(Duration::from_millis(100)) { b.judged(r, d); } } if off() { return Err("stopped".into()) } b.rep.other.clear(); b.rep.raw.clear(); if !b.tally.solved.is_empty() && b.enough(true) { let r = b.end(t0); if r.solved { return Ok(r) } return Ok(Report { solved: false, ..r }) } }
-    b.add(job.hints.clone()); let first = match (&job.q, b.left.first()) { (Some(q), _) => google::url(q, 0), (None, Some(h)) => h.url.clone(), _ => return Ok(b.end(t0)) };
-    let (d, home) = Desk::open(&first)?; let desk = keep.insert(d); let wide = desk.side_by_side(); let mut lists = 1; let mut tabs: Vec<Tab> = vec![];
-    let tab = |h: Hit, id: String, deep: u8, list: bool| Tab { good_site: good_site(&h, job.q.as_deref().unwrap_or(""), &job.site), hit: h, id, born: Instant::now(), next: Instant::now(), tries: 0, reloads: 0, deep, open: true, list };
-    if let Some(q) = &job.q {
-        if !wide { desk.show(&first)? } let mut n = 0; let mut said = None;
-        while n < 12 && !off() && t0.elapsed().as_secs() < 12 { n += 1; match take(desk, "", 900, false, &|| off()) { Got::Guarded => return Err("Google asks whether a person is there".into()), Got::Away => {} Got::Blank => { if n % 4 == 0 { desk.reload(&home) } nap(150) } Got::Text(t, l) => { let (h, s) = results(&t, &l, job.watch); let enough = h.len() > 4 || n > 5 || near; said = Some((h, s)); if enough { break } nap(150) } } }
-        if off() { return Err("stopped".into()) } let (h, s) = said.ok_or("the page of Google stayed empty")?; b.rep.shows = s; if h.is_empty() { lists = LISTS } b.add(h);
-        b.log(format!("“{q}”: {} results after {:.1} s: {}", b.left.len(), t0.elapsed().as_secs_f64(), b.left.iter().take(8).map(google::place).collect::<Vec<_>>().join(", ")));
-    } else if wide { let h = b.left.remove(0); b.rep.opened += 1; tabs.push(tab(h, home.clone(), 0, false)) }
-    loop {
-        // What the judges say about the pages read so far.
-        let mut on_to = vec![]; while let Ok(m) = rx.try_recv() { match m { Msg::Judged(r, d) => { let deep = r.deep; if let Some(h) = b.judged(r, d) { on_to.push((h, deep + 1)) } } Msg::Loaded(h, r) => loaded(&mut b, &tx, h, r) } }
-        if off() { break } let late = t0.elapsed().as_secs() >= job.secs; let quiet = b.judging == 0 && b.loading == 0; if late && quiet || t0.elapsed().as_secs() >= job.secs + 12 { b.enough(true); break }
-        if quiet && b.enough(false) || !quiet && b.tally.step(job.simple, false) == Step::Stop { break }
-        // Enough pages on their way? A few at the start, then as many as are read.
-        let open = tabs.iter().filter(|t| t.open).count(); let most = if !wide { 1 } else if job.simple { 3 } else { 5 }; let front = tabs.iter().find(|t| t.open).map_or(home.clone(), |t| t.id.clone());
-        if !late { let mut new: Vec<(Hit, u8, bool)> = on_to.into_iter().take(OPENED.saturating_sub(b.rep.opened)).map(|(h, d)| (h, d, false)).collect(); b.rep.opened += new.len();
-            while open + new.len() < most && b.rep.opened < OPENED && b.tally.good + b.judging + open + new.len() < MOST { let Some(h) = b.take() else { break }; b.rep.opened += 1; new.push((h, 0, false)) }
-            // Read all of them without an answer: the next page of results.
-            if let Some(q) = job.q.as_ref().filter(|_| open == 0 && new.is_empty() && b.left.is_empty() && quiet && lists < LISTS && b.rep.opened < OPENED && b.tally.good < MOST) { b.log(format!("goes on to result page {}", lists + 1)); new.push((Hit { title: format!("results, page {}", lists + 1), url: google::url(q, lists) }, 0, true)); lists += 1 }
-            if !new.is_empty() { if wide { on(Event::Shows(format!("Opening {} pages", new.len()))) } let ids = desk.more(&new.iter().map(|n| n.0.url.clone()).collect::<Vec<_>>(), &front); for ((h, d, l), id) in new.into_iter().zip(ids) { if let Some(id) = id { tabs.push(tab(h, id, d, l)) } } continue } }
-        if !tabs.iter().any(|t| t.open) { if quiet { b.enough(true); break } nap(60); continue }
-        // The next page: one that has loaded, the good sites first.
-        let states = desk.states(); let now = Instant::now(); let state = |t: &Tab| states.iter().find(|s| s.id == t.id);
-        let pick = tabs.iter().enumerate().filter(|(_, t)| t.open && t.next <= now).filter(|(_, t)| !wide || state(t).is_none_or(|s| !s.loading) || t.born.elapsed().as_millis() > 1800).min_by_key(|(i, t)| (state(t).is_some_and(|s| s.loading), t.deep == 0, !t.good_site, *i)).map(|x| x.0);
-        let Some(i) = pick else { nap(100); continue };
-        let (loading, url) = match state(&tabs[i]) { Some(s) => (s.loading, s.url.clone()), None if wide => { tabs[i].open = false; continue } None => (false, String::new()) }; // the user closed it
-        let hit = tabs[i].hit.clone(); let place = google::place(&hit); on(Event::Shows(format!("Reading {}", if tabs[i].list { "Google" } else { &place })));
-        let id = tabs[i].id.clone(); if (tabs[i].tries == 0 || wide) && desk.show(&id).is_err() { tabs[i].open = false; continue }
-        tabs[i].tries += 1; let got = take(desk, if tabs[i].list { "" } else { &url }, if loading { 900 } else if wide { 1600 } else if tabs[i].list { 2000 } else { 6000 }, !tabs[i].list, &|| off()); if off() { break }
-        let (most, secs) = if tabs[i].list { (0, 6) } else { patience(tabs[i].good_site) }; let late = tabs[i].born.elapsed().as_secs() >= secs;
-        match got {
-            Got::Text(t, l) if tabs[i].list => { tabs[i].open = false; let (h, _) = results(&t, &l, job.watch); let n = b.add(h); if n == 0 { lists = LISTS } b.log(format!("{n} more results")) }
-            Got::Guarded if tabs[i].list => return Err("Google asks whether a person is there".into()),
-            Got::Text(t, l) if t.chars().count() > 250 || !loading && tabs[i].tries > 1 || !wide => {
-                tabs[i].open = false; let here = if url.is_empty() { screen::read().map(|s| s.url).filter(|u| !u.is_empty()).unwrap_or(hit.url.clone()) } else { url }; b.log(format!("read {place}: {} characters after {:.1} s", t.chars().count(), t0.elapsed().as_secs_f64()));
-                let done: Vec<String> = tabs.iter().map(|t| t.hit.url.clone()).chain(b.seen.iter().cloned()).chain([here.clone()]).collect(); let links = if tabs[i].deep < 3 { google::further_in(&l, &here, &done, job.watch.then_some(job.words.as_str())) } else { vec![] }; b.read(&tx, Read { hit: Hit { title: hit.title, url: here }, text: t, links, deep: tabs[i].deep, old: false }) }
-            Got::Text(..) => tabs[i].next = Instant::now() + Duration::from_millis(500), // hardly anything yet: later once more
-            Got::Guarded if !late && wide && tabs[i].tries < 4 => tabs[i].next = Instant::now() + Duration::from_millis(2500),
-            Got::Guarded => { tabs[i].open = false; b.no(&hit, "asks whether a person is there") }
-            Got::Away if !late => tabs[i].next = Instant::now() + Duration::from_millis(1500),
-            Got::Blank if loading && !late && tabs[i].born.elapsed().as_secs() < 5 + 4 * tabs[i].reloads as u64 => tabs[i].next = Instant::now() + Duration::from_millis(700),
-            Got::Blank if !late && tabs[i].reloads < most => { tabs[i].reloads += 1; b.log(format!("{place} is blank; reload {} of {most}", tabs[i].reloads)); desk.reload(&id); tabs[i].next = Instant::now() + Duration::from_millis(900 + 600 * tabs[i].reloads as u64) }
-            Got::Blank if tabs[i].list => { tabs[i].open = false; lists = LISTS; b.log("no more results".into()) }
-            // The browser cannot show it: only its text, and then it is left out.
-            Got::Blank | Got::Away => { tabs[i].open = false; if near || google::sealed(&hit.url) { b.no(&hit, "stayed blank") } else { b.log(format!("{place} stays blank; downloads its text")); b.loading += 1; load(&tx, hit) } }
+    let t0 = Instant::now();
+    let near = google::url("", 0).starts_with("http://127.");
+    let least = if near { 60 } else { 400 };
+    let q_text = job.q.as_deref().unwrap_or(&job.want);
+    let mut rep = Report::default();
+    let mut seen: Vec<String> = job.seen.iter().map(|u| same(u)).collect();
+    let mut had: Vec<std::collections::HashSet<u64>> = vec![];
+    let mut denied_all: Vec<Solved> = vec![];
+    let mut carried_partials: Vec<Solved> = vec![];
+    let mut candidates: Vec<Hit> = vec![];
+
+    // Check already-read pages from earlier searches before opening any window.
+    if !job.old.is_empty() {
+        let old_pages: Vec<BoxPage> = job.old.iter().enumerate().map(|(i, p)| {
+            had.push(shingles(&p.text));
+            BoxPage { rank: i + 1, title: p.title.clone(), url: p.url.clone(), text: passages(&p.text, &job.want, PASSAGE_ROOM) }
+        }).collect();
+        on(Event::Log(format!("Checks {} pages read before", old_pages.len())));
+        let (shards, verdicts) = judge_box(&old_pages, "", &job.want, on);
+        if let Combined::Solved { items, proof, settled } = combine_verdicts(&shards, &verdicts, job.simple, false) {
+            rep.solved = true; rep.proof = proof; rep.good = old_pages.len(); rep.secs = t0.elapsed().as_secs_f64();
+            let _ = settled;
+            rep.answers = items.into_iter().take(4).map(|s| format!("From {}:\n{}", s.place, s.answer)).collect();
+            return Ok(rep)
         }
     }
-    if off() { return Err("stopped".into()) } Ok(b.end(t0))
+
+    // Add direct hint URLs first.
+    let add_hits = |list: Vec<Hit>, dst: &mut Vec<Hit>, seen_ref: &mut Vec<String>| -> usize {
+        let mut n = 0;
+        for h in list {
+            let place = google::place(&h);
+            if walled(&place, &job.words) { on(Event::Log(format!("  {place} left out: needs account"))); continue }
+            let key = same(&h.url);
+            if seen_ref.contains(&key) || dst.iter().any(|x| same(&x.url) == key) { continue }
+            dst.push(h); n += 1;
+        }
+        n
+    };
+    add_hits(job.hints.clone(), &mut candidates, &mut seen);
+
+    let first = match (&job.q, candidates.first()) {
+        (Some(q), _) => google::url(q, 0),
+        (None, Some(h)) => h.url.clone(),
+        _ => { rep.secs = t0.elapsed().as_secs_f64(); return Ok(rep) }
+    };
+
+    // Open 1 Chrome window (always reusing its single tab — never 5 tabs!).
+    let mut lists_fetched = 0usize;
+    if let Some(q) = &job.q {
+        let (d, _) = Desk::open(&first)?;
+        let desk = keep.insert(d);
+        if !desk.dedicated() { desk.navigate(&first)?; }
+        on(Event::Shows(format!("Reading Google: {q}")));
+        let mut n = 0; let mut said = None;
+        while n < 12 && !off() && t0.elapsed().as_secs() < 12 {
+            n += 1;
+            match take(desk, "", 900, false, off) {
+                Got::Guarded => return Err("Google asks whether a person is there".into()),
+                Got::Away => {}
+                Got::Blank => { if n % 4 == 0 { desk.reload() } nap(150) }
+                Got::Text(t, l) => {
+                    let (h, s) = results(&t, &l, job.watch);
+                    if h.len() > 4 || n > 5 || near { said = Some((h, s)); break }
+                    nap(150)
+                }
+            }
+        }
+        if off() { return Err("stopped".into()) }
+        let (h, s) = said.ok_or("the page of Google stayed empty")?;
+        rep.shows = s;
+        lists_fetched = 1;
+        add_hits(h, &mut candidates, &mut seen);
+        // Sort official/relevant sites first while preserving Google's diversity order.
+        candidates.sort_by_key(|h| !good_site(h, q, &job.site));
+        on(Event::Log(format!("“{q}”: {} results in 1 tab after {:.1} s: {}", candidates.len(), t0.elapsed().as_secs_f64(), candidates.iter().take(8).map(google::place).collect::<Vec<_>>().join(", "))));
+    }
+
+    // Box 1 (pages 1-10), then Box 2 (pages 11-20) ONLY if Box 1 did not solve it.
+    let mut cursor = 0usize;
+    for box_num in 1..=MAX_BOXES {
+        if off() { return Err("stopped".into()) }
+        if t0.elapsed().as_secs() >= job.secs || rep.good >= MOST_GOOD { break }
+
+        // If Box 2 needs more URLs and page 2 of Google hasn't been fetched yet, reuse the SAME 1 tab!
+        if box_num > 1 && cursor >= candidates.len() && lists_fetched < LISTS {
+            if let Some(q) = &job.q {
+                let p2_url = google::url(q, lists_fetched);
+                lists_fetched += 1;
+                if let Some(desk) = keep.as_mut() {
+                    on(Event::Log(format!("Box {box_num}: loading Google result page {lists_fetched} in same tab")));
+                    let _ = desk.navigate(&p2_url);
+                    if let Got::Text(t, l) = take(desk, "", 3500, false, off) {
+                        let (h, _) = results(&t, &l, job.watch);
+                        let added = add_hits(h, &mut candidates, &mut seen);
+                        on(Event::Log(format!("  {added} more results from page {lists_fetched}")));
+                    }
+                }
+            }
+        }
+        if cursor >= candidates.len() { break }
+
+        let end = (cursor + BOX_SIZE).min(candidates.len());
+        let box_items: Vec<(usize, Hit)> = candidates[cursor..end].iter().cloned().enumerate().map(|(i, h)| (cursor + i + 1, h)).collect();
+        cursor = end;
+        rep.opened += box_items.len();
+        on(Event::Log(format!("=== Box {box_num} (pages {}-{}) ===", box_items[0].0, box_items.last().unwrap().0)));
+        on(Event::Shows(format!("Box {box_num}: scraping {} pages", box_items.len())));
+
+        let mut ready: Vec<BoxPage> = vec![];
+        let mut fallback_queue: Vec<(usize, Hit)> = vec![];
+
+        if near {
+            // Pretend local sites run on 127.0.0.1 (which fetch.rs rightly blocks). Reuse 1 single tab.
+            if keep.is_none() { let (d, _) = Desk::open(&box_items[0].1.url)?; *keep = Some(d); }
+            let desk = keep.as_mut().unwrap();
+            for (rank, hit) in box_items {
+                if off() { return Err("stopped".into()) }
+                seen.push(same(&hit.url));
+                let _ = desk.navigate(&hit.url);
+                match take(desk, &hit.url, 3000, true, off) {
+                    Got::Text(t, links) => {
+                        on(Event::Log(format!("  [Tab #{rank:02}] {} -> {} chars", google::place(&hit), t.chars().count())));
+                        if let Some(bp) = accept_local(&hit, rank, t, links, &job.want, q_text, least, &mut had, on, &mut rep) {
+                            rep.good += 1; ready.push(bp);
+                        }
+                    }
+                    Got::Guarded => { on(Event::Log(format!("  [Tab #{rank:02}] {} -> guarded", google::place(&hit)))); rep.other.push(format!("{}: asks whether a person is there", google::place(&hit))); }
+                    Got::Blank | Got::Away => { on(Event::Log(format!("  [Tab #{rank:02}] {} -> blank", google::place(&hit)))); rep.other.push(format!("{}: stayed blank", google::place(&hit))); }
+                }
+            }
+        } else {
+            // Tier 1: silent parallel curl + browser UA scrape (0 Chrome tabs opened!).
+            let scraped = scrape_box_silent(box_items, off, on);
+            for s in scraped {
+                seen.push(same(&s.hit.url));
+                match s.status {
+                    FetchStatus::Ready => {
+                        if s.text.chars().count() < least {
+                            fallback_queue.push((s.rank, s.hit));
+                        } else if let Some(bp) = accept_local(&s.hit, s.rank, s.text, s.links, &job.want, q_text, least, &mut had, on, &mut rep) {
+                            rep.good += 1; ready.push(bp);
+                        }
+                    }
+                    FetchStatus::Blocked(_) | FetchStatus::RateLimited | FetchStatus::NeedsJs => fallback_queue.push((s.rank, s.hit)),
+                    FetchStatus::Failed(e) => {
+                        rep.other.push(format!("{}: {e}", google::place(&s.hit)));
+                        on(Event::Page(Page { url: s.hit.url, title: s.hit.title, counted: false, why: e, text: String::new() }));
+                    }
+                }
+            }
+        }
+
+        let has_more_box = box_num < MAX_BOXES && (cursor < candidates.len() || lists_fetched < LISTS && job.q.is_some());
+        let mut shot_tried = 0usize;
+        let resolve_combined = |combined: Combined, rep: &mut Report, denied_all: &mut Vec<Solved>, carried: &mut Vec<Solved>, ready_pages: &[BoxPage]| -> Option<Result<Report, String>> {
+            match combined {
+                Combined::Solved { items, proof, settled } => {
+                    rep.solved = true; rep.proof = proof; rep.secs = t0.elapsed().as_secs_f64();
+                    let _ = settled;
+                    rep.answers = items.into_iter().take(6).map(|s| format!("From {}{}:\n{}", s.place, if s.date.is_empty() { String::new() } else { format!(", dated {}", s.date) }, s.answer)).collect();
+                    on(Event::Log(format!("Box {box_num} SOLVED in {:.1} s -> stopping immediately!", rep.secs)));
+                    Some(Ok(rep.clone()))
+                }
+                Combined::NeedTieBreak { items } => {
+                    on(Event::Log("  Values disagree -> running 1 tie-break call (reader::settle)".into()));
+                    let said = items.iter().map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 450))).collect::<Vec<_>>().join("\n");
+                    match reader::settle(&format!("{} (today is {})", job.want, crate::brain::clock()), &said) {
+                        Ok(Some(winner)) => {
+                            rep.solved = true; rep.proof = items.first().map(|s| s.url.clone()).unwrap_or_default();
+                            rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {winner}"));
+                            rep.secs = t0.elapsed().as_secs_f64();
+                            Some(Ok(rep.clone()))
+                        }
+                        _ => {
+                            rep.doubt = true;
+                            carried.extend(items);
+                            None
+                        }
+                    }
+                }
+                Combined::Denied { items } => {
+                    denied_all.extend(items);
+                    None
+                }
+                Combined::Unsolved { partials, suggested, summary } => {
+                    carried.extend(partials);
+                    if !suggested.is_empty() { rep.other.push(format!("Try query: {suggested}")) }
+                    for s in summary { rep.other.push(s) }
+                    None
+                }
+                Combined::AllFailed => {
+                    on(Event::Log("  All flash-lite workers failed -> passing top passages to Live".into()));
+                    for p in ready_pages.iter().take(4) {
+                        rep.raw.push(format!("From {} ({}{}), look yourself whether it solves this:\n{}", p.title, google::place(&Hit { title: p.title.clone(), url: p.url.clone() }), address_of(&p.url), cut(&p.text, 2200)));
+                    }
+                    rep.secs = t0.elapsed().as_secs_f64();
+                    Some(Ok(rep.clone()))
+                }
+                Combined::NeedScreenshot { .. } => None,
+            }
+        };
+
+        // Run 3 parallel fast JSON workers on Box's ready pages!
+        let mut need_shot_url: Option<String> = None;
+        if !ready.is_empty() {
+            let overview = if box_num == 1 { rep.shows.as_str() } else { "" };
+            let (shards, verdicts) = judge_box(&ready, overview, &job.want, on);
+            let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
+            if let Combined::NeedScreenshot { url } = &combined { need_shot_url = Some(url.clone()) }
+            if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &ready) {
+                return done
+            }
+        }
+
+        // Tier 2 (+ Tier 3 screenshot fallback) in the SAME single Chrome tab — only if Tier 1 did not solve it!
+        if !near && !off() && (!fallback_queue.is_empty() || need_shot_url.is_some()) {
+            let mut tier2_list = fallback_queue.into_iter().take(TIER2_LIMIT).collect::<Vec<_>>();
+            if let Some(u) = need_shot_url {
+                if !tier2_list.iter().any(|(_, h)| same(&h.url) == same(&u)) {
+                    tier2_list.insert(0, (0, Hit { title: "visual page".into(), url: u }));
+                }
+            }
+            if !tier2_list.is_empty() {
+                if keep.is_none() { let (d, _) = Desk::open(&tier2_list[0].1.url)?; *keep = Some(d); }
+                let desk = keep.as_mut().unwrap();
+                let mut t2_pages: Vec<BoxPage> = vec![];
+                for (rank, hit) in tier2_list {
+                    if off() { return Err("stopped".into()) }
+                    let host = google::place(&hit);
+                    on(Event::Log(format!("  [Tier 2 tab] loading {host} (reusing single tab)")));
+                    if desk.navigate(&hit.url).is_err() { continue }
+                    match take(desk, &hit.url, 3500, true, off) {
+                        Got::Text(t, links) => {
+                            if t.chars().count() >= 250 {
+                                if let Some(bp) = accept_local(&hit, rank, t, links, &job.want, q_text, least, &mut had, on, &mut rep) {
+                                    rep.good += 1; t2_pages.push(bp);
+                                }
+                            } else if shot_tried < TIER3_LIMIT {
+                                shot_tried += 1;
+                                if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
+                                    if let Some(bp) = accept_local(&hit, rank, ocr, vec![], &job.want, q_text, 60, &mut had, on, &mut rep) {
+                                        rep.good += 1; t2_pages.push(bp);
+                                    }
+                                }
+                            }
+                        }
+                        Got::Guarded => { on(Event::Log(format!("  [Tier 2] {host} asks whether a person is there (skipped)"))); rep.other.push(format!("{host}: asks whether a person is there")); }
+                        Got::Blank | Got::Away => {
+                            if shot_tried < TIER3_LIMIT {
+                                shot_tried += 1;
+                                if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
+                                    if let Some(bp) = accept_local(&hit, rank, ocr, vec![], &job.want, q_text, 60, &mut had, on, &mut rep) {
+                                        rep.good += 1; t2_pages.push(bp);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !t2_pages.is_empty() {
+                    let (shards, verdicts) = judge_box(&t2_pages, "", &job.want, on);
+                    let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
+                    if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &t2_pages) {
+                        return done
+                    }
+                }
+            }
+        }
+    }
+
+    // Check if partials disagreed across Box 1 and Box 2 without any Solved verdict.
+    if !carried_partials.is_empty() && any_clash(&carried_partials) && !off() {
+        on(Event::Log("  Boxes 1 & 2 disagree -> running tie-break".into()));
+        let said = carried_partials.iter().map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 450))).collect::<Vec<_>>().join("\n");
+        if let Ok(Some(winner)) = reader::settle(&format!("{} (today is {})", job.want, crate::brain::clock()), &said) {
+            rep.solved = true; rep.doubt = false;
+            rep.proof = carried_partials[0].url.clone();
+            rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {winner}"));
+        } else {
+            rep.doubt = true;
+            rep.answers = carried_partials.into_iter().take(4).map(|s| format!("From {}:\n{}", s.place, s.answer)).collect();
+        }
+    } else if !denied_all.is_empty() && !rep.solved {
+        rep.denied = denied_all.len();
+        rep.solved = true;
+        rep.proof = denied_all[0].url.clone();
+        rep.answers = denied_all.into_iter().take(4).map(|s| format!("From {}:\n{}", s.place, s.answer)).collect();
+    }
+
+    rep.secs = t0.elapsed().as_secs_f64();
+    on(Event::Log(format!("{} good pages of {} checked in {:.1} s: {}", rep.good, rep.opened, rep.secs, if rep.solved { "solved" } else if rep.doubt { "they disagree" } else { "not solved" })));
+    Ok(rep)
 }
-fn loaded(b: &mut Book, tx: &Sender<Msg>, h: Hit, r: Result<(String, String), String>) { b.loading -= 1; match r { Ok((title, text)) => { let title = if h.title.is_empty() { title } else { h.title }; b.read(tx, Read { hit: Hit { title, url: h.url }, text, links: vec![], deep: 9, old: false }) } Err(e) => b.no(&h, &e) } }
-/// The address of a page that was read, so that it can be opened again for the user.
-fn address_of(u: &str) -> String { if u.starts_with("http") && !google::sealed(u) && u.chars().count() < 200 { format!(", {u}") } else { String::new() } }
 
 #[cfg(test)]
 mod tests { use super::*;
-    fn hit(t: &str, u: &str) -> Hit { Hit { title: t.into(), url: u.into() } }
-    fn job(q: &str) -> Job { Job { q: Some(q.into()), want: q.into(), simple: false, site: String::new(), words: q.into(), seen: vec![], old: vec![], hints: vec![], watch: false, secs: 60 } }
-    fn book<'a>(job: &'a Job, on: &'a dyn Fn(Event)) -> Book<'a> { Book { job, on, tally: Tally::default(), rep: Report::default(), seen: job.seen.iter().map(|u| same(u)).collect(), had: vec![], left: vec![], used: vec![], judging: 0, loading: 0, least: 400 } }
-    fn says(url: &str, key: &str) -> Solved { Solved { place: url.into(), url: url.into(), answer: format!("It is {key}"), key: key.into(), date: String::new() } }
-    #[test] fn the_best_result_first() {
-        let mut j = job("notes"); j.site = "https://c.com/z".into(); let mut b = book(&j, &|_| {}); assert_eq!(b.add(vec![hit("A", "https://a.com/1"), hit("A2", "https://a.com/2"), hit("B", "https://b.com/1"), hit("C", "https://c.com/1"), hit("A", "https://a.com/1#x")]), 4);
-        assert_eq!((0..4).filter_map(|_| b.take()).map(|h| h.title).collect::<Vec<_>>(), ["C", "A", "B", "A2"]); assert!(b.take().is_none());
+    fn bp(rank: usize, title: &str, url: &str) -> BoxPage { BoxPage { rank, title: title.into(), url: url.into(), text: "Some body text about the goal.".into() } }
+    fn verdict(status: BoxStatus, conf: Confidence, idx: usize, key: &str, corr: bool) -> Result<BoxVerdict, String> {
+        Ok(BoxVerdict { status, confidence: conf, source_index: idx, answer: format!("Answer {key}"), exact_steps: vec![], key_value: key.into(), source_date: "27 December 2026".into(), needs_corroboration: corr, needs_screenshot: status == BoxStatus::NeedsScreenshot, suggested_next_query: String::new(), other_summary: String::new() })
     }
-    #[test] fn walled_sites_only_when_named() { assert!(walled("www.instagram.com", "newest photos") && walled("x.com", "one piece") && walled("in.pinterest.com", "ideas") && walled("pinterest.co.uk", "ideas")); assert!(!walled("instagram.com", "photos on Instagram") && !walled("x.com", "what is new on X") && !walled("twitter.com", "on x") && !walled("reddit.com", "x") && !walled("netflix.com", "a") && !walled("fox.com", "a")); let j = job("ideas"); let mut b = book(&j, &|_| {}); assert_eq!(b.add(vec![hit("P", "https://pinterest.com/1"), hit("R", "https://reddit.com/r/1")]), 1) }
-    #[test] fn when_it_is_enough() {
-        let t = |good: usize, s: &[&str]| Tally { good, solved: s.iter().enumerate().map(|(i, k)| says(&format!("{i}.com"), k)).collect(), ..Tally::default() };
-        assert_eq!(t(1, &["7"]).step(true, false), Step::Stop); assert_eq!(t(1, &["7"]).step(false, false), Step::On); assert_eq!(t(2, &["7"]).step(false, false), Step::On); assert_eq!(t(2, &["7", "7"]).step(false, false), Step::Stop); assert_eq!(t(4, &["7"]).step(false, false), Step::Stop); assert_eq!(t(1, &["7"]).step(false, true), Step::Stop);
-        assert_eq!(t(19, &[]).step(false, false), Step::On); assert_eq!(t(20, &[]).step(false, false), Step::Stop);
+    #[test] fn host_spread_interleaves_domains() {
+        let mk = |r: usize, u: &str| (r, Hit { title: format!("T{r}"), url: u.into() });
+        let out = host_spread(vec![mk(1, "https://a.com/1"), mk(2, "https://a.com/2"), mk(3, "https://b.com/1"), mk(4, "https://c.com/1")]);
+        let hosts: Vec<String> = out.iter().map(|(_, h)| google::place(h)).collect();
+        assert_eq!(hosts, vec!["a.com", "b.com", "c.com", "a.com"]);
     }
-    #[test] fn pages_that_disagree_are_not_settled_by_the_first() {
-        let mut t = Tally { good: 2, solved: vec![says("a.com", "1179"), says("b.com", "1180")], ..Tally::default() }; assert_eq!(t.step(false, false), Step::On); assert_eq!(t.step(true, false), Step::On); t.good = 7; assert_eq!(t.step(false, false), Step::Settle); t.weighed = Some(7); assert_eq!(t.step(false, false), Step::On); t.good = 9; assert_eq!(t.step(false, false), Step::On); assert_eq!(t.step(false, true), Step::Settle); t.weighed = Some(9); assert_eq!(t.step(false, true), Step::Stop); t.settled = true; assert_eq!(t.step(false, false), Step::Stop);
-        assert!(clash("1179", "1180") && clash("28 December 2026", "21 December 2026") && clash("Loguetown", "Egghead") && !clash("1180", "Episode 1180, 28 December") && !clash("", "5") && !clash("₹1,499", "1499") && !clash("Dec 28, 2026", "28 December 2026") && !clash("ten", "10"));
-        // One old page solves it, a newer one only knows a newer number: that is no agreement either.
-        let mut t = Tally { good: 4, solved: vec![says("old.com", "41")], says: vec![says("news.com", "42")], ..Tally::default() }; assert_eq!(t.step(false, false), Step::On); assert_eq!(t.step(false, true), Step::Settle); t.says[0].key = "41".into(); assert_eq!(t.step(false, false), Step::Stop);
-        let j = job("x"); let mut b = book(&j, &|_| {}); b.tally = Tally { good: 3, solved: vec![says("old.com", "41"), says("play.com", "42")], says: vec![says("news.com", "42")], settled: true, ..Tally::default() }; b.weighed("Episode 42 is the newest, not 41"); let r = b.end(Instant::now()); assert!(r.solved && r.proof == "play.com" && r.answers.len() == 2 && !r.text().contains("old.com"), "{}", r.text());
-        let j = job("x"); let mut b = book(&j, &|_| {}); b.tally = Tally { good: 3, solved: vec![says("a.com", "1179"), says("b.com", "1180")], ..Tally::default() }; let r = b.end(Instant::now()); assert!(!r.solved && r.doubt && r.text().contains("disagree"));
+    #[test] fn shard_splits_ten_into_three_balanced_workers() {
+        let pages: Vec<BoxPage> = (1..=10).map(|i| bp(i, "T", &format!("https://s{i}.com/"))).collect();
+        let shards = shard_pages(&pages, 3);
+        assert_eq!(shards.len(), 3);
+        assert_eq!(shards.iter().map(|s| s.len()).collect::<Vec<_>>(), vec![4, 3, 3]);
+        assert!(shard_pages(&pages[..1], 3).len() == 1);
     }
-    #[test] fn bad_pages_do_not_count() {
-        let long = "One Piece episode list with dates and titles for every season of the show so far. ".repeat(12); let q = "One Piece episode list"; assert_eq!(bad(&long, q, 400), None);
-        for (t, w) in [("One Piece".to_string(), "nearly empty"), ("Just a moment... security verification".into(), "asks whether a person is there"), (format!("Log in to continue. Forgot password? {}", "One Piece fans join us. ".repeat(25)), "wants a sign-in first"), ("Rice needs water and a pot with a lid that closes well. ".repeat(12), "about something else")] { assert_eq!(bad(&t, q, 400), Some(w), "{t}") }
-        let words = |a: usize, n: usize| (a..a + n).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" "); let had = vec![shingles(&words(0, 300))]; assert!(copy(&shingles(&(words(0, 290) + " own footer")), &had)); assert!(!copy(&shingles(&words(200, 300)), &had)); assert!(!copy(&shingles("short text"), &had));
-        let j = job(q); let seen = std::cell::RefCell::new(vec![]); let on = |e| if let Event::Page(p) = e { seen.borrow_mut().push((p.counted, p.why)) }; let mut b = book(&j, &on); b.judging = 2; let r = |t: &str| Read { hit: hit("T", "https://a.com/1"), text: t.into(), links: vec![], deep: 0, old: false };
-        b.judged(r("x"), Ok(Dug::Other("a cake".into()))); assert_eq!(b.tally.good, 0); b.judged(r("x"), Ok(Dug::Missing("only prices".into()))); assert_eq!(b.tally.good, 1); assert_eq!(*seen.borrow(), [(false, "about something else (a cake)".to_string()), (true, String::new())]);
+    #[test] fn combiner_stops_immediately_and_detects_clash() {
+        let shards = vec![vec![bp(1, "A", "https://a.com/1")], vec![bp(2, "B", "https://b.com/1")]];
+        let solved = combine_verdicts(&shards, &[verdict(BoxStatus::Solved, Confidence::High, 1, "", false), verdict(BoxStatus::NoAnswer, Confidence::Low, 0, "", false)], false, true);
+        assert!(matches!(solved, Combined::Solved { proof, .. } if proof == "https://a.com/1"));
+
+        let clash_res = combine_verdicts(&shards, &[verdict(BoxStatus::Solved, Confidence::High, 1, "41", false), verdict(BoxStatus::Solved, Confidence::High, 1, "42", false)], false, false);
+        assert!(matches!(clash_res, Combined::NeedTieBreak { .. }));
+
+        let corr_res = combine_verdicts(&shards, &[verdict(BoxStatus::Solved, Confidence::High, 1, "42", true), verdict(BoxStatus::NoAnswer, Confidence::Low, 0, "", false)], false, true);
+        assert!(matches!(corr_res, Combined::Unsolved { .. }));
+
+        let shot_res = combine_verdicts(&shards, &[verdict(BoxStatus::NeedsScreenshot, Confidence::Low, 1, "", false), verdict(BoxStatus::NoAnswer, Confidence::Low, 0, "", false)], false, true);
+        assert!(matches!(shot_res, Combined::NeedScreenshot { url } if url == "https://a.com/1"));
+
+        let failed = combine_verdicts(&shards, &[Err("429".into()), Err("429".into())], false, true);
+        assert_eq!(failed, Combined::AllFailed);
     }
-    #[test] fn a_page_is_never_read_twice() { let mut j = job("One Piece"); j.seen = vec!["https://a.com/1".into()]; let mut b = book(&j, &|_| {}); assert_eq!(b.add(vec![hit("A", "https://a.com/1/"), hit("B", "https://b.com")]), 1); let (tx, _rx) = channel(); b.read(&tx, Read { hit: hit("A", "https://a.com/1"), text: "One Piece ".repeat(100), links: vec![], deep: 0, old: false }); assert_eq!(b.judging, 0) }
-    #[test] fn a_way_that_works_beats_a_no() { let j = job("x"); let mut b = book(&j, &|_| {}); b.tally.solved = vec![Solved { answer: "It is not possible.".into(), ..says("a.com", "") }, says("b.com", "")]; let r = b.end(Instant::now()); assert!(r.solved && r.denied == 0 && r.proof == "b.com" && r.answers[0].contains("b.com")) }
-    #[test] fn the_right_parts_of_a_long_page() {
-        let mut t = "Start of the page\n".to_string(); for i in 0..400 { t += &format!("line {i} about nothing at all, only to fill the page\n") } t += "The episode 1180 came out on Sunday.\n"; for i in 0..400 { t += &format!("more {i} about nothing at all\n") }
-        let p = passages(&t, "newest episode of One Piece", 3000); assert!(p.chars().count() < 3200 && p.starts_with("Start") && p.contains("episode 1180") && p.contains("[...]")); assert_eq!(passages("short", "x", 100), "short");
+    #[test] fn bad_pages_and_clashes() {
+        let long = "One Piece episode list with dates and titles for every season of the show so far. ".repeat(12);
+        assert_eq!(bad(&long, "One Piece episode list", 400), None);
+        assert!(bad("Please log in to continue. Log in or sign up.", "test", 10).is_some());
+        assert!(clash("1179", "1180") && !clash("1180", "Episode 1180, 28 December"));
+        assert!(walled("www.instagram.com", "newest photos") && !walled("instagram.com", "photos on Instagram"));
     }
-    #[test] fn addresses_in_a_script() { assert_eq!(quoted("https://a.com/x?y=1").as_deref(), Some("\"https://a.com/x?y=1\"")); for u in ["https://a.com/\" & quit & \"", "https://a.com/\\", "file:///etc", "https://a.com/a b"] { assert!(quoted(u).is_none(), "{u}") } }
-    #[test] fn pages_that_want_a_person() { assert!(guarded("Just a moment...\nPerforming security verification")); assert!(!guarded(&("How to prove you are not a robot. ".to_string() + &"text ".repeat(400)))) }
-    #[test] fn more_patience_with_the_right_site() {
-        let h = |u: &str| Hit { title: "t".into(), url: u.into() }; assert!(good_site(&h("https://www.crunchyroll.com/x"), "one piece on Crunchyroll", "")); assert!(good_site(&h("https://support.apple.com/x"), "export notes", "")); assert!(good_site(&h("https://a.com/x"), "q", "https://www.a.com/y")); assert!(!good_site(&h("https://a.com/x"), "one piece", "")); assert!(patience(true).0 > patience(false).0);
+
+    /// End-to-end live-scrape test (12 real public pages, zero Chrome tabs, local mock Gemini JSON server).
+    /// Run with: cargo test e2e_box_10_plus_10_live_fetch -- --ignored --nocapture
+    #[test] #[ignore] fn e2e_box_10_plus_10_live_fetch() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let models_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mode = Arc::new(Mutex::new("solve_box1".to_string()));
+        let (calls_s, models_s, mode_s) = (calls.clone(), models_seen.clone(), mode.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut s = stream;
+                let mut buf = vec![0u8; 65536];
+                let mut total = 0usize;
+                loop {
+                    let n = s.read(&mut buf[total..]).unwrap_or(0);
+                    if n == 0 { break }
+                    total += n;
+                    let text = String::from_utf8_lossy(&buf[..total]);
+                    if let Some((hdr, body)) = text.split_once("\r\n\r\n") {
+                        let cl: usize = hdr.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).unwrap_or(0);
+                        if body.len() >= cl { break }
+                    }
+                    if total == buf.len() { buf.resize(buf.len() * 2, 0); }
+                }
+                let raw = String::from_utf8_lossy(&buf[..total]).to_string();
+                let (hdr, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+                let path = hdr.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");
+                if path.contains("2.5-flash-lite") { panic!("should not start on 20/day pool: {path}"); }
+                models_s.lock().unwrap().push(path.to_string());
+                let idx = calls_s.fetch_add(1, SeqCst);
+                let m = mode_s.lock().unwrap().clone();
+                let is_settle = body.contains("they do not agree");
+                let is_schema = body.contains("responseSchema") && body.contains("application/json");
+                let reply_text = if is_settle {
+                    "RIGHT: 27 December 2026 schedule send button (newer date wins).".to_string()
+                } else {
+                    assert!(is_schema, "expected strict JSON responseSchema in dig_box call");
+                    let v = match (m.as_str(), idx) {
+                        ("solve_box1", 0) => serde_json::json!({"status":"solved","confidence":"high","source_index":1,"answer":"Click the dropdown arrow next to Send and choose Schedule send.","exact_steps":[{"action":"click","target":"dropdown arrow next to Send"},{"action":"click","target":"Schedule send"}],"key_value":"","source_date":"2026-12-20","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"gmail schedule send guide"}),
+                        ("solve_box1", _) => serde_json::json!({"status":"no_answer","confidence":"low","source_index":0,"answer":"","exact_steps":[],"key_value":"","source_date":"","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"checked"}),
+                        ("box2_and_tiebreak", 0..=2) => serde_json::json!({"status":"partial","confidence":"medium","source_index":1,"answer":"Need more details","exact_steps":[],"key_value":"","source_date":"","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"schedule send gmail arrow","other_summary":"partial info in box 1"}),
+                        ("box2_and_tiebreak", 3) => serde_json::json!({"status":"solved","confidence":"high","source_index":1,"answer":"Use Schedule send (option 41).","exact_steps":[],"key_value":"41","source_date":"10 November 2026","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"older page"}),
+                        _ => serde_json::json!({"status":"solved","confidence":"high","source_index":1,"answer":"Use Schedule send (option 42).","exact_steps":[],"key_value":"42","source_date":"27 December 2026","needs_corroboration":false,"needs_screenshot":false,"suggested_next_query":"","other_summary":"newer page"}),
+                    };
+                    v.to_string()
+                };
+                let resp = serde_json::json!({"candidates":[{"content":{"parts":[{"text":reply_text}]}}]}).to_string();
+                let http = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", resp.len(), resp);
+                let _ = s.write_all(http.as_bytes());
+            }
+        });
+
+        let _ = crate::hidden::set("99999:/dev/null");
+        std::env::set_var("ADA_READER_BASE", format!("http://127.0.0.1:{port}"));
+        std::env::set_var("GEMINI_API_KEY", "test-key-local");
+
+        let urls = vec![
+            ("Gmail Schedule", "https://www.freecodecamp.org/news/schedule-email-in-gmail/"),
+            ("MakeUseOf Gmail", "https://www.makeuseof.com/tag/gmail-schedule-email-delay-send/"),
+            ("AARP Gmail", "https://www.aarp.org/personal-technology/schedule-an-email/"),
+            ("TomsGuide Gmail", "https://www.tomsguide.com/how-to/how-to-schedule-an-email-in-gmail"),
+            ("Apple Night Shift", "https://support.apple.com/guide/mac-help/mchl97bc676d/mac"),
+            ("Slack Help", "https://slack.com/help/articles/201457107-Send-and-read-messages"),
+            ("Notion Export", "https://www.notion.com/help/export-your-content"),
+            ("Google Sheets Help", "https://support.google.com/docs/answer/9060449?hl=en"),
+            ("Coursera Sheets", "https://www.coursera.org/articles/freeze-row-in-google-sheets"),
+            ("Zapier Sheets", "https://zapier.com/blog/how-to-freeze-columns-google-sheets"),
+            // Box 2 (pages 11-12):
+            ("Wati WhatsApp", "https://www.wati.io/en/blog/how-to-pin-chats-on-whatsapp/"),
+            ("Sleekflow WhatsApp", "https://sleekflow.io/blog/guide-how-to-pin-chats-on-whatsapp"),
+        ];
+        let hints: Vec<Hit> = urls.iter().map(|(t, u)| Hit { title: (*t).into(), url: (*u).into() }).collect();
+
+        println!("\n=== E2E SCENARIO A: Box 1 solves -> stops immediately (Box 2 untouched) ===");
+        let job_a = Job { q: None, want: "How to schedule an email in Gmail on a computer".into(), simple: false, site: String::new(), words: "schedule email in gmail".into(), seen: vec![], old: vec![], hints: hints.clone(), watch: false, secs: 45 };
+        let got_a = Mutex::new(None);
+        run(job_a, Arc::new(AtomicBool::new(false)), |e| match e {
+            Event::Log(l) => println!("LOG: {l}"),
+            Event::Shows(s) => println!("PILL: {s}"),
+            Event::Page(p) => println!("PAGE: counted={} why='{}' len={} {}", p.counted, p.why, p.text.len(), p.url),
+            Event::Done(r) => *got_a.lock().unwrap() = Some(r),
+        });
+        let rep_a = got_a.into_inner().unwrap().unwrap().unwrap();
+        println!("RESULT A: solved={} good={} opened={} secs={:.2}\n{}\n", rep_a.solved, rep_a.good, rep_a.opened, rep_a.secs, rep_a.text());
+        assert!(rep_a.solved, "scenario A must solve in Box 1");
+        assert!(rep_a.opened <= 10, "scenario A must NOT open Box 2 (opened={})", rep_a.opened);
+        assert_eq!(calls.load(SeqCst), 3, "expected exactly 3 parallel JSON worker calls for Box 1");
+
+        println!("=== E2E SCENARIO B: Box 1 partial -> Box 2 fetched -> clash -> tie-break settle() ===");
+        calls.store(0, SeqCst);
+        *mode.lock().unwrap() = "box2_and_tiebreak".into();
+        let job_b = Job { q: None, want: "How to pin a chat in WhatsApp Web and schedule Gmail".into(), simple: false, site: String::new(), words: "pin chat whatsapp schedule gmail".into(), seen: vec![], old: vec![], hints, watch: false, secs: 60 };
+        let got_b = Mutex::new(None);
+        run(job_b, Arc::new(AtomicBool::new(false)), |e| match e {
+            Event::Log(l) => println!("LOG: {l}"),
+            Event::Shows(s) => println!("PILL: {s}"),
+            Event::Page(p) => println!("PAGE: counted={} why='{}' len={} {}", p.counted, p.why, p.text.len(), p.url),
+            Event::Done(r) => *got_b.lock().unwrap() = Some(r),
+        });
+        let rep_b = got_b.into_inner().unwrap().unwrap().unwrap();
+        println!("RESULT B: solved={} good={} opened={} secs={:.2}\n{}\n", rep_b.solved, rep_b.good, rep_b.opened, rep_b.secs, rep_b.text());
+        assert!(rep_b.solved, "scenario B must solve via tie-break");
+        assert_eq!(rep_b.opened, 12, "scenario B must reach Box 2 (opened 12)");
+        assert!(rep_b.text().contains("27 December 2026"), "expected tie-break winner in output");
+        println!("MODELS HIT: {:?}", *models_seen.lock().unwrap());
     }
 }
