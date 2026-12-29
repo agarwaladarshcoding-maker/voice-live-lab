@@ -185,7 +185,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &impl Fn(Event), keep: &mut Optio
             let (place, title, deep, url) = { let t = &tabs[i]; (google::place(&t.hit), t.hit.title.clone(), t.deep, t.hit.url.clone()) };
             match r {
                 Ok(Dug::Found(a)) => { log(format!("{place} answers it")); if crate::habit::gives_up(&a) { rep.denied += if google::same_site(&url, &job.site) { 2 } else { 1 } } let at = address_of(&url); on(Event::Fact(format!("{place}{at} says: {a}"))); rep.good.push(format!("From {title} ({place}{at}):\n{a}")) }
-                Ok(Dug::Next(n)) if deep < 3 && at_site(&pool, &place) < 4 => { let (name, u) = links[n].clone(); log(format!("{place} leads on to: {name}")); make(vec![Hit { title: name, url: u }], deep + 1, desk, &mut tabs, "") }
+                Ok(Dug::Next(n)) if deep < 3 && at_site(&pool, &place) < 3 => { let (name, u) = links[n].clone(); log(format!("{place} leads on to: {name}")); make(vec![Hit { title: name, url: u }], deep + 1, desk, &mut tabs, "") }
                 // The right site, but another page of it: it is searched, as with "site:" by hand.
                 Ok(Dug::Site(w)) if deep < 2 && !near && !searched.contains(&google::site_of(&url)) => { let s = google::site_of(&url); searched.push(s.clone()); log(format!("{place} is the right place; searches in it for: {w}")); make(vec![Hit { title: format!("in {s}: {w}"), url: google::url(Kind::Web, &format!("site:{s} {w}")) }], 9, desk, &mut tabs, "") }
                 Ok(Dug::Missing(m)) => { log(format!("{place} does not answer it")); rep.other.push(format!("{place}: {}", cut(&m, 160))) } Ok(_) => { log(format!("{place} does not answer it")); rep.other.push(format!("{place}: only leads on")) }
