@@ -31,7 +31,7 @@ pub fn log(line: &str) {
     let p = crate::settings::dir().join("log.txt"); let big = std::fs::metadata(&p).is_ok_and(|m| m.len() > 1_000_000); let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let _ = std::fs::create_dir_all(crate::settings::dir()); if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).append(!big).truncate(big).mode(0o600).open(p) { let _ = writeln!(f, "{t} {line}"); }
 }
-pub fn clear() { if let Some(p) = file() { let _ = std::fs::remove_file(p); } let _ = std::fs::remove_file(crate::settings::dir().join("log.txt")); crate::memory::clear() }
+pub fn clear() { if let Some(p) = file() { let _ = std::fs::remove_file(p); } let _ = std::fs::remove_file(crate::settings::dir().join("log.txt")); crate::memory::clear(); crate::runlog::clear() }
 
 #[cfg(test)]
 mod tests { use super::*;

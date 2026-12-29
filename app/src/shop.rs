@@ -217,6 +217,20 @@ fn fits(item: &str, line: &str) -> f64 { let i: Vec<String> = words(item).into_i
 pub fn find(item: &str, lines: &[String]) -> Option<usize> { let mut best = (0.0, 0); for (i, l) in lines.iter().enumerate() { if l.chars().count() > 300 { continue } let f = fits(item, l); if f > best.0 { best = (f, i) } } (best.0 >= 0.6).then_some(best.1) }
 /// The price that belongs to the line of the item: in it, or in one of the next lines before a total.
 pub fn price_at(at: usize, lines: &[String]) -> Option<(i64, String)> { lines.iter().skip(at).take(6).take_while(|l| !words(l).iter().any(|w| w.ends_with("total"))).find_map(|l| amounts(l).into_iter().next()) }
+/// What this page wants before it shows the thing itself. A "Subscribe" somewhere on a page that also plays is no wall.
+pub fn wall<'a>(items: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> Option<&'static str> {
+    let l: Vec<(String, String)> = items.map(|(r, l, _)| (r.to_string(), format!(" {} ", l.to_lowercase().replace('’', "'")))).collect(); let any = |k: &[&str]| l.iter().any(|(_, t)| t.chars().count() < 400 && k.iter().any(|k| t.contains(k)));
+    if any(&["not available in your country", "not available in your region", "not available in your location", "isn't available in your", "unavailable in your", "not available in your area"]) { return Some("another country") }
+    if any(&["subscribe to watch", "to watch this, subscribe", "subscription to watch", "subscribe to continue", "subscribe to keep", "to continue watching", "to keep watching, ", "premium members only", "only for premium", "premium only", "members only", "join to watch", "upgrade to watch", "become a member to", "choose a plan", "choose your plan", "pick your plan", "select a plan", "pick a plan", "choose the plan", "subscribe to read", "subscribers only"]) { return Some("a subscription") }
+    if any(&["sign in to watch", "log in to watch", "sign up to watch", "create an account to watch", "sign in to continue", "log in to continue", "sign in to play", "login to watch", "login to continue"]) { return Some("a sign-in") }
+    let plays = l.iter().any(|(r, t)| r == "button" && [" play", " pause", " watch now", " watch episode"].iter().any(|p| t.starts_with(p))); let button = |k: &[&str]| l.iter().any(|(r, t)| matches!(r.as_str(), "button" | "link") && k.contains(&t.trim()));
+    if plays { None } else if button(&["start free trial", "start your free trial", "start my free trial", "try it free", "subscribe now", "subscribe to premium", "get premium", "rent or buy"]) { Some("a subscription") } else { None }
+}
+/// A price on such a page, the monthly one before others, as it stands there.
+pub fn price_seen<'a>(labels: impl Iterator<Item = &'a str>) -> String {
+    let find = |l: &str| -> Option<String> { let i = l.find(['₹', '$', '€', '£', '¥']).or_else(|| l.find("Rs"))?; let t: String = l[i..].chars().take(28).collect(); let n = t.chars().position(|c| c.is_ascii_digit()).filter(|n| *n < 5)?; let end = t.char_indices().skip(n).find(|(_, c)| !c.is_ascii_digit() && !",. ".contains(*c)).map_or(t.len(), |x| x.0); let sum = t[..end].trim_end_matches(['.', ',', ' ']).to_string(); let low = l[i..].to_lowercase(); let per = [("month", " a month"), ("/mo", " a month"), ("year", " a year"), ("/yr", " a year"), ("week", " a week")].iter().find_map(|(k, w)| low.find(k).filter(|p| *p < 40).map(|p| (p, *w))).map_or("", |x| x.1); Some(sum + per) };
+    let all: Vec<String> = labels.filter(|l| l.chars().count() < 200).filter_map(find).collect(); all.iter().find(|p| p.contains("month")).or(all.first()).cloned().unwrap_or_default()
+}
 /// The question before money is spent: what, how much, whose account, and what does not fit.
 pub fn question(thing: &str, deal: &Deal, said: &str, account: &Account, lines: &[String]) -> String {
     let at = find(&deal.item, lines); let short = |s: &str, n: usize| if s.chars().count() > n { s.chars().take(n).collect::<String>() + "…" } else { s.to_string() };
@@ -252,6 +266,12 @@ mod tests { use super::*;
         assert!(checkout("https://x.in/a", ["Order total: ₹99"].into_iter())); assert!(checkout("https://x.in/checkout", [].into_iter())); assert!(!checkout("https://x.in/shoes", ["Nice shoes"].into_iter())); assert!(!checkout("https://www.amazon.in/s", ["Pay On Delivery", "Eligible for Pay On Delivery"].into_iter()));
         assert!(paying_address("https://x.in/pay")); assert!(paying_address("https://x.in/buy/7?a=1")); assert!(!paying_address("https://x.in/how-to-buy-shoes")); assert!(!paying_address("https://pay.google.com/"));
         assert!(personal("button", "Add to Cart")); assert!(personal("link", "My orders")); assert!(!personal("link", "Basket weaving for all")); assert!(!personal("button", "Search"));
+    }
+    #[test] fn a_page_that_wants_something_first() {
+        let w = |l: &[(&'static str, &'static str)]| wall(l.iter().map(|x| (x.0, x.1, "")));
+        assert_eq!(w(&[("heading", "Subscribe to watch this episode"), ("button", "Start free trial")]), Some("a subscription")); assert_eq!(w(&[("text", "This title isn’t available in your country")]), Some("another country")); assert_eq!(w(&[("text", "Please sign in to watch")]), Some("a sign-in")); assert_eq!(w(&[("button", "Start your free trial")]), Some("a subscription"));
+        assert_eq!(w(&[("button", "Start free trial"), ("button", "Play video"), ("heading", "Episode 12")]), None); assert_eq!(w(&[("link", "Sign in"), ("heading", "Episode 12")]), None);
+        assert_eq!(price_seen(["Yearly ₹999 / year", "Fan ₹79/month after the trial"].into_iter()), "₹79 a month"); assert_eq!(price_seen(["Only $7.99 per month."].into_iter()), "$7.99 a month"); assert_eq!(price_seen(["Episode 12", "$ome text"].into_iter()), "");
     }
     #[test] fn prices() {
         let n = |s: &str| amounts(s).into_iter().map(|a| a.0).collect::<Vec<_>>(); assert_eq!(n("₹1,29,999 MRP ₹1,50,000.50"), vec![12999900, 15000050]); assert_eq!(n("Rs. 499"), vec![49900]); assert_eq!(n("1200 rupees"), vec![120000]); assert_eq!(n("4.3 stars, 1,200 ratings, size 9, 30 litre"), Vec::<i64>::new()); assert_eq!(amounts("₹1,799")[0].1, "₹1,799");

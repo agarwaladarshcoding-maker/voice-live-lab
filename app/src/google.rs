@@ -1,16 +1,12 @@
-//! Finding out how something is done: addresses for the different searches, the good results of a page, and reading the best two.
-#![allow(dead_code)]
+//! Google's result pages: their address, the real results on them, and search words without anything private.
 use crate::{reader, shop};
-use std::time::{Duration, Instant};
-#[derive(Clone, Copy, PartialEq, Debug)] pub enum Kind { Web, Images, Forums, Ai, ChatGpt }
 #[derive(Clone, Debug, PartialEq)] pub struct Hit { pub title: String, pub url: String }
-pub fn url(k: Kind, q: &str) -> String { at(k, q, if crate::hidden::on() { std::env::var("ADA_GOOGLE").ok() } else { None }.as_deref()) }
+/// The result page for these words; `page` counts from 0.
+pub fn url(q: &str, page: usize) -> String { at(q, page, if crate::hidden::on() { std::env::var("ADA_GOOGLE").ok() } else { None }.as_deref()) }
 /// `test` is the stand-in of a test run; anything but a port on this Mac is not taken.
-fn at(k: Kind, q: &str, test: Option<&str>) -> String {
-    let q = reader::enc(q); let local = test.map(|b| b.trim_end_matches('/')).filter(|b| b.strip_prefix("http://127.0.0.1:").is_some_and(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())));
-    if let Some(b) = local { return format!("{b}/search?q={q}&kind={}", match k { Kind::Web => "web", Kind::Images => "images", Kind::Forums => "forums", Kind::Ai => "ai", Kind::ChatGpt => "chatgpt" }) }
-    let google = |more: &str| format!("https://www.google.com/search?q={q}{more}");
-    match k { Kind::Web => google(""), Kind::Images => google("&udm=2"), Kind::Forums => google("&udm=18"), Kind::Ai => google("&udm=50"), Kind::ChatGpt => format!("https://chatgpt.com/?q={q}") }
+fn at(q: &str, page: usize, test: Option<&str>) -> String {
+    let more = if page == 0 { String::new() } else { format!("&start={}", page * 10) }; let q = reader::enc(q); let local = test.map(|b| b.trim_end_matches('/')).filter(|b| b.strip_prefix("http://127.0.0.1:").is_some_and(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())));
+    format!("{}/search?q={q}{more}", local.unwrap_or("https://www.google.com"))
 }
 
 /// Scheme, host (small letters, no port), path and query. None for anything odd: spaces, a name before the host, no host.
@@ -36,22 +32,8 @@ fn unwrap(u: &str, hidden: bool) -> String {
 }
 /// The real results among the links of a result page (name, address): no adverts, no Google pages, no downloads, each once, at most 20.
 pub fn hits(links: &[(String, String)]) -> Vec<Hit> { real(links, crate::hidden::on()) }
-/// The second page of results.
-pub fn further(k: Kind, q: &str) -> String { url(k, q) + "&start=10" }
 /// Google often hides where a result leads (/url?q=CAES…). Such a link is only a redirect that Google itself answers.
 pub fn sealed(u: &str) -> bool { parts(u).is_some_and(|p| p.0 == "https" && p.2 == "/url" && google_host(&p.1)) && !unwrap(u, false).contains("://") }
-/// Asks Google where a result leads, without opening the page: no cookies, nothing about the user.
-fn follow(u: &str) -> Option<String> {
-    let o = std::process::Command::new("/usr/bin/curl").args(["-q", "-s", "--proto", "=https", "--max-time", "4", "-o", "/dev/null", "-w", "%{redirect_url}", "--", u]).output().ok()?;
-    let t = String::from_utf8(o.stdout).ok()?.trim().to_string(); t.starts_with("https://").then_some(t)
-}
-/// Puts the address behind each sealed link, all asked at the same time. Asked too often, Google does not tell any more:
-/// then the link stays as it is, and the browser opens it like any person's click.
-pub fn unseal(hits: Vec<Hit>) -> Vec<Hit> { opened(hits, follow, crate::hidden::on()) }
-fn opened(hits: Vec<Hit>, ask: fn(&str) -> Option<String>, hidden: bool) -> Vec<Hit> {
-    let jobs: Vec<_> = hits.into_iter().map(|h| { if !sealed(&h.url) { return Err(h) } Ok((h.clone(), std::thread::spawn(move || ask(&h.url)))) }).collect();
-    jobs.into_iter().filter_map(|j| match j { Ok((h, t)) => match t.join().ok().flatten() { Some(u) => real(&[(h.title, u)], hidden).pop(), None => Some(h) }, Err(h) => Some(h) }).collect()
-}
 /// The site that Google names in a result: "Watch One Piece www.hulu.com › series". Links without one are Google's own.
 fn named(title: &str) -> Option<String> {
     let w: Vec<&str> = title.split_whitespace().collect();
@@ -87,36 +69,24 @@ pub fn label(url: &str) -> String { let s = site(&host(url)); let l = s.split('.
 pub fn same_site(a: &str, b: &str) -> bool { let (a, b) = (site(&host(a)), site(&host(b))); !a.is_empty() && a == b }
 /// The company behind a host: its last two names, three for ones like co.in.
 fn site(h: &str) -> String { let l: Vec<&str> = h.split('.').collect(); let n = if l.len() > 2 && l[l.len() - 2].len() <= 3 && l[l.len() - 1].len() == 2 { 3 } else { 2 }; l[l.len().saturating_sub(n)..].join(".") }
-/// The order for reading: official help first, then one of each other site, then the rest; never a video page.
-pub fn order(hits: &[Hit]) -> Vec<Hit> {
-    let mut all: Vec<&Hit> = hits.iter().filter(|h| { let h = host_of(h); h != "youtu.be" && site(&h) != "youtube.com" }).collect();
+/// The same page under one address: without what only says where a click came from.
+pub fn canonical(u: &str) -> String {
+    let u = u.split('#').next().unwrap_or(""); let (scheme, rest) = u.split_once("://").unwrap_or(("", u)); let (at, query) = rest.split_once('?').unwrap_or((rest, "")); let (host, path) = at.split_at(at.find('/').unwrap_or(at.len()));
+    let q: Vec<&str> = query.split('&').filter(|p| { let k = p.split('=').next().unwrap_or("").to_lowercase(); !k.is_empty() && !k.starts_with("utm_") && !["fbclid", "gclid", "gbraid", "wbraid", "msclkid", "srsltid", "ref_src", "igshid", "mc_cid", "mc_eid", "ved", "usg"].contains(&k.as_str()) }).collect();
+    let host = host.to_lowercase(); format!("{}://{}{}{}{}", if scheme == "http" { "https" } else { scheme }, host.strip_prefix("www.").or(host.strip_prefix("m.")).unwrap_or(&host), path.trim_end_matches('/').trim_end_matches("/amp"), if q.is_empty() { "" } else { "?" }, q.join("&"))
+}
+/// The order for reading: official help first, then one of each other site, then the rest. Video pages only when something is to be watched.
+pub fn order(hits: &[Hit], watch: bool) -> Vec<Hit> {
+    let mut all: Vec<&Hit> = hits.iter().filter(|h| watch || { let h = host_of(h); h != "youtu.be" && site(&h) != "youtube.com" }).collect();
     all.sort_by_key(|h| !["support.", "help.", "faq.", "docs.", "developer.", "learn."].iter().any(|p| host_of(h).starts_with(p)));
     let mut seen = std::collections::HashSet::new(); let (mut one, more): (Vec<&Hit>, Vec<&Hit>) = all.into_iter().partition(|h| seen.insert(site(&host_of(h)))); one.extend(more);
     one.into_iter().cloned().collect()
 }
-type Page = fn(&str, &str) -> Result<String, String>;
-/// Three pages at the same time, then it is looked whether they answer it.
-pub const BATCH: usize = 3;
-/// What a page gave: whether it really answers the question, and what it says.
-pub type Said = Result<(bool, String), String>;
-/// Reads these pages at the same time without opening them.
-pub fn read(hits: &[Hit], want: &str) -> Vec<Said> { all(hits, want, reader::page, Duration::from_secs(14)) }
-fn all(hits: &[Hit], want: &str, page: Page, limit: Duration) -> Vec<Said> {
-    let (end, (tx, rx)) = (Instant::now() + limit, std::sync::mpsc::channel());
-    let want = format!("{want}. Begin with the word FOUND when this page really answers it, otherwise with the word MISSING");
-    for (i, h) in hits.iter().enumerate() { let (tx, u, w) = (tx.clone(), h.url.clone(), want.clone()); std::thread::spawn(move || { let _ = tx.send((i, page(&u, &w))); }); }
-    drop(tx); let mut got: Vec<Said> = vec![Err("it took too long".into()); hits.len()];
-    loop { if crate::stopped() || Instant::now() >= end { break } match rx.recv_timeout(Duration::from_millis(50)) { Ok((i, r)) => got[i] = r.map(|t| said(&t)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break, Err(_) => {} } }
-    got
-}
-fn said(t: &str) -> (bool, String) { let t = t.trim().trim_start_matches('*'); let clean = |r: &str| r.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string(); if let Some(r) = t.strip_prefix("MISSING") { (false, clean(r)) } else { (true, clean(t.strip_prefix("FOUND").unwrap_or(t))) } }
 /// Links of a page that may lead on to the answer: the same site, no paying, no downloads, not seen yet.
 pub fn further_in(links: &[(String, String)], page: &str, seen: &[String]) -> Vec<(String, String)> {
     let home = site(&host(page)); let bare = |u: &str| u.split('#').next().unwrap_or("").trim_end_matches('/').to_string(); let seen: Vec<String> = seen.iter().map(|u| bare(u)).collect(); let mut had = std::collections::HashSet::new();
-    links.iter().filter(|(_, u)| { let b = bare(u); let file = b.split('?').next().unwrap_or("").to_lowercase(); parts(u).is_some_and(|p| p.0 == "https" || crate::hidden::on() && p.1 == "127.0.0.1") && !home.is_empty() && site(&host(u)) == home && !google_host(&host(u)) && !seen.contains(&b) && !advert(u) && !shop::paying_address(u) && !["logout", "signout", "sign-out", "delete", "unsubscribe"].iter().any(|k| file.contains(k)) && ![".dmg", ".pkg", ".zip", ".exe", ".app", ".pdf"].iter().any(|e| file.ends_with(e)) && had.insert(b) }).take(40).cloned().collect()
+    links.iter().filter(|(_, u)| { let b = bare(u); let file = b.split('?').next().unwrap_or("").to_lowercase(); parts(u).is_some_and(|p| p.0 == "https" || crate::hidden::on() && p.1 == "127.0.0.1") && !home.is_empty() && site(&host(u)) == home && !google_host(&host(u)) && !seen.contains(&b) && !advert(u) && !shop::paying_address(u) && !["logout", "signout", "sign-out", "log-out", "delete", "remove", "unsubscribe", "subscribe", "add-to-cart", "addtocart", "/cart", "/basket", "/vote", "/report", "/share", "/login", "/signin", "/sign-in", "/signup", "/register", "action="].iter().any(|k| b.to_lowercase().contains(k)) && ![".dmg", ".pkg", ".zip", ".exe", ".app", ".pdf"].iter().any(|e| file.ends_with(e)) && had.insert(b) }).take(40).cloned().collect()
 }
-/// The site to search in: the host of the page as it was really opened.
-pub fn site_of(url: &str) -> String { site(&host(url)) }
 /// The site of a page, for the user to see what is being read.
 pub fn place(h: &Hit) -> String { host_of(h) }
 
@@ -178,19 +148,15 @@ mod tests { use super::*;
     #[test] fn sealed_results_are_opened() {
         let g = |q: &str| format!("https://www.google.com/url?opi=1&q={q}&sa=U"); let l: Vec<(String, String)> = [("Help faq.whatsapp.com › ...", g("CAESZQHE")), ("Clip www.youtube.com › watch", g("CAESyyyy")), ("Plain", g("https://a.example/x")), ("About", g("https://support.google.com/websearch%3Fp%3Dws")), ("Bad", g("CAESbad"))].into_iter().map(|(t, u)| (t.to_string(), u)).collect();
         assert!(sealed(&l[0].1) && !sealed(&l[2].1) && !sealed("https://evil.example/url?q=CAES") && !sealed("https://a.example/"));
-        let h = order(&real(&l, false));
+        let h = order(&real(&l, false), false);
         assert_eq!(h.iter().map(place).collect::<Vec<_>>(), ["faq.whatsapp.com", "a.example"]);
-        let urls = |h: Vec<Hit>| h.into_iter().map(|h| h.url).collect::<Vec<_>>();
-        assert_eq!(urls(opened(h.clone(), |_| Some("https://faq.whatsapp.com/1".into()), false)), ["https://faq.whatsapp.com/1", "https://a.example/x"]);
-        assert_eq!(urls(opened(h.clone(), |_| None, false)), [g("CAESZQHE"), "https://a.example/x".into()]); // Google does not tell: the browser opens it
-        assert_eq!(urls(opened(h, |_| Some("https://www.google.com/aclk?x".into()), false)), ["https://a.example/x"]);
         assert_eq!(named("Watch One Piece | Hulu www.hulu.com › one-piece"), Some("www.hulu.com".into())); assert_eq!(named("Learn Node.js in a day, says Mr. Smith"), None);
     }
     #[test] fn only_links_that_lead_on() { let l = |u: &str| ("Next part".to_string(), u.to_string()); let r = further_in(&[l("https://help.a.com/2"), l("https://help.a.com/1#x"), l("https://b.com/3"), l("https://a.com/logout"), l("https://a.com/checkout"), l("https://help.a.com/2/"), l("https://a.com/f.zip")], "https://help.a.com/1", &["https://help.a.com/1".into()]); assert_eq!(r, [l("https://help.a.com/2")]) }
+    #[test] fn one_page_one_address() { let c = canonical("https://www.a.com/x/?utm_source=g&id=5&fbclid=1#top"); assert_eq!(c, "https://a.com/x?id=5"); assert_eq!(canonical("http://a.com/x?id=5"), c); assert_ne!(canonical("https://a.com/x?id=6"), c); assert_eq!(canonical("https://m.a.com/x/amp/"), "https://a.com/x"); assert_eq!(order(&[h("https://www.youtube.com/watch?v=1")], true).len(), 1) }
     #[test] fn search_addresses() {
-        assert_eq!(at(Kind::Web, "a b&c", None), "https://www.google.com/search?q=a+b%26c"); assert!(at(Kind::Images, "x", None).ends_with("q=x&udm=2")); assert!(at(Kind::Forums, "x", None).ends_with("&udm=18")); assert!(at(Kind::Ai, "x", None).ends_with("&udm=50")); assert_eq!(at(Kind::ChatGpt, "x", None), "https://chatgpt.com/?q=x");
-        assert_eq!(at(Kind::Ai, "x", Some("http://127.0.0.1:81/")), "http://127.0.0.1:81/search?q=x&kind=ai");
-        for bad in ["http://evil.com", "http://127.0.0.1:81@evil.com", "http://127.0.0.1:", "http://127.0.0.1.evil.com:1"] { assert!(at(Kind::Web, "x", Some(bad)).starts_with("https://www.google.com/"), "{bad}") }
+        assert_eq!(at("a b&c", 0, None), "https://www.google.com/search?q=a+b%26c"); assert_eq!(at("x", 2, None), "https://www.google.com/search?q=x&start=20"); assert_eq!(at("x", 1, Some("http://127.0.0.1:81/")), "http://127.0.0.1:81/search?q=x&start=10");
+        for bad in ["http://evil.com", "http://127.0.0.1:81@evil.com", "http://127.0.0.1:", "http://127.0.0.1.evil.com:1"] { assert!(at("x", 0, Some(bad)).starts_with("https://www.google.com/"), "{bad}") }
     }
     #[test] fn only_real_results() {
         assert_eq!(urls(&["/url?q=https%3A%2F%2Fa.com%2Fp%3Fx%3D1&sa=U", "https://www.google.co.in/url?sa=t&url=https://b.com/q", "https://support.google.com/mail/1", "https://google.example.com/z"], false), ["https://a.com/p?x=1", "https://b.com/q", "https://support.google.com/mail/1", "https://google.example.com/z"]);
@@ -202,16 +168,10 @@ mod tests { use super::*;
     }
     fn h(u: &str) -> Hit { Hit { title: "T".into(), url: u.into() } }
     #[test] fn the_best_two() {
-        let p = |u: &[&str]| order(&u.iter().map(|u| h(u)).collect::<Vec<_>>()).iter().take(2).map(|h| h.url.clone()).collect::<Vec<_>>();
+        let p = |u: &[&str]| order(&u.iter().map(|u| h(u)).collect::<Vec<_>>(), false).iter().take(2).map(|h| h.url.clone()).collect::<Vec<_>>();
         assert_eq!(p(&["https://a.com/1", "https://www.youtube.com/watch?v=1", "https://a.com/2", "https://help.b.com/x", "https://docs.b.com/y"]), ["https://help.b.com/x", "https://a.com/1"]);
         assert_eq!(p(&["https://a.co.in/1", "https://a.co.in/2", "https://b.co.in/3"]), ["https://a.co.in/1", "https://b.co.in/3"]);
         assert_eq!(p(&["https://a.com/1", "https://a.com/2", "https://a.com/3"]), ["https://a.com/1", "https://a.com/2"]); assert!(p(&["https://youtu.be/x"]).is_empty());
-    }
-    #[test] fn reading() {
-        let two = [h("https://a.com"), h("https://b.com")]; let s = Duration::from_secs(2);
-        assert_eq!(all(&two, "w", |u, w| if u.contains("a.com") { assert!(w.contains("MISSING")); Err("no".into()) } else { Ok("FOUND: 1. Go".into()) }, s), [Err("no".into()), Ok((true, "1. Go".into()))]);
-        assert_eq!(all(&two, "w", |u, _| Ok(if u.contains("a.com") { "MISSING. Only prices.".into() } else { "Plain".into() }), s), [Ok((false, "Only prices.".into())), Ok((true, "Plain".into()))]); assert!(all(&[], "w", |_, _| Ok("x".into()), s).is_empty());
-        let t = Instant::now(); assert!(all(&two, "w", |_, _| { std::thread::sleep(Duration::from_secs(3)); Ok("late".into()) }, Duration::from_millis(100)).iter().all(|r| r.as_ref().unwrap_err().contains("too long"))); assert!(t.elapsed() < s);
     }
     #[test] fn nothing_private_reaches_the_search() {
         let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

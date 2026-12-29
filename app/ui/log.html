@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' file:; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width">
+<title>Adaskive test log</title>
+<style>
+:root{color-scheme:dark;--window:#1e1a23;--sidebar:#191219;--surface:#29242e;--raised:#333038;--selected:#443851;--hairline:#332d39;--text:#e2e1e5;--muted:#9a97a0;--accent:#7e4fc4;--link:#4aa49e;--working:#7da0e0;--ok:#4fb58a;--warn:#d9a45b;--bad:#e5736b}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{display:grid;grid-template-columns:minmax(300px,400px) 1fr;background:var(--window);color:var(--text);font:400 14px/1.55 "DM Sans",-apple-system,system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--link);outline-offset:1px}
+aside{background:var(--sidebar);border-right:1px solid var(--hairline);display:flex;flex-direction:column;min-height:0}
+header{padding:20px 16px 12px;display:grid;gap:12px;border-bottom:1px solid var(--hairline)}
+h1{font-size:17px;font-weight:600}
+#sum{color:var(--muted);font-variant-numeric:tabular-nums}
+.tools{display:grid;grid-template-columns:1fr auto auto;gap:8px}
+input,select{background:var(--surface);border:1px solid var(--hairline);border-radius:8px;padding:6px 10px;min-width:0}
+#runs{overflow:auto;flex:1;list-style:none;padding:8px}
+#runs button{width:100%;display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px;text-align:left;background:none;border:0;border-radius:8px;padding:9px 10px;cursor:pointer}
+#runs button:hover{background:var(--surface)}
+#runs button[aria-current=true]{background:var(--selected)}
+#runs .asked{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#runs .when{grid-column:2/4;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.mark{font-weight:600;font-size:12px;align-self:center;min-width:42px}
+.pass{color:var(--ok)}.fail{color:var(--bad)}.wait{color:var(--muted)}
+main{overflow:auto;padding:32px clamp(20px,4vw,56px) 80px}
+main>*{max-width:900px}
+h2{font-size:22px;line-height:1.3;font-weight:600;text-wrap:balance;margin:4px 0 10px}
+h3{font-size:14px;font-weight:600;margin:28px 0 8px}
+.facts{color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 18px;font-variant-numeric:tabular-nums}
+.answer{background:var(--surface);border-radius:10px;padding:14px 16px;margin-top:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.answer.fail{color:var(--text);outline:1px solid var(--bad)}
+ul.goals,ul.list{list-style:none;display:grid;gap:6px}
+ul.goals li,ul.list li{display:grid;grid-template-columns:22px 1fr auto;gap:8px;overflow-wrap:anywhere}
+.small{color:var(--muted);font-size:12.5px}
+.li-more{grid-column:2/4}
+ol{list-style:none;margin-top:6px}
+ol li{display:grid;grid-template-columns:58px 74px 1fr;gap:10px;padding:7px 0;border-top:1px solid var(--hairline);overflow-wrap:anywhere}
+ol time{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+.kind{font-weight:600}
+.kind.page{color:var(--link)}.kind.next{color:var(--working)}.kind.step{color:var(--text)}.kind.miss{color:var(--warn)}.kind.agy,.kind.server{color:#b594e6}.kind.end,.kind.answer{color:var(--ok)}.kind.line{color:var(--muted);font-weight:400}
+.body{white-space:pre-wrap;min-width:0}
+details{margin-top:4px}summary{cursor:pointer;color:var(--muted)}
+details pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.5 ui-monospace,Menlo,monospace;background:var(--surface);border-radius:8px;padding:12px;margin-top:6px;max-height:420px;overflow:auto}
+label.raw{display:inline-flex;gap:8px;align-items:center;color:var(--muted);margin-left:16px;font-weight:400}
+.empty{color:var(--muted);padding:40px 0;max-width:46ch}
+@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:45vh 1fr}aside{border-right:0;border-bottom:1px solid var(--hairline)}ol li{grid-template-columns:44px 1fr}ol li .body{grid-column:1/3}}
+</style>
+<aside>
+  <header>
+    <div><h1>Adaskive test log</h1><p id="sum"></p></div>
+    <div class="tools"><input id="find" type="search" placeholder="Search" aria-label="Search the runs"><select id="kind" aria-label="Kind of run"><option value="">All kinds</option><option value="real">Real</option><option value="pretend">Pretend</option><option value="unit">Unit</option></select><select id="how" aria-label="Pass or fail"><option value="">All</option><option value="pass">Pass</option><option value="fail">Fail</option></select></div>
+  </header>
+  <ul id="runs"></ul>
+</aside>
+<main id="main"><p class="empty">Choose a run on the left.</p></main>
+<script>
+"use strict";
+// Every text goes in with textContent: words from web pages are shown, never run.
+const all = new Map(); let events = [], open = null;
+function R(o) { all.set(o.id, Object.assign(all.get(o.id) || {}, o)); }
+function E(o) { events.push(o); }
+const $ = id => document.getElementById(id);
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; }
+// A script that looked for itself knows better than the app's own word.
+const mark = r => r.pass === true ? "pass" : r.pass === false ? "fail" : r.result === "running" ? (Date.now() - r.at > 1200000 ? "fail" : "wait") : r.ok ? "pass" : "fail";
+const word = {pass: "Pass", fail: "Fail", wait: "Open"};
+const when = r => new Date(Number(r.at) || 0).toLocaleString([], {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
+const secs = s => s === undefined ? "" : s < 90 ? s + " s" : Math.floor(s / 60) + " min " + Math.round(s % 60) + " s";
+const ended = r => r.result === "running" ? (mark(r) === "fail" ? "ended without a result" : "still running") : r.result;
+function list() {
+  const q = $("find").value.toLowerCase(), k = $("kind").value, h = $("how").value;
+  const runs = [...all.values()].sort((a, b) => b.at - a.at), show = runs.filter(r => (!k || r.kind === k) && (!h || mark(r) === h) && (!q || JSON.stringify([r.asked, r.why, r.answer, r.name, r.commit]).toLowerCase().includes(q)));
+  const n = m => show.filter(r => mark(r) === m).length;
+  $("sum").textContent = show.length + (show.length === 1 ? " run, " : " runs, ") + n("pass") + " pass, " + n("fail") + " fail";
+  $("runs").replaceChildren(...show.map(r => { const li = el("li"), b = el("button"); b.setAttribute("aria-current", r.id === open); b.append(el("span", "mark " + mark(r), word[mark(r)]), el("span", "asked", r.name || r.asked || "(nothing heard)"), el("span", "small", secs(r.secs)), el("span", "when", when(r) + " · " + r.kind + (r.why && mark(r) === "fail" ? " · " + r.why : ""))); b.onclick = () => { location.hash = r.id; }; li.append(b); return li; }));
+}
+const box = s => ({done: "☑", closed: "☒", claimed: "◪"}[s] || "☐");
+function goals(l) { const u = el("ul", "goals"); for (const g of l || []) { const li = el("li"); li.append(el("span", "", box(g.state)), el("span", "", g.text), el("span", "small", g.by || g.who)); if (g.proof) li.append(el("span", "small li-more", (g.state === "closed" ? "Given up: " : "Proof: ") + g.proof)); u.append(li); } return u; }
+function queries(l) { const u = el("ul", "list"); (l || []).forEach((q, i) => { const li = el("li"); li.append(el("span", "small", i + 1), el("span", "", q.words), el("span", q.mark === "used" ? "pass" : "small", q.mark), el("span", "small li-more", q.good + " good of " + q.opened + " opened")); u.append(li); }); return u; }
+function fold(name, text) { const d = el("details"); d.append(el("summary", "", name), el("pre", "", text)); return d; }
+const names = {goals: "Goals", queries: "Queries", page: "Page", next: "Next", step: "Step", miss: "Failed", judge: "Check", agy: "agy", server: "Google server", answer: "Answer", line: "", note: "Note", end: "End", test: "Test"};
+function body(e) {
+  const b = el("div", "body");
+  if (e.e === "goals") b.append(goals(e.list)); else if (e.e === "queries") b.append(queries(e.list));
+  else if (e.e === "page") { b.append(el("span", e.counted ? "pass" : "fail", e.counted ? "Counted" : "Not counted: " + e.why), el("div", "", e.title), el("div", "small", e.url)); if (e.text) b.append(fold("Text of the page", e.text)); }
+  else if (e.e === "step") { b.append(el("span", "", e.what)); if (!e.ok) b.append(el("div", "fail", e.why)); }
+  else if (e.e === "miss") b.append(el("span", "", e.what), el("div", "small", e.why)); else if (e.e === "test") { b.append(el("span", e.ok ? "pass" : "fail", e.ok ? "ok" : "FAILED"), document.createTextNode("  " + e.what)); if (e.text) b.append(fold("Output", e.text)); }
+  else { const t = e.text || e.what || e.result || ""; if (t.length > 700) b.append(el("span", "", t.slice(0, 300) + "…"), fold("All of it", t)); else b.textContent = t; }
+  return b;
+}
+function show(id) {
+  open = id; events = []; list(); const r = all.get(id), m = $("main"); m.scrollTop = 0; if (!r) return m.replaceChildren(el("p", "empty", all.size ? "Choose a run on the left." : "No runs yet. A run is written here as soon as the app does a job or a test is started."));
+  const s = document.createElement("script"); s.src = "runs/" + encodeURIComponent(id) + "/run.js"; s.onload = s.onerror = () => { if (open === id) draw(r); s.remove(); }; document.head.append(s);
+}
+function draw(r) {
+  const m = $("main"), k = mark(r), facts = el("div", "facts"), last = w => [...events].reverse().find(e => e.e === w);
+  for (const t of [when(r), r.kind + " run", secs(r.secs), r.tokens ? r.tokens + " tokens" : "", r.asked_models ? r.asked_models + " small-model requests" : "", r.server ? r.server + " server searches" : "", r.agy ? r.agy + " agy turns" : "", "version " + r.version + ", commit " + r.commit]) if (t) facts.append(el("span", "", t));
+  const out = [el("p", "mark " + k, word[k] + (r.why ? ": " + r.why : "") + (k !== "pass" || r.result !== "done" ? " (" + ended(r) + ")" : "")), el("h2", "", r.name || r.asked || "(nothing heard)"), facts];
+  if (r.name && r.asked && r.asked !== r.name) out.push(el("p", "small", "Asked: " + r.asked));
+  if (r.answer) out.push(el("div", "answer" + (k === "fail" ? " fail" : ""), r.answer));
+  const g = r.goals || (last("goals") || {}).list, q = (last("queries") || {}).list; if (g && g.length) out.push(el("h3", "", "Goals"), goals(g)); if (q && q.length) out.push(el("h3", "", "Queries"), queries(q));
+  const pages = events.filter(e => e.e === "page"); if (pages.length) out.push(el("h3", "", "Pages: " + pages.filter(p => p.counted).length + " counted of " + pages.length));
+  const h = el("h3", "", "Timeline"), raw = el("label", "raw"), c = el("input"); c.type = "checkbox"; raw.append(c, document.createTextNode("Show the app’s own log lines")); h.append(raw); const ol = el("ol"); out.push(h, ol);
+  const lines = () => { ol.replaceChildren(...events.filter(e => c.checked || e.e !== "line").map(e => { const li = el("li"); li.append(el("time", "", e.s === undefined ? "" : e.s.toFixed(1) + " s"), el("span", "kind " + e.e, names[e.e] ?? e.e), body(e)); return li; })); if (!ol.children.length) ol.append(el("p", "empty", "Nothing was stored for this run.")); };
+  c.onchange = lines; lines(); m.replaceChildren(...out);
+}
+</script>
+<script src="index.js"></script>
+<script>
+for (const i of ["find", "kind", "how"]) $(i).oninput = list;
+addEventListener("hashchange", () => show(decodeURIComponent(location.hash.slice(1))));
+show(decodeURIComponent(location.hash.slice(1)) || ([...all.values()].sort((a, b) => b.at - a.at)[0] || {}).id);
+</script>
+</html>

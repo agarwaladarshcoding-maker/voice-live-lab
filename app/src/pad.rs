@@ -64,6 +64,14 @@ impl Pad {
     pub fn stuck(&mut self) { if let Some(i) = self.now() { self.goals[i].tries = self.goals[i].tries.max(TRIES) } }
     /// Something new was found: it may try again.
     pub fn helped(&mut self) { if let Some(i) = self.now() { self.goals[i].tries = 0 } }
+    /// agy may not see this window, so it only said how. Live carries it out, with new tries; after that nobody is left.
+    pub fn advised(&mut self) { if let Some(i) = self.now() { let g = &mut self.goals[i]; g.agy_out = true; g.lost = false; g.tries = 0 } }
+    /// agy tried and could not do it. A goal that Live never had, because it was agy's from the start, goes to Live now: it is not given up without its tries and searches.
+    pub fn agy_failed(&mut self) { if let Some(i) = self.now() { let new = !self.goals[i].lost && !self.takeover; let g = &mut self.goals[i]; g.agy_out = true; if new { g.who = Who::Itself; g.tries = 0 } else { g.lost = true } } }
+    /// The user wants it tried once more, or took one of the choices: what was given up is open again, and may be searched again. The old queries stay to be seen.
+    pub fn again(&mut self) { for i in self.closed() { let g = &mut self.goals[i]; *g = Goal { find: g.find, ..Goal::new(&g.text, Who::Itself, g.find) }; for q in &mut self.queries { if q.goal == i { q.goal = usize::MAX } } } self.row = 0; self.lost = 0; self.takeover = false; self.to_open() }
+    /// Better words for the queries that were not searched yet. The ones that were searched stay as they are.
+    pub fn rewrite(&mut self, list: &[String]) -> usize { let goal = self.now().unwrap_or(0); let mut l = list.iter().filter(|q| !q.trim().is_empty() && !self.queries.iter().any(|x| x.mark != Mark::Open && words(&x.words) == words(q))).cloned().collect::<Vec<_>>().into_iter(); let mut n = 0; for i in self.mine(goal) { if self.queries[i].mark == Mark::Open { if let Some(q) = l.next() { self.queries[i].words = q; n += 1 } } } n }
     pub fn fail(&mut self, what: &str, why: &str, closed: bool, private: bool) -> bool { let goal = self.now().unwrap_or(0); let what: String = what.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect(); if self.ways.iter().any(|w| w.what == what && w.why == why) { return false } self.ways.push(Way { goal, what, why: why.into(), closed, private }); true }
     /// Was exactly this tried already, without effect?
     pub fn failed(&self, what: &str) -> Option<&Way> { let w = what.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase(); self.ways.iter().find(|x| x.what.to_lowercase() == w) }
@@ -90,8 +98,8 @@ impl Pad {
             if !can.any { self.close(i, "the time for this job is used up"); continue }
             let g = &self.goals[i]; let agys = g.who == Who::Agy || self.takeover;
             if agys && can.agy && !g.agy_out { return Next::Agy }
-            if g.agy_out || g.lost { self.close(i, if can.agy { "agy could not do it either" } else { "nothing is left to try" }); continue }
-            if g.tries < TRIES && !agys || agys && !can.agy && g.tries < TRIES { return Next::Live }
+            if g.tries < TRIES && !g.lost && (!agys || !can.agy || g.agy_out) { return Next::Live }
+            if g.lost || g.agy_out && agys { self.close(i, if g.agy_out { "agy could not do it either" } else { "nothing is left to try" }); continue }
             if can.search && can.time { if let Some(q) = self.query(i) { return Next::Search(q) } if self.mine(i).is_empty() { return Next::Queries } }
             if can.server && can.time && !g.server { return Next::Server }
             // Live could not do it, with all the help there is.
@@ -145,6 +153,8 @@ mod tests { use super::*;
     }
     #[test] fn a_goal_with_agys_name_is_no_loss_for_live() { let mut p = Pad::default(); p.plan(&[("Decide which one".into(), Who::Agy, true), ("It is written down".into(), Who::Itself, false)], true); assert_eq!(p.next(ALL_THERE), Next::Agy); p.tick(0, Proof::Log("x".into()), Who::Agy); assert_eq!(p.next(ALL_THERE), Next::Live); assert_eq!(p.lost, 0) }
     #[test] fn without_agy_live_does_its_goals_too() { let no = Can { agy: false, ..ALL_THERE }; let mut p = Pad::default(); p.plan(&[("Decide".into(), Who::Agy, true)], true); assert_eq!(p.next(no), Next::Live); p.stuck(); assert_eq!(p.next(no), Next::Queries); p.add_queries(&["x y".into()]); p.searched(0, false, 0, 0); assert_eq!(p.next(no), Next::Server); p.goals[0].server = true; assert_eq!(p.next(no), Next::End); assert_eq!(p.closed(), [0]) }
+    #[test] fn advice_is_carried_out_by_live() { let mut p = pad(&["It is pinned"]); lose(&mut p, "a"); p.advised(); assert_eq!(p.next(ALL_THERE), Next::Live); p.missed(); assert_eq!(p.next(ALL_THERE), Next::Live); p.missed(); assert_eq!(p.next(ALL_THERE), Next::End); assert_eq!(p.closed(), [0]); let mut p = pad(&["A"]); lose(&mut p, "a"); p.agy_failed(); assert_eq!(p.next(ALL_THERE), Next::End) }
+    #[test] fn only_open_queries_are_rewritten() { let mut p = pad(&["A"]); p.stuck(); five(&mut p, "a"); p.searched(0, false, 1, 1); p.searched(1, false, 1, 1); assert_eq!(p.rewrite(&["better one".into(), "a alpha".into(), "better two".into()]), 2); assert_eq!(p.queries.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), ["a alpha", "a beta", "better one", "better two", "a epsilon"]) }
     #[test] fn time_ends_the_search_first_and_then_the_job() { let mut p = pad(&["A"]); p.stuck(); five(&mut p, "a"); assert_eq!(p.next(Can { time: false, ..ALL_THERE }), Next::Agy); let mut p = pad(&["A", "B"]); assert_eq!(p.next(Can { any: false, ..ALL_THERE }), Next::End); assert_eq!(p.closed().len(), 2) }
     #[test] fn a_claim_is_no_tick() { let mut p = pad(&["Starred", "Muted"]); p.work_on(2); assert_eq!(p.goals[0].state, State::Claimed); assert_eq!(p.now(), Some(1)); p.tick(1, Proof::Log("x".into()), Who::Itself); assert_eq!(p.unproven(), [0]); assert_eq!(p.next(ALL_THERE), Next::End); p.reopen(0); assert_eq!(p.now(), Some(0)); p.work_on(9); assert_eq!(p.now(), Some(0)) }
     #[test] fn a_closed_way_never_closes_the_goal() { let mut p = pad(&["It plays"]); p.fail("a.com", "needs a subscription", true, false); p.choice("a.com", "a subscription", "₹79 a month"); assert_eq!(p.next(ALL_THERE), Next::Live); assert!(p.goals[0].open()); assert!(!p.fail("a.com", "needs a subscription", true, false)); assert!(p.failed(" A.com ").is_some()); assert!(p.report().contains("I could not")) }

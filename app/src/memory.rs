@@ -9,7 +9,7 @@ fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EP
 fn load() -> Vec<Value> { dir().and_then(|d| std::fs::read_to_string(d.join("memory.jsonl")).ok()).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() }
 /// What the user typed or dictated into a page is not kept, only that something was written. What a command printed is not kept either: tomorrow it is wrong.
 pub fn plain(s: &str) -> String { if s.starts_with("typed ") { "wrote the text".into() } else { s.split(" (it printed").next().unwrap_or("").chars().take(140).collect() } }
-pub struct Job<'a> { pub words: &'a str, pub how: &'a str, pub did: &'a [String], pub failed: &'a [String], pub learned: &'a [String], pub place: String }
+pub struct Job<'a> { pub words: &'a str, pub how: &'a str, pub did: &'a [String], pub failed: Vec<String>, pub learned: Vec<String>, pub place: String }
 /// The working thread and the window both change the file.
 static FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn store(all: &[Value]) { let from = all.len().saturating_sub(1000); write("memory.jsonl", &all[from..].iter().map(|v| format!("{v}\n")).collect::<String>()) }
@@ -22,12 +22,12 @@ pub fn forget_all() { let _g = FILE.lock().unwrap(); let mut all = load(); for v
 pub fn add(j: &Job) {
     let _g = FILE.lock().unwrap();
     let list = |v: &[String], n: usize| v.iter().rev().take(n).rev().map(|s| plain(s)).collect::<Vec<_>>();
-    let mut all = load(); all.push(json!({"t": now(), "words": j.words.trim().chars().take(300).collect::<String>(), "how": j.how, "did": list(j.did, 12), "failed": list(j.failed, 4), "learned": list(j.learned, 5), "place": j.place}));
+    let mut all = load(); all.push(json!({"t": now(), "words": j.words.trim().chars().take(300).collect::<String>(), "how": j.how, "did": list(j.did, 12), "failed": list(&j.failed, 4), "learned": list(&j.learned, 5), "place": j.place}));
     store(&all);
 }
 pub fn notepad(j: &Job, looked: &[String]) {
     let part = |t: &str, v: &[String]| if v.is_empty() { String::new() } else { format!("\n## {t}\n{}", v.iter().map(|s| format!("- {}\n", plain(s))).collect::<String>()) };
-    write("notepad.md", &format!("# {}\nNow: {}. In: {}\n{}{}{}{}", j.words.trim(), j.how, j.place, part("Done", j.did), part("Did not work", j.failed), part("Looked up", looked), part("Learned", j.learned)));
+    write("notepad.md", &format!("# {}\nNow: {}. In: {}\n{}{}{}{}", j.words.trim(), j.how, j.place, part("Done", j.did), part("Did not work", &j.failed), part("Looked up", looked), part("Learned", &j.learned)));
 }
 pub fn clear() { if let Some(d) = dir() { for f in ["memory.jsonl", "notepad.md", "undo.jsonl"] { let _ = std::fs::remove_file(d.join(f)); } } }
 
