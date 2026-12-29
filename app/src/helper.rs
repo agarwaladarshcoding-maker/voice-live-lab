@@ -14,7 +14,7 @@ fn run_until(args: &[&str], secs: u64, off: fn() -> bool) -> Option<String> {
     let dir = empty_dir()?;
     let mut c = Command::new(agy()?); if let Ok(h) = std::env::var("ADA_REAL_HOME") { c.env("HOME", h); }
     let mut p = c.args(args).current_dir(dir).env_remove("GEMINI_API_KEY").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?; let t = Instant::now();
-    loop { match p.try_wait().ok()? { Some(s) => { let mut o = String::new(); std::io::Read::read_to_string(p.stdout.as_mut()?, &mut o).ok()?; return s.success().then_some(o) } None if t.elapsed().as_secs() > secs || off() => { let _ = p.kill(); let _ = p.wait(); return None } None => std::thread::sleep(Duration::from_millis(50)) } }
+    loop { match p.try_wait().ok()? { Some(s) => { let mut o = String::new(); std::io::Read::read_to_string(p.stdout.as_mut()?, &mut o).ok()?; return s.success().then_some(o) } None if t.elapsed() >= Duration::from_secs(secs) || off() => { let _ = p.kill(); let _ = p.wait(); return None } None => std::thread::sleep(Duration::from_millis(50)) } }
 }
 /// "ok", "missing" (not installed) or "signin".
 pub fn check() -> &'static str { if agy().is_none() { return "missing" } if run(&["models"], 30).is_some_and(|o| o.contains("helium")) { "ok" } else { "signin" } }
@@ -24,8 +24,11 @@ pub fn logout() -> bool { let out = run(&["logout"], 20).is_some(); if out { EMP
 /// What agy itself says about its limits: name, per cent left, when it is full again. Takes about 8 s.
 pub fn usage() -> Option<Vec<(String, f64, String)>> { asked(30, || false) }
 fn asked(secs: u64, off: fn() -> bool) -> Option<Vec<(String, f64, String)>> { let l = limits(&run_until(&["usage", "--json"], secs, off)?)?; if !l.is_empty() && l.iter().all(|x| x.1 >= 1.0) { EMPTY.store(0, SeqCst) } Some(l) }
+/// Timeout for `still_empty()`'s `usage --json` re-check; `brain::aside_for` waits slightly longer so they do not race.
+pub const STILL_EMPTY_SECS: u64 = 15;
+pub const fn still_empty_wait() -> Duration { Duration::from_secs(STILL_EMPTY_SECS + 1) }
 /// It was used up. Is it still? The user may have signed in with another account meanwhile, so agy itself is asked.
-pub fn still_empty() -> bool { empty().is_some() && { let _ = asked(15, crate::stopped); empty().is_some() } }
+pub fn still_empty() -> bool { empty().is_some() && { let _ = asked(STILL_EMPTY_SECS, crate::stopped); empty().is_some() } }
 fn limits(s: &str) -> Option<Vec<(String, f64, String)>> {
     let v: Value = serde_json::from_str(s.trim()).ok()?; let all = v["command"]["data"]["groups"].as_array()?; match spent(all) { Some(t) => until(t), None if all.iter().any(|g| !other(g) && g["buckets"].as_array().is_some_and(|b| b.iter().any(|b| b["disabled"] != true))) => EMPTY.store(0, SeqCst), None => {} } // only the Gemini limits count: another account may be full while its Claude limit is empty
     Some(all.iter().flat_map(|g| g["buckets"].as_array().into_iter().flatten()).filter(|b| b["disabled"] != true).filter_map(|b| Some((match b["window"].as_str()? { "weekly" => "Weekly".to_string(), "5h" => "Session".to_string(), w => w.to_string() }, (b["remaining_fraction"].as_f64()? * 100.0).clamp(0.0, 100.0).round(), b["reset_time"].as_str().unwrap_or("").to_string()))).collect())
@@ -186,5 +189,9 @@ mod tests { use super::*;
         assert!(j(r#"{"event":"result","result":{"status":"SUCCESS","response":"Battery 0%, error 429, quota exhausted"}}"#).is_none()); assert!(j(r#"{"event":"result","result":{"status":"ERROR","response":"the quota page","error":"tool failed"}}"#).is_none()); assert!(j(r#"{"event":"step_update","message":"429"}"#).is_none());
         let g = |name: &str, left: f64| json!({"display_name": name, "buckets": [{"remaining_fraction": left, "reset_time": "2026-12-29T19:08:58Z"}]});
         assert_eq!(spent(&[g("Gemini Models", 0.0)]), Some(t)); assert_eq!(spent(&[g("Gemini Models", 0.4), g("Claude and GPT models", 0.0)]), None);
+    }
+    #[test] fn still_empty_wait_exceeds_subprocess_timeout() {
+        assert_eq!(STILL_EMPTY_SECS, 15);
+        assert!(still_empty_wait() > Duration::from_secs(STILL_EMPTY_SECS));
     }
 }

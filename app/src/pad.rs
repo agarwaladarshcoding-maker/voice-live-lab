@@ -25,6 +25,258 @@ impl Proof { pub fn shown(&self) -> String { match self { Proof::Log(s) => forma
 pub const TRIES: u32 = 2; pub const QUERIES: usize = 5; const ROW: u32 = 2; const ALL: u32 = 3;
 /// All searching of a job, and the job itself from its first search on. The difference is agy's.
 pub const SEARCHING: Duration = Duration::from_secs(450); pub const LONG: Duration = Duration::from_secs(600);
+/// Extended cap for genuinely heavy/long/iterative `agy` loops (30 minutes).
+pub const HEAVY_LONG: Duration = Duration::from_secs(1800);
+pub const AGY_TURNS: u32 = 14;
+pub const HEAVY_AGY_TURNS: u32 = 60;
+pub const PARTNER_TURNS: u32 = 25;
+pub const HEAVY_PARTNER_TURNS: u32 = 60;
+pub const AGY_LOST: u32 = 3;
+pub const HEAVY_AGY_LOST: u32 = 5;
+
+/// Loop caps selected dynamically: normal jobs keep existing limits; only heavy loops are lifted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LoopCaps {
+    pub agy_turns: u32,
+    pub partner_turns: u32,
+    pub agy_lost: u32,
+    pub long: Duration,
+}
+pub const fn loop_caps(heavy: bool) -> LoopCaps {
+    if heavy {
+        LoopCaps { agy_turns: HEAVY_AGY_TURNS, partner_turns: HEAVY_PARTNER_TURNS, agy_lost: HEAVY_AGY_LOST, long: HEAVY_LONG }
+    } else {
+        LoopCaps { agy_turns: AGY_TURNS, partner_turns: PARTNER_TURNS, agy_lost: AGY_LOST, long: LONG }
+    }
+}
+pub fn time_left(elapsed: Duration, heavy: bool) -> bool { elapsed < loop_caps(heavy).long }
+
+/// Strict plain-code predicate: returns `true` ONLY for genuinely heavy, long-running, or iterative loop tasks
+/// (video editing/rendering/transcoding/exporting, audio/batch processing of many files, iterative build/test/fix loops,
+/// multi-stage pipelines/migrations, or explicit "keep looping / repeat until done / over and over").
+/// Simple/single-step requests stay `false` so they remain on `grammar -> Live -> Box 10+10`.
+pub fn heavy_loop_task(text: &str) -> bool {
+    let raw = text.trim().to_lowercase().replace('’', "'");
+    if raw.is_empty() { return false }
+    let tokens: Vec<&str> = raw.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if tokens.len() < 2 { return false }
+    let norm = format!(" {} ", tokens.join(" "));
+    let has_any = |phrases: &[&str]| phrases.iter().any(|p| norm.contains(p));
+    let has_word = |words: &[&str]| tokens.iter().any(|w| words.contains(w));
+
+    let has_action_clause = has_any(&[
+        " and then ", " until ", " keep looping ", " keep going until ", " repeat until ",
+        " loop until ", " over and over ",
+    ]);
+    let starts_info = [
+        "how do i ", "how do you ", "how can i ", "how to ", "what is ", "what are ",
+        "what does ", "which is ", "which ", "where can i ", "where do i ", "where is ",
+        "when is ", "when does ", "when did ", "who is ", "why is ", "why does ", "why did ",
+        "explain ", "compare ",
+    ].iter().any(|p| norm.trim_start().starts_with(p));
+    let starts_search = ["search ", "search for ", "google ", "look up ", "find ", "find me "]
+        .iter().any(|p| norm.trim_start().starts_with(p));
+    if starts_info && !has_action_clause { return false }
+    if starts_search && !has_action_clause && !has_any(&[
+        " and batch ", " and transcode ", " and render ", " and export ",
+        " and resize ", " and convert ", " and process ", " and migrate ", " and run ",
+    ]) {
+        return false;
+    }
+
+    // (A) Explicit looping / iterative "keep going until..." phrases.
+    if has_any(&[
+        " keep looping ", " keep going until ", " keep trying until ", " keep running until ",
+        " keep working until ", " keep iterating ", " keep repeating ", " keep fixing ",
+        " keep building ", " keep retrying ", " keep debugging ", " keep testing ",
+        " keep processing ", " keep rendering ", " keep editing ", " keep refactoring ",
+        " repeat until ", " loop until ", " iterate until ", " retry until ", " run until ",
+        " try until ", " work until ", " fix until ", " build until ", " debug until ",
+        " test until ", " until done ", " until finished ", " until complete ",
+        " until completed ", " until it passes ", " until they pass ", " until all pass ",
+        " until tests pass ", " until it builds ", " until it compiles ", " until it works ",
+        " until it succeeds ", " until green ", " until zero errors ", " until no errors ",
+        " until zero warnings ", " until no warnings ", " until error free ",
+        " over and over ", " round after round ", " in a loop ", " iterative loop ",
+        " fix loop ", " retry loop ", " build loop ", " test loop ",
+        " multi round ", " multiround ", " again and again ",
+    ]) {
+        return true;
+    }
+    let has_loop_work = has_word(&[
+        "keep", "repeat", "repeating", "loop", "looping", "iterate", "iterating", "iterative",
+        "retry", "retrying", "fix", "fixing", "build", "building", "rebuild", "rebuilding",
+        "compile", "compiling", "test", "tests", "testing", "run", "running", "process",
+        "processing", "render", "rendering", "export", "exporting", "convert", "converting",
+        "transcode", "transcoding", "migrate", "migrating",
+    ]);
+    if has_loop_work && norm.contains(" until ") && has_any(&[
+        " pass ", " passes ", " passing ", " green ", " done ", " finished ", " complete ",
+        " completed ", " succeeds ", " succeed ", " builds ", " compiles ", " zero errors ",
+        " no errors ", " zero warnings ", " no warnings ", " error free ",
+    ]) {
+        return true;
+    }
+
+    // (B) Video editing / rendering / transcoding / exporting (and 3D/animation rendering).
+    let no_final_cut = norm.replace(" final cut ", " finalcut ");
+    let no_meta_edit = no_final_cut
+        .replace(" edit video title ", " ")
+        .replace(" edit the video title ", " ")
+        .replace(" edit video description ", " ")
+        .replace(" edit the video description ", " ")
+        .replace(" edit video settings ", " ")
+        .replace(" edit the video settings ", " ");
+    let video_nouns = [
+        "video", "videos", "footage", "clip", "clips", "timeline", "reel", "reels",
+        "ffmpeg", "handbrake", "premiere", "davinci", "imovie", "blender",
+        "mp4", "mov", "mkv", "webm", "prores", "avi", "m4v",
+        "4k", "1080p", "2160p", "60fps", "hevc", "h264", "h265", "x264", "x265",
+    ];
+    let has_video_noun = has_word(&video_nouns) || has_any(&[
+        " final cut ", " after effects ", " screen recording ", " screen recordings ",
+        " video project ", " movie project ",
+    ]);
+    let video_verb_tokens: Vec<&str> = no_meta_edit.split_whitespace().collect();
+    let has_video_verb = video_verb_tokens.iter().any(|w| matches!(*w,
+        "edit" | "editing" | "render" | "rendering" | "transcode" | "transcoding" |
+        "encode" | "encoding" | "export" | "exporting" | "stitch" | "stitching" |
+        "trim" | "trimming" | "splice" | "splicing" | "concat" | "concatenate" |
+        "concatenating" | "reencode" | "compress" | "compressing" | "upscale" |
+        "upscaling" | "grade" | "grading" | "stabilize" | "stabilizing" | "remux" |
+        "demux" | "cut" | "cutting" | "subtitle" | "subtitling" | "caption" |
+        "captioning" | "convert" | "converting"
+    )) || has_any(&[" re encode ", " color grade ", " color grading "]);
+    if has_video_noun && has_video_verb { return true }
+    if has_word(&["render", "rendering"]) && has_word(&[
+        "animation", "scene", "3d", "frames", "frame", "project", "sequence",
+        "composition", "comp", "mesh", "blender", "movie",
+    ]) {
+        return true;
+    }
+
+    // (C) Audio / image / file batch processing of many files.
+    if has_any(&[
+        " batch process ", " batch processing ", " batch convert ", " batch converting ",
+        " batch resize ", " batch resizing ", " batch rename ", " batch renaming ",
+        " batch compress ", " batch compressing ", " batch transcode ", " batch transcoding ",
+        " batch encode ", " batch encoding ", " batch export ", " batch exporting ",
+        " batch edit ", " batch editing ", " batch optimize ", " batch optimizing ",
+        " batch normalize ", " batch normalizing ", " batch watermark ", " batch watermarking ",
+        " batch crop ", " batch cropping ", " batch upscale ", " batch upscaling ",
+        " batch transcribe ", " batch transcribing ", " batch ocr ",
+        " bulk process ", " bulk convert ", " bulk resize ", " bulk rename ",
+        " bulk compress ", " bulk export ", " bulk transcode ", " bulk encode ",
+        " bulk edit ", " bulk optimize ", " bulk transcribe ",
+    ]) {
+        return true;
+    }
+    let media_or_file_nouns = [
+        "file", "files", "image", "images", "photo", "photos", "picture", "pictures",
+        "screenshot", "screenshots", "video", "videos", "clip", "clips", "audio",
+        "recording", "recordings", "podcast", "podcasts", "track", "tracks", "song", "songs",
+        "pdf", "pdfs", "csv", "csvs", "json", "document", "documents", "docs",
+        "frame", "frames", "asset", "assets", "invoice", "invoices", "receipt", "receipts",
+        "scan", "scans", "wav", "mp3", "flac", "m4a", "png", "jpg", "jpeg", "webp", "heic", "raw",
+    ];
+    let has_many_count = tokens.iter().enumerate().any(|(i, w)| {
+        w.parse::<usize>().is_ok_and(|n| n >= 10)
+            && tokens[i + 1..].iter().take(3).any(|n| media_or_file_nouns.contains(n))
+    });
+    let has_batch_quant = has_many_count
+        || has_word(&["batch", "bulk", "hundreds", "thousands", "dozens"])
+        || has_any(&[
+            " entire folder ", " whole folder ", " multiple folders ", " folder of ",
+            " directory of ", " across all ",
+            " every file ", " each file ", " all files ", " all images ", " all photos ",
+            " all pictures ", " all screenshots ", " all videos ", " all clips ",
+            " all audio ", " all recordings ", " all podcasts ", " all tracks ", " all songs ",
+            " all wav ", " all mp3 ", " all flac ", " all pdfs ", " all pdf ", " all csv ",
+            " all json ", " all documents ", " all docs ", " all raw ", " all png ",
+            " all jpg ", " all jpeg ", " all webp ", " all heic ", " all mov ", " all mp4 ",
+            " all mkv ", " all pages ", " all frames ",
+        ]);
+    let has_process_verb = has_word(&[
+        "process", "processing", "convert", "converting", "resize", "resizing",
+        "crop", "cropping", "compress", "compressing", "transcode", "transcoding",
+        "encode", "encoding", "export", "exporting", "optimize", "optimizing",
+        "normalize", "normalizing", "denoise", "denoising", "transcribe", "transcribing",
+        "watermark", "watermarking", "upscale", "upscaling", "rename", "renaming",
+        "reformat", "reformatting", "extract", "extracting", "ocr", "parse", "parsing",
+        "transform", "transforming", "migrate", "migrating", "index", "indexing",
+        "dedupe", "deduplicate", "deduplicating", "tag", "tagging", "merge", "merging",
+        "split", "splitting", "reencode", "master", "mastering", "mix", "mixing",
+        "bounce", "bouncing", "strip", "stripping", "filter", "filtering", "scrape", "scraping",
+    ]) || has_any(&[" re encode "]);
+    if has_batch_quant && has_process_verb { return true }
+    let has_audio_noun = has_word(&[
+        "audio", "podcast", "podcasts", "recording", "recordings", "wav", "flac", "mp3", "m4a",
+        "stems", "mixdown", "multitrack",
+    ]);
+    let has_audio_verb = has_word(&[
+        "transcribe", "transcribing", "denoise", "denoising", "normalize", "normalizing",
+        "master", "mastering", "transcode", "transcoding", "encode", "encoding",
+        "convert", "converting", "bounce", "bouncing",
+    ]);
+    if has_audio_noun && has_audio_verb { return true }
+
+    // (D) Iterative code / build / test / fix loops.
+    if has_any(&[
+        " build test fix ", " compile test fix ", " test fix loop ",
+        " build fix loop ", " edit compile test ",
+    ]) {
+        return true;
+    }
+    let has_build = has_word(&[
+        "build", "building", "rebuild", "rebuilding", "compile", "compiling",
+        "recompile", "recompiling", "cargo", "cmake", "gradle", "maven",
+        "webpack", "vite", "tsc", "pytest",
+    ]);
+    let has_test = has_word(&[
+        "test", "tests", "testing", "retest", "lint", "linting",
+        "typecheck", "clippy", "benchmark", "verify",
+    ]);
+    let has_fix = has_word(&[
+        "fix", "fixing", "debug", "debugging", "patch", "patching",
+        "refactor", "refactoring", "repair", "resolve",
+    ]);
+    let has_code_loop_cue = has_word(&[
+        "loop", "looping", "iterate", "iterating", "iterative", "repeat", "repeating",
+        "repeatedly", "rounds", "until", "multiround",
+    ]) || has_any(&[
+        " multi round ", " over and over ", " again and again ", " round after round ",
+    ]);
+    if (has_build && has_test && has_fix) || (has_code_loop_cue && (has_build || has_test || has_fix)) {
+        return true;
+    }
+
+    // (E) Multi-stage pipelines / migrations.
+    let has_pipe_verb = has_word(&[
+        "run", "running", "execute", "executing", "build", "building", "setup", "create",
+        "migrate", "migrating", "backfill", "complete", "perform", "orchestrate",
+        "deploy", "upgrade", "convert", "process",
+    ]) || has_any(&[" set up "]);
+    if has_pipe_verb && has_any(&[
+        " multi stage ", " multistage ", " stage by stage ", " phase by phase ",
+        " multi step pipeline ", " multistep pipeline ", " end to end pipeline ",
+        " data pipeline ", " etl pipeline ", " build pipeline ", " ci cd pipeline ",
+        " video pipeline ", " audio pipeline ", " processing pipeline ",
+        " migration pipeline ", " deployment pipeline ", " release pipeline ",
+        " rendering pipeline ", " transcoding pipeline ",
+        " database migration ", " schema migration ", " data migration ",
+        " full migration ", " codebase migration ", " repo migration ",
+        " run migration ", " run migrations ",
+    ]) {
+        return true;
+    }
+    let has_pipe_or_mig = has_word(&["migrate", "migrating", "migration", "migrations", "pipeline", "pipelines"]);
+    let has_pipe_scope = has_word(&[
+        "database", "db", "schema", "tables", "table", "backfill", "codebase", "repo",
+        "repository", "repositories", "legacy", "stage", "stages", "phase", "phases",
+        "multi", "etl", "batch", "bulk", "all", "every", "across", "pipeline",
+    ]) || has_any(&[" end to end "]);
+    has_pipe_or_mig && has_pipe_scope && has_pipe_verb
+}
 
 #[derive(Default, Debug)]
 pub struct Pad { pub goals: Vec<Goal>, /** The goal that is being worked on. */ at: usize, pub queries: Vec<Query>, pub pages: Vec<Page>, pub ways: Vec<Way>, pub facts: Vec<Fact>, pub choices: Vec<Choice>, row: u32, lost: u32, pub takeover: bool }
@@ -160,4 +412,99 @@ mod tests { use super::*;
     }
     #[test] fn alike_or_not() { assert!(alike("newest One Piece episode", "One Piece newest episodes list")); assert!(!alike("episode 1179", "episode 1180")); assert!(!alike("mute Ravi", "star Asha")) }
     #[test] fn old_pages_are_used_again() { let mut p = pad(&["A"]); let page = |u: &str, counted: bool, t: &str| Page { url: u.into(), title: u.into(), counted, why: String::new(), text: t.into() }; p.pages = vec![page("a", true, "The newest episode of the show plays here"), page("b", false, "newest episode show"), page("c", true, "Cooking rice")]; assert_eq!(p.old_pages("newest episode of the show").iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), ["a"]) }
+    #[test] fn heavy_loop_task_positives_and_negatives() {
+        for heavy in [
+            "Edit and render the 4K video timeline",
+            "Transcode all 30 MKV videos to MP4 using ffmpeg",
+            "Export the video project in Final Cut Pro",
+            "Render the Blender animation scene",
+            "Batch resize 200 images in Downloads to WebP",
+            "Batch process and normalize all 40 podcast audio recordings",
+            "Convert all WAV files in ~/Audio to MP3",
+            "Merge all 20 PDF files into one report",
+            "Run a build, test, and fix loop until cargo test passes",
+            "Keep fixing failing tests and rebuilding until all tests pass",
+            "Multi-round refactor and fix failing tests",
+            "Build, test, and fix the Rust app",
+            "Run a multi-stage database migration and backfill all tables",
+            "Set up and run the ETL data pipeline",
+            "Keep looping and repeat until done",
+            "Try over and over until zero errors",
+        ] {
+            assert!(heavy_loop_task(heavy), "expected heavy: {heavy}");
+        }
+        for simple in [
+            "",
+            "Open Calculator",
+            "2+2+2",
+            "find latest email",
+            "search Python version",
+            "scroll down",
+            "send message",
+            "check weather",
+            "play episode",
+            "play the latest One Piece episode",
+            "open Final Cut Pro",
+            "open video editor",
+            "play the video",
+            "download the video",
+            "send video to Rahul",
+            "edit video title",
+            "how do I transcode video with ffmpeg?",
+            "search batch image converter",
+            "find latest email about database migration",
+            "find latest email about batch processing",
+            "database migration status",
+            "wait until download complete",
+            "mute Kabir until 5 pm",
+            "keep awake until 6 pm",
+            "run tests",
+            "build the project",
+            "fix this typo",
+            "delete all messages from Asha",
+            "rename report.pdf to final.pdf",
+            "convert 100 usd to inr",
+            "export this note to PDF",
+            "check if the build passed",
+            "open pipeline settings",
+        ] {
+            assert!(!heavy_loop_task(simple), "expected non-heavy: {simple}");
+        }
+    }
+    #[test] fn loop_caps_and_heavy_long_timeout() {
+        let normal = loop_caps(false);
+        assert_eq!(normal.agy_turns, 14);
+        assert_eq!(normal.partner_turns, 25);
+        assert_eq!(normal.agy_lost, 3);
+        assert_eq!(normal.long, Duration::from_secs(600));
+        let heavy = loop_caps(true);
+        assert_eq!(heavy.agy_turns, 60);
+        assert_eq!(heavy.partner_turns, 60);
+        assert_eq!(heavy.agy_lost, 5);
+        assert_eq!(heavy.long, Duration::from_secs(1800));
+        assert!(time_left(Duration::from_secs(599), false));
+        assert!(!time_left(Duration::from_secs(600), false));
+        assert!(time_left(Duration::from_secs(600), true));
+        assert!(time_left(Duration::from_secs(1799), true));
+        assert!(!time_left(Duration::from_secs(1800), true));
+        // Normal pad closes at 600s; heavy pad stays open at 700s and closes at 1800s.
+        let mut p_norm = pad(&["Render clip"]);
+        assert_eq!(p_norm.next(Can { any: time_left(Duration::from_secs(700), false), ..ALL_THERE }), Next::End);
+        assert_eq!(p_norm.closed(), [0]);
+        let mut p_heavy = pad(&["Render clip"]);
+        assert_eq!(p_heavy.next(Can { any: time_left(Duration::from_secs(700), true), ..ALL_THERE }), Next::Live);
+        assert!(p_heavy.closed().is_empty());
+        assert_eq!(p_heavy.next(Can { any: time_left(Duration::from_secs(1800), true), ..ALL_THERE }), Next::End);
+        assert_eq!(p_heavy.closed(), [0]);
+    }
+    #[test] fn advised_resets_lost_for_live_fallback_even_in_takeover() {
+        let mut p = pad(&["A", "B", "C"]);
+        lose(&mut p, "aa");
+        p.tick(0, Proof::Log("x".into()), Who::Agy);
+        lose(&mut p, "bb");
+        assert!(p.takeover);
+        p.advised();
+        assert_eq!(p.next(Can { agy: false, ..ALL_THERE }), Next::Live);
+        assert!(p.closed().is_empty());
+    }
 }
