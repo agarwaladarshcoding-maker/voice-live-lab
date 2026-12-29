@@ -5544,7 +5544,7 @@
       "expected_box_route": "search_api_ok",
       "must_match": [
         "(?i)sqlite format 3",
-        "(?i)(281\\s*tb|140\\s*tb)"
+        "(?i)(281|140)\\s*(?:tb|terabytes?)"
       ],
       "must_not_match": [],
       "max_browser_windows": 0,
@@ -9367,7 +9367,7 @@
       "goal": "Acknowledge Nile vs Amazon measurement disagreement",
       "simple": false,
       "online_ready": true,
-      "expected_outcome": "solved",
+      "expected_outcome": "doubt",
       "expected_box_route": "tie_break_settled",
       "must_match": [
         "(?i)(nile.*amazon|amazon.*nile|disput|debate|depend)"

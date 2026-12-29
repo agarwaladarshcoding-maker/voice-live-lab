@@ -217,6 +217,12 @@ fn hit_ok(windows: &[(i64, i64, CGRect)], p: CGPoint, pid: i64, me: i64, main: O
     windows.iter().find(|w| w.0 != me && (w.0 == pid || w.1 == 0) && has(&w.2)).is_some_and(|w| w.0 == pid && (w.1 > 0 || main.is_none_or(|m| has(&m) || w.2.size.width * w.2.size.height < m.size.width * m.size.height * 0.5)))
 }
 
+pub fn text_value_field(kind: &str, raw: &str, label: &str, secret: bool, role: &str) -> String {
+    if secret { "(hidden)".into() }
+    else if matches!(kind, "field") || (kind == "text" && !raw.trim().is_empty() && raw.trim() != label.trim()) { clean(raw, 200) }
+    else if role == "AXPopUpButton" { clean(raw, 60) }
+    else { String::new() }
+}
 fn read_once() -> Option<(Screen, bool)> { unsafe {
     let (pid, app) = front_app()?;
     let ax = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(ax.0, 0.6);
@@ -267,7 +273,7 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
             let mut label = [text(at(1)), text(at(2)), text(at(7))].into_iter().find(|s| !s.trim().is_empty()).unwrap_or_default();
             if label.is_empty() && matches!(kind, "text" | "heading") { label = raw.clone() }
             if label.is_empty() && kind != "field" && kind != "text" { let mut o = vec![]; child_text(e.0, 0, &mut o); label = o.join(", ") }
-            let value = if secret { "(hidden)".into() } else if matches!(kind, "field") || (kind == "text" && !raw.trim().is_empty() && raw.trim() != label.trim()) { clean(&raw, 200) } else if role == "AXPopUpButton" { clean(&raw, 60) } else { String::new() };
+            let value = text_value_field(kind, &raw, &label, secret, role.as_str());
             let v = at(3); let on = matches!(kind, "tab" | "checkbox") && !v.is_null() && (CFEqual(v, kCFBooleanTrue) != 0 || CFGetTypeID(v) == CFNumberGetTypeID() && { let mut n = 0i64; CFNumberGetValue(v, 4, &mut n as *mut _ as _); n == 1 });
             let off = matches!(kind, "button" | "tab" | "checkbox" | "menu item"); let off = off && { let v = at(9); !v.is_null() && CFGetTypeID(v) == CFGetTypeID(kCFBooleanTrue) && CFEqual(v, kCFBooleanTrue) == 0 };
             if label.is_empty() && matches!(kind, "button" | "link" | "checkbox" | "tab") { label = string_of(e.0, "AXHelp").unwrap_or_default() } // the words that come up under the pointer
@@ -433,4 +439,12 @@ mod tests { use super::*;
         assert!(ok(p(10.0, 10.0))); assert!(ok(p(850.0, 650.0))); assert!(!ok(p(150.0, 150.0)), "another app covers it"); assert!(!ok(p(1000.0, 100.0)), "another window of the app"); assert!(!ok(p(1900.0, 1900.0)));
     }
     #[test] fn playing_is_seen() { assert!(plays("   pid 5(Google Chrome): [0x1] 00:01 NoDisplaySleepAssertion named: \"Video Wake Lock\"")); assert!(!plays("   pid 5(Google Chrome): [0x1] 00:01 NoIdleSleepAssertion named: \"WebRTC\"")) }
+    #[test] fn text_value_field_preserves_calculator_and_masks_secrets() {
+        assert_eq!(text_value_field("text", "42", "Display", false, "AXStaticText"), "42");
+        assert_eq!(text_value_field("text", "42", "42", false, "AXStaticText"), "");
+        assert_eq!(text_value_field("field", "supersecret", "Password", true, "AXTextField"), "(hidden)");
+        assert_eq!(text_value_field("field", "hello", "Search", false, "AXTextField"), "hello");
+        assert_eq!(text_value_field("button", "Option A", "Menu", false, "AXPopUpButton"), "Option A");
+        assert_eq!(text_value_field("button", "ignored", "OK", false, "AXButton"), "");
+    }
 }

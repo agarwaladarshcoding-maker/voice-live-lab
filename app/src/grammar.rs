@@ -11,10 +11,16 @@
 
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "10.10.2";
+pub const VERSION: &str = "10.10.3";
 
 const SCROLL_BIG: i32 = 600;
 const SCROLL_SMALL: i32 = 200;
+
+/// Converts a scroll delta in logical pixels (200 small / 600 big) to wheel event steps.
+pub fn scroll_steps(dy: i32) -> usize {
+    let mag = dy.unsigned_abs();
+    ((mag.saturating_add(99)) / 100).clamp(1, 10) as usize
+}
 const REPEAT_SCROLL_TTL: Duration = Duration::from_secs(15);
 const MAX_MATH_DEPTH: usize = 32;
 
@@ -960,5 +966,50 @@ mod tests {
         let total = t.elapsed();
         let avg = total / (iters * samples.len() as u32);
         assert!(avg < Duration::from_millis(1), "avg parse took {avg:?}");
+    }
+
+    #[test]
+    fn scroll_steps_and_p95_and_last_scroll_clear() {
+        assert_eq!(scroll_steps(-200), 2);
+        assert_eq!(scroll_steps(200), 2);
+        assert_eq!(scroll_steps(-600), 6);
+        assert_eq!(scroll_steps(600), 6);
+        assert_eq!(scroll_steps(0), 1);
+        assert_eq!(scroll_steps(5000), 10);
+
+        // Non-scroll command clears last_scroll so "again" does not scroll unexpectedly.
+        let a = apps();
+        let mut s = State::default();
+        let t0 = Instant::now();
+        assert_eq!(parse_at("scroll down", &mut s, &a, t0), Some(LocalCmd::Scroll { dy: -600 }));
+        assert_eq!(parse_at("copy", &mut s, &a, t0 + Duration::from_secs(1)), Some(LocalCmd::Key("cmd+c")));
+        assert_eq!(parse_at("again", &mut s, &a, t0 + Duration::from_secs(2)), None);
+
+        // Multi-word app name matching.
+        assert_eq!(parse_stateless("open system settings", &a), Some(LocalCmd::OpenApp("System Settings".into())));
+        assert_eq!(parse_stateless("open google chrome", &a), Some(LocalCmd::OpenApp("Google Chrome".into())));
+
+        // p95 latency strictly under 1 ms.
+        let samples = [
+            "hey adaskive, scroll down",
+            "new tab",
+            "open system settings",
+            "what is (12 + 8) * 7?",
+            "undo the archive of Cousins then star Ravi",
+            "open my latest email",
+            "calculate 2^10",
+            "stop",
+        ];
+        let mut durs = Vec::with_capacity(samples.len() * 200);
+        for _ in 0..200 {
+            for sample in samples {
+                let ts = Instant::now();
+                let _ = parse(sample, &mut s, &a);
+                durs.push(ts.elapsed());
+            }
+        }
+        durs.sort();
+        let p95 = durs[(durs.len() * 95) / 100];
+        assert!(p95 < Duration::from_millis(1), "p95 parse took {p95:?}");
     }
 }

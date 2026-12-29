@@ -15,10 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const VERSION: &str = "10.10.2";
+pub const VERSION: &str = "10.10.3";
 const MAX_BODY: u64 = 2_000_000;
 const CONNECT_TIMEOUT_SECS: &str = "3";
-const MAX_TIMEOUT_SECS: &str = "6";
+const MAX_TIMEOUT_SECS: &str = "8";
 const GEMINI_MODELS: [&str; 2] = ["gemini-3.5-flash-lite", "gemini-2.5-flash"];
 
 static SPENT: Mutex<[Option<Instant>; 2]> = Mutex::new([None; 2]);
@@ -122,6 +122,9 @@ fn filter_hits(
         let Some(host) = allowed_url(&url, allow_loopback) else {
             continue;
         };
+        if host != "127.0.0.1" && crate::google::is_excluded_google_url(&url) {
+            continue;
+        }
         if crate::fetch::skip_ext(&url) {
             continue;
         }
@@ -373,6 +376,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
     let enc_q = crate::reader::enc(q);
     let mut trail = Vec::new();
     let mut any_configured = false;
+    let mut clean_empty_provider: Option<&'static str> = None;
 
     // 1. Loopback test/mock override (strictly hidden/test only).
     if cfg.allow_loopback {
@@ -388,6 +392,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                                 trail.push("mock:ok".into());
                                 return finish_ok("mock", hits, trail, started);
                             }
+                            clean_empty_provider.get_or_insert("mock");
                             trail.push("mock:empty".into());
                         }
                         Ok(_) => {}
@@ -421,6 +426,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                             trail.push("serper:ok".into());
                             return finish_ok("serper", hits, trail, started);
                         }
+                        clean_empty_provider.get_or_insert("serper");
                         trail.push("serper:empty".into());
                     }
                 }
@@ -455,6 +461,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                             trail.push("brave:ok".into());
                             return finish_ok("brave", hits, trail, started);
                         }
+                        clean_empty_provider.get_or_insert("brave");
                         trail.push("brave:empty".into());
                     }
                 }
@@ -500,6 +507,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                             trail.push(format!("{model}:ok"));
                             return finish_ok(model, hits, trail, started);
                         }
+                        clean_empty_provider.get_or_insert(model);
                         trail.push(format!("{model}:empty"));
                     }
                 }
@@ -508,6 +516,11 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
         }
     } else {
         trail.push("gemini:unset".into());
+    }
+
+    // A clean HTTP 2xx empty JSON response is a valid 0-results answer, NOT a provider outage.
+    if let Some(provider) = clean_empty_provider {
+        return finish_ok(provider, Vec::new(), trail, started);
     }
 
     let msg = if !any_configured {
@@ -845,7 +858,7 @@ mod tests {
         assert!(rs.is_err());
         assert_eq!(ms.trail, vec!["serper:cooldown", "brave:unset", "gemini:unset"]);
 
-        // 4. Empty results return Err with full trail and zero secret leakage.
+        // 4. Clean HTTP 200 empty results return Ok(vec![]) (no Chrome fallback) with full trail and zero secret leakage.
         reset_spent();
         let (empty_url, _, he) = spawn_server(vec![
             ("200 OK", json!({"organic": []}).to_string()),
@@ -863,11 +876,82 @@ mod tests {
         };
         let (re, me) = search_with_cfg("nothing here", 5, &ecfg);
         he.join().unwrap();
-        assert!(re.is_err());
-        assert!(!me.ok);
+        assert_eq!(re, Ok(vec![]));
+        assert!(me.ok);
+        assert_eq!(me.provider, "serper");
         assert_eq!(me.trail, vec!["serper:empty", "brave:empty", "gemini:unset"]);
         assert!(!me.err.contains("SECRET-"));
         assert!(!me.trail.iter().any(|t| t.contains("SECRET-")));
+
+        // 4b. Serper 200 empty + Gemini 429 still returns clean Ok(vec![]) so no Chrome fallback fires.
+        reset_spent();
+        let (s_empty_url, _, hse) = spawn_server(vec![("200 OK", json!({"organic": []}).to_string())]);
+        let (g_429_url, _, hg429) = spawn_server(vec![
+            ("429 Too Many Requests", json!({"error": {"code": 429}}).to_string()),
+            ("429 Too Many Requests", json!({"error": {"code": 429}}).to_string()),
+        ]);
+        let ecfg2 = SearchCfg {
+            mock_base: None,
+            serper_base: &s_empty_url,
+            serper_key: Some("SECRET-SERPER-KEY"),
+            brave_base: "http://127.0.0.1:1",
+            brave_key: None,
+            gemini_base: &g_429_url,
+            gemini_key: Some("SECRET-GEMINI-KEY"),
+            allow_loopback: true,
+        };
+        let (re2, me2) = search_with_cfg("zorblatt x9 lamp", 5, &ecfg2);
+        hse.join().unwrap();
+        hg429.join().unwrap();
+        assert_eq!(re2, Ok(vec![]));
+        assert!(me2.ok);
+        assert_eq!(me2.provider, "serper");
+        assert_eq!(me2.trail[0], "serper:empty");
+        assert!(!me2.trail.iter().any(|t| t.contains("SECRET-")));
+
+        // 4c. Hard transport/HTTP errors (500/429) still return Err so failover/browser fallback works.
+        reset_spent();
+        let (err_url, _, herr) = spawn_server(vec![
+            ("500 Internal Server Error", json!({"error": "boom"}).to_string()),
+            ("429 Too Many Requests", json!({"error": "limit"}).to_string()),
+        ]);
+        let errcfg = SearchCfg {
+            mock_base: None,
+            serper_base: &err_url,
+            serper_key: Some("SECRET-SERPER-KEY"),
+            brave_base: &err_url,
+            brave_key: Some("SECRET-BRAVE-KEY"),
+            gemini_base: "http://127.0.0.1:1",
+            gemini_key: None,
+            allow_loopback: true,
+        };
+        let (rf, mf) = search_with_cfg("outage test", 5, &errcfg);
+        herr.join().unwrap();
+        assert!(rf.is_err());
+        assert!(!mf.ok);
+        assert_eq!(mf.trail, vec!["serper:500", "brave:429", "gemini:unset"]);
+        assert!(!mf.err.contains("SECRET-"));
+
+        // 4d. Non-support google.* URLs are excluded while support.google.com is retained.
+        let mixed = json!({
+            "organic": [
+                { "title": "Google Search", "link": "https://www.google.com/search?q=nobel" },
+                { "title": "Google Books", "link": "https://books.google.com/books?id=123" },
+                { "title": "Ad Link", "link": "https://www.googleadservices.com/pagead/aclk?x=1" },
+                { "title": "Support", "link": "https://support.google.com/chrome/answer/123" },
+                { "title": "Nobel", "link": "https://www.nobelprize.org/prizes/physics/2024/summary/" }
+            ]
+        });
+        assert_eq!(
+            parse_serper(&mixed, false, 10)
+                .into_iter()
+                .map(|h| h.url)
+                .collect::<Vec<_>>(),
+            vec![
+                "https://support.google.com/chrome/answer/123",
+                "https://www.nobelprize.org/prizes/physics/2024/summary/"
+            ]
+        );
 
         // 5. Verify curl_config escapes CR/LF, backslash, and quotes cleanly.
         let conf = curl_config(

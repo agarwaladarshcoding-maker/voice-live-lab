@@ -2,7 +2,7 @@
 use crate::{pad::TRIES, screen::Screen};
 use std::{collections::VecDeque, hash::{Hash, Hasher}};
 
-pub const VERSION: &str = "10.10.2";
+pub const VERSION: &str = "10.10.3";
 
 #[derive(Default)]
 pub struct Habit { misses: u32, good: u32, seen: VecDeque<u64>, /** The question must be looked up now; steps wait until then. */ pub must: bool, /** How often a step was refused because of that. */ pub refused: u32, /** The steps that were found. */ pub how: String }

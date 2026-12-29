@@ -11,7 +11,7 @@ extern "C" {
 }
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
-pub const VERSION: &str = "10.10.2";
+pub const VERSION: &str = "10.10.3";
 
 const BOX_SIZE: usize = 10;
 const MAX_BOXES: usize = 2;
@@ -130,6 +130,70 @@ fn stop_child(child: &mut Child) {
     if pid > 1 { unsafe { kill(-pid, SIGKILL); } }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Non-focus-stealing Tier-2 JS renderer using Chrome `--headless=new --dump-dom`
+/// with a throwaway temp profile. Strictly public SSRF-validated URLs only; never bypasses CAPTCHAs.
+fn fetch_tier2_headless(url: &str, timeout_ms: u64, off: &dyn Fn() -> bool) -> Result<(String, Vec<(String, String)>), String> {
+    use std::io::Read;
+    use std::os::unix::fs::DirBuilderExt;
+    if crate::hidden::on() { return Err("hidden".into()) }
+    if !Path::new(CHROME_BIN).is_file() { return Err("chrome_absent".into()) }
+    if quoted(url).is_none() { return Err("bad url".into()) }
+    if !fetch::is_public_url(url) { return Err("not_public".into()) }
+    let tmp = std::env::temp_dir().join(format!("adaskive-hl-{}-{}", std::process::id(), Instant::now().elapsed().as_nanos() ^ (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u128))));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::DirBuilder::new().mode(0o700).create(&tmp).map_err(|e| format!("tmp profile: {e}"))?;
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _cleanup = Cleanup(tmp.clone());
+
+    let mut args = vec![
+        format!("--user-data-dir={}", tmp.display()),
+        "--headless=new".into(),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        "--disable-default-apps".into(),
+        "--disable-sync".into(),
+        "--disable-extensions".into(),
+        "--disable-background-networking".into(),
+        "--mute-audio".into(),
+        "--password-store=basic".into(),
+        "--use-mock-keychain".into(),
+        "--dump-dom".into(),
+        "--virtual-time-budget=2500".into(),
+        "--".into(),
+        url.into(),
+    ];
+    let _ = &mut args;
+    let mut cmd = Command::new(CHROME_BIN);
+    cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    unsafe { cmd.pre_exec(|| { setpgid(0, 0); Ok(()) }); }
+    let mut child = cmd.spawn().map_err(|e| format!("spawn headless: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.by_ref().take(3_000_000).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let t0 = Instant::now();
+    let mut html_bytes = None;
+    while (t0.elapsed().as_millis() as u64) < timeout_ms && !off() && !stopped() {
+        if let Ok(buf) = rx.recv_timeout(Duration::from_millis(80)) {
+            html_bytes = Some(buf);
+            break;
+        }
+    }
+    stop_child(&mut child);
+    let Some(bytes) = html_bytes else {
+        return Err(if off() || stopped() { "stopped".into() } else { "headless_timeout".into() });
+    };
+    let html = String::from_utf8_lossy(&bytes);
+    if html.trim().is_empty() { return Err("headless_empty".into()) }
+    let (_title, text, links) = fetch::extract_html(&html, url);
+    if text.trim().is_empty() { return Err("headless_empty".into()) }
+    Ok((text, links))
 }
 
 enum Desk {
@@ -335,8 +399,101 @@ enum Combined {
     AllFailed,
 }
 
+/// True if `token` appears in `haystack` with strict alphanumeric/dot boundaries
+/// so `"7.4"` does NOT match `"3.7.4"` and `"42"` does NOT match `"420"`.
+fn has_exact_token(haystack: &str, token: &str) -> bool {
+    let h = haystack.to_lowercase();
+    let t = token.to_lowercase();
+    let hb = h.as_bytes();
+    let mut start = 0usize;
+    while let Some(pos) = h[start..].find(&t) {
+        let abs = start + pos;
+        let end = abs + t.len();
+        let left_ok = abs == 0 || {
+            let b = hb[abs - 1];
+            !b.is_ascii_alphanumeric() && b != b'.'
+        };
+        let right_ok = end >= hb.len() || {
+            let b = hb[end];
+            if !b.is_ascii_alphanumeric() && b != b'.' {
+                true
+            } else if t.contains('.') && b == b'.' && hb.get(end + 1).is_some_and(u8::is_ascii_digit) {
+                // Allow a patch suffix such as `3.12.0` matching `3.12`, while still rejecting `3.7.4` matching `7.4`.
+                true
+            } else {
+                false
+            }
+        };
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + t.len().max(1);
+    }
+    false
+}
+
+/// Deterministic guard against near-match entity substitutions (e.g., `Python 3.7.4` for `Python 7.4`,
+/// `iPhone Ultra` for `iPhone 42 Ultra Max`, or another laureate for `Dr. Thaddeus Quintrell`).
+pub fn entity_mismatch(want: &str, answer: &str) -> bool {
+    let clean_want = want.split(" (all the words").next().unwrap_or(want).trim();
+    if clean_want.is_empty() || answer.trim().is_empty() { return false }
+    if crate::habit::gives_up(answer) { return false }
+    let words: Vec<&str> = clean_want
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| ",;:?!()[]\"'’“”".contains(c)))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let skip_prev = ["in", "on", "at", "of", "for", "from", "to", "by", "top", "best", "first", "last", "next", "under", "over", "about", "around", "step", "page", "part", "year", "years", "day", "days", "hour", "hours", "minute", "minutes", "since", "until", "after", "before", "between"];
+    let skip_next = ["year", "years", "month", "months", "day", "days", "hour", "hours", "minute", "minutes", "second", "seconds", "gb", "mb", "tb", "kb", "kg", "km", "lb", "lbs", "miles", "mile", "px", "hz", "khz", "mhz", "ghz", "percent", "%", "fps", "mm", "cm"];
+    for i in 1..words.len() {
+        let prev = words[i - 1].to_lowercase();
+        let tok = words[i];
+        let tok_clean = tok.trim_end_matches('.');
+        if skip_prev.contains(&prev.as_str()) { continue }
+        if !tok_clean.bytes().any(|b| b.is_ascii_digit()) { continue }
+        if !tok_clean.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') { continue }
+        // Ignore bare 4-digit years (e.g., "2024", "2026") and ordinals ("1st", "2nd").
+        if tok_clean.len() == 4 && tok_clean.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(y) = tok_clean.parse::<u32>() {
+                if (1900..=2099).contains(&y) { continue }
+            }
+        }
+        let tl = tok_clean.to_lowercase();
+        if ["st", "nd", "rd", "th"].iter().any(|suf| tl.ends_with(suf) && tl[..tl.len() - 2].bytes().all(|b| b.is_ascii_digit())) { continue }
+        if words.get(i + 1).is_some_and(|n| skip_next.contains(&n.to_lowercase().as_str())) { continue }
+        // Must look like a model/version/code token following a product/entity name.
+        let prev_orig = words[i - 1];
+        let looks_named = prev_orig.chars().next().is_some_and(char::is_uppercase)
+            || ["iphone", "ipad", "macbook", "macos", "ios", "android", "windows", "python", "rust", "node", "nodejs", "postgres", "postgresql", "sqlite", "rfc", "iso", "cve", "http", "tls", "usb", "hdmi"].contains(&prev.as_str());
+        if !looks_named { continue }
+        if !has_exact_token(answer, tok_clean) {
+            return true;
+        }
+    }
+    // Check titled person names: "Dr. First Last" / "Prof. First Last".
+    for i in 0..words.len() {
+        let wl = words[i].to_lowercase();
+        if matches!(wl.as_str(), "dr." | "dr" | "prof." | "prof" | "professor") {
+            let first = words.get(i + 1).copied().unwrap_or("");
+            let last = words.get(i + 2).copied().unwrap_or("");
+            if last.len() >= 3
+                && first.chars().next().is_some_and(char::is_uppercase)
+                && last.chars().next().is_some_and(char::is_uppercase)
+                && !has_exact_token(answer, last)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Combines parallel JSON worker verdicts in pure code.
+#[cfg(test)]
 fn combine_verdicts(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdict, String>], simple: bool, has_more_box: bool) -> Combined {
+    combine_verdicts_for_goal(shards, results, simple, has_more_box, "")
+}
+fn combine_verdicts_for_goal(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdict, String>], simple: bool, has_more_box: bool, want: &str) -> Combined {
     let (mut solved, mut partials, mut denied, mut follow, mut summary, mut shot_url, mut suggested) = (vec![], vec![], vec![], vec![], vec![], None::<String>, String::new());
     let (mut ok_count, mut any_clash_flag) = (0usize, false);
     for (shard, r) in shards.iter().zip(results.iter()) {
@@ -356,7 +513,15 @@ fn combine_verdicts(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdict, Strin
         if v.needs_screenshot && shot_url.is_none() && !url.is_empty() { shot_url = Some(url.clone()) }
         match v.status {
             BoxStatus::Solved => {
-                if crate::habit::gives_up(&item.answer) { denied.push(item) } else { solved.push(item) }
+                if crate::habit::gives_up(&item.answer) {
+                    denied.push(item);
+                } else if !want.is_empty() && entity_mismatch(want, &item.answer) {
+                    // Demote near-match entity substitutions (e.g., Python 3.7.4 for Python 7.4).
+                    let note = format!("Skipped near-match substitution for goal (did not match exact entity/version): {}", cut(&item.answer, 140));
+                    summary.push(note);
+                } else {
+                    solved.push(item);
+                }
             }
             BoxStatus::FollowLink => {
                 if let Some(p) = picked.filter(|p| p.depth < 3) {
@@ -407,12 +572,12 @@ fn combine_verdicts(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdict, Strin
 }
 
 /// Filters a fetched page using free local checks (0 model tokens).
-fn accept_local(box_num: usize, tier: u8, ms: u128, hit: &Hit, rank: usize, text: String, links: Vec<(String, String)>, depth: u8, far: Option<&str>, seen: &[String], want: &str, q: &str, least: usize, had: &mut Vec<std::collections::HashSet<u64>>, on: &dyn Fn(Event), rep: &mut Report) -> Option<BoxPage> {
+fn accept_local(box_num: usize, tier: u8, headless: bool, ms: u128, hit: &Hit, rank: usize, text: String, links: Vec<(String, String)>, depth: u8, far: Option<&str>, seen: &[String], want: &str, q: &str, least: usize, had: &mut Vec<std::collections::HashSet<u64>>, on: &dyn Fn(Event), rep: &mut Report) -> Option<BoxPage> {
     let place = google::place(hit);
     let chars = text.chars().count();
     let log_no = |why: &str| {
         on(Event::Log(format!("  Box skip #{rank} {place}: {why}")));
-        on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": place, "url": hit.url, "tier": tier, "status": "filtered", "why": why, "chars": chars, "ms": ms, "next": "skip"})));
+        on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": place, "url": hit.url, "tier": tier, "headless": headless, "status": "filtered", "why": why, "chars": chars, "ms": ms, "next": "skip"})));
         on(Event::Page(Page { url: hit.url.clone(), title: hit.title.clone(), counted: false, why: why.into(), text: String::new() }));
     };
     if crate::shop::paying_address(&hit.url) { log_no("a page for paying"); rep.other.push(format!("{place}: a page for paying")); return None }
@@ -423,7 +588,7 @@ fn accept_local(box_num: usize, tier: u8, ms: u128, hit: &Hit, rank: usize, text
     had.push(sh);
     let trimmed = passages(&text, want, PASSAGE_ROOM);
     let useful_links = if depth < 3 { google::further_in(&links, &hit.url, seen, far) } else { vec![] };
-    on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": place, "url": hit.url, "tier": tier, "status": "ready", "chars": chars, "ms": ms, "next": "worker"})));
+    on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": place, "url": hit.url, "tier": tier, "headless": headless, "status": "ready", "chars": chars, "ms": ms, "next": "worker"})));
     on(Event::Page(Page { url: hit.url.clone(), title: hit.title.clone(), counted: true, why: String::new(), text: cut(&text, 12000) }));
     Some(BoxPage { rank, title: hit.title.clone(), url: hit.url.clone(), text: trimmed, links: useful_links, depth })
 }
@@ -504,11 +669,18 @@ pub struct RaceResult {
 }
 
 /// Spawns `count` workers over `mpsc::channel`, invokes `on_result` as each finishes,
-/// and when `allow_early_stop` is true returns immediately (detaching remaining threads)
-/// the moment any worker produces `Ok(v)` with `Solved && High && !needs_corroboration && !gives_up`.
-pub fn race_workers<F, C>(count: usize, allow_early_stop: bool, run: F, mut on_result: C) -> RaceResult
+/// and when `allow_early_stop` is true returns immediately (setting `cancel = true` so detached
+/// workers stop making/retrying model calls) the moment any worker produces `Ok(v)` with
+/// `Solved && High && !needs_corroboration && !gives_up`.
+pub fn race_workers_cancellable<F, C>(
+    count: usize,
+    allow_early_stop: bool,
+    cancel: Arc<AtomicBool>,
+    run: F,
+    mut on_result: C,
+) -> RaceResult
 where
-    F: Fn(usize) -> (Result<BoxVerdict, String>, WorkerMeta) + Send + Sync + 'static,
+    F: Fn(usize, Arc<AtomicBool>) -> (Result<BoxVerdict, String>, WorkerMeta) + Send + Sync + 'static,
     C: FnMut(usize, &(Result<BoxVerdict, String>, WorkerMeta)),
 {
     let t0 = Instant::now();
@@ -519,9 +691,9 @@ where
     let (tx, rx) = mpsc::channel();
     let run = Arc::new(run);
     for idx in 0..count {
-        let (tx, run) = (tx.clone(), run.clone());
+        let (tx, run, cancel_w) = (tx.clone(), run.clone(), cancel.clone());
         std::thread::spawn(move || {
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(idx)))
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(idx, cancel_w)))
                 .unwrap_or_else(|_| (Err("worker panicked".into()), WorkerMeta::default()));
             let _ = tx.send((idx, res));
         });
@@ -541,6 +713,7 @@ where
         );
         results[idx] = Some(item);
         if fast_win {
+            cancel.store(true, SeqCst);
             return RaceResult {
                 results,
                 winner_worker: Some(idx),
@@ -552,6 +725,17 @@ where
     RaceResult { results, winner_worker: None, early_stop_ms: None, skipped_workers: 0 }
 }
 
+#[allow(dead_code)]
+pub fn race_workers<F, C>(count: usize, allow_early_stop: bool, run: F, on_result: C) -> RaceResult
+where
+    F: Fn(usize) -> (Result<BoxVerdict, String>, WorkerMeta) + Send + Sync + 'static,
+    C: FnMut(usize, &(Result<BoxVerdict, String>, WorkerMeta)),
+{
+    let run = Arc::new(run);
+    let cancel = Arc::new(AtomicBool::new(false));
+    race_workers_cancellable(count, allow_early_stop, cancel, move |idx, _| run(idx), on_result)
+}
+
 /// Runs up to 3 parallel sharded JSON workers on `pages`, emitting each `box_worker` event immediately.
 /// Early-stops on a high-confidence Solved verdict ONLY when `allow_early_stop` is true (simple static facts),
 /// so recency/watch/comparison jobs always check every shard for conflicts before picking a winner.
@@ -561,12 +745,14 @@ fn judge_box(box_num: usize, pages: &[BoxPage], ai_overview: &str, want: &str, a
     let shards_run = shards.clone();
     let overview = ai_overview.to_string();
     let goal = want.to_string();
-    let race = race_workers(
+    let cancel = Arc::new(AtomicBool::new(false));
+    let race = race_workers_cancellable(
         shards.len(),
         allow_early_stop,
-        move |idx| {
+        cancel,
+        move |idx, cancel_w| {
             let ov = if idx == 0 { overview.as_str() } else { "" };
-            reader::dig_box_meta(&shards_run[idx], ov, &goal, idx)
+            reader::dig_box_meta_cancel(&shards_run[idx], ov, &goal, idx, Some(cancel_w.as_ref()))
         },
         |i, (v, meta)| {
             let shard = &shards[i];
@@ -645,6 +831,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
     let mut had: Vec<std::collections::HashSet<u64>> = vec![];
     let mut denied_all: Vec<Solved> = vec![];
     let mut carried_partials: Vec<Solved> = vec![];
+    let mut tie_break_tried_len: Option<usize> = None;
     let mut candidates: Vec<(Hit, u8)> = vec![];
     let mut depths_followed = 0usize;
 
@@ -656,7 +843,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         }).collect();
         on(Event::Log(format!("Checks {} pages read before", old_pages.len())));
         let (shards, verdicts) = judge_box(0, &old_pages, "", &job.want, job.simple && !job.watch, on);
-        if let Combined::Solved { items, proof, settled } = combine_verdicts(&shards, &verdicts, job.simple, false) {
+        if let Combined::Solved { items, proof, settled } = combine_verdicts_for_goal(&shards, &verdicts, job.simple, false, &job.want) {
             rep.solved = true; rep.proof = proof; rep.good = old_pages.len(); rep.secs = t0.elapsed().as_secs_f64();
             let _ = settled;
             rep.answers = items.into_iter().take(4).map(|s| format!("From {}:\n{}", s.place, s.answer)).collect();
@@ -713,12 +900,15 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 Ok(_) => {
                     on(Event::Box("box_route", json!({
                         "box": 0,
-                        "decision": "browser_fallback",
-                        "reason": "empty results",
+                        "decision": "search_api_empty",
+                        "provider": meta.provider,
                         "trail": meta.trail,
                         "ms": meta.latency_ms,
                     })));
-                    on(Event::Log(format!("  Search API returned 0 results ({} ms); falling back to isolated browser", meta.latency_ms)));
+                    on(Event::Log(format!("“{q}”: 0 results found via {} in {} ms (0 browser windows)", meta.provider, meta.latency_ms)));
+                    rep.other.push("0 results found".into());
+                    rep.secs = t0.elapsed().as_secs_f64();
+                    return Ok(rep);
                 }
                 Err(e) => {
                     on(Event::Box("box_route", json!({
@@ -832,7 +1022,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                     Got::Text(t, links) => {
                         let ms = t_tab.elapsed().as_millis();
                         on(Event::Log(format!("  [Tab #{rank:02}] {} -> {} chars", google::place(&hit), t.chars().count())));
-                        if let Some(bp) = accept_local(box_num, 2, ms, &hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
+                        if let Some(bp) = accept_local(box_num, 2, false, ms, &hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
                             rep.good += 1; ready.push(bp);
                         }
                     }
@@ -862,7 +1052,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                         if s.text.chars().count() < least {
                             on(Event::Box("box_fetch", json!({"box": box_num, "rank": s.rank, "host": host, "url": s.hit.url, "tier": 1, "status": "thin_js", "chars": s.text.chars().count(), "ms": s.ms, "next": "tier2_tab"})));
                             fallback_queue.push((s.rank, s.hit, depth));
-                        } else if let Some(bp) = accept_local(box_num, 1, s.ms, &s.hit, s.rank, s.text, s.links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
+                        } else if let Some(bp) = accept_local(box_num, 1, false, s.ms, &s.hit, s.rank, s.text, s.links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
                             rep.good += 1; ready.push(bp);
                         }
                     }
@@ -889,7 +1079,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
 
         let has_more_box = box_num < MAX_BOXES && (cursor < candidates.len() || lists_fetched < LISTS && job.q.is_some());
         let mut shot_tried = 0usize;
-        let resolve_combined = |combined: Combined, rep: &mut Report, denied_all: &mut Vec<Solved>, carried: &mut Vec<Solved>, candidates: &mut Vec<(Hit, u8)>, seen_ref: &mut Vec<String>, depths_followed: &mut usize, ready_pages: &[BoxPage]| -> Option<Result<Report, String>> {
+        let mut resolve_combined = |combined: Combined, rep: &mut Report, denied_all: &mut Vec<Solved>, carried: &mut Vec<Solved>, candidates: &mut Vec<(Hit, u8)>, seen_ref: &mut Vec<String>, depths_followed: &mut usize, ready_pages: &[BoxPage]| -> Option<Result<Report, String>> {
             match combined {
                 Combined::Solved { items, proof, settled } => {
                     // For watch/play jobs, if a solved item is just a news/list page pointing to a player link, follow that link first!
@@ -950,6 +1140,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                             on(Event::Box("box_tiebreak", json!({"box": box_num, "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms, "status": "open"})));
                             rep.doubt = true;
                             carried.extend(items);
+                            tie_break_tried_len = Some(carried.len());
                             None
                         }
                     }
@@ -999,14 +1190,14 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         if !ready.is_empty() {
             let overview = if box_num == 1 { rep.shows.as_str() } else { "" };
             let (shards, verdicts) = judge_box(box_num, &ready, overview, &job.want, job.simple && !job.watch, on);
-            let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
+            let combined = combine_verdicts_for_goal(&shards, &verdicts, job.simple, has_more_box, &job.want);
             if let Combined::NeedScreenshot { url } = &combined { need_shot_url = Some(url.clone()) }
             if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &mut candidates, &mut seen, &mut depths_followed, &ready) {
                 return done
             }
         }
 
-        // Tier 2 (+ Tier 3 screenshot fallback) in the SAME single Chrome tab — only if Tier 1 did not solve it!
+        // Tier 2 (+ Tier 3 screenshot fallback) — try headless `--dump-dom` first (0 windows, 0 focus steal, works while locked).
         if !near && !off() && (!fallback_queue.is_empty() || need_shot_url.is_some()) {
             let mut tier2_list = fallback_queue.into_iter().take(TIER2_LIMIT).collect::<Vec<_>>();
             if let Some(u) = need_shot_url {
@@ -1015,53 +1206,85 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 }
             }
             if !tier2_list.is_empty() {
-                if keep.is_none() {
-                    match Desk::open_isolated(&tier2_list[0].1.url, true) {
-                        Ok((d, _)) => *keep = Some(d),
-                        Err(e) => {
-                            on(Event::Log(format!("  [Tier 2] skipped: {e}")));
-                            on(Event::Box("box_route", json!({"box": box_num, "decision": "background_unavailable", "reason": e})));
-                            tier2_list.clear();
-                        }
-                    }
-                }
-                if !tier2_list.is_empty() {
-                    let desk = keep.as_mut().unwrap();
                 let mut t2_pages: Vec<BoxPage> = vec![];
-                for (rank, hit, depth) in tier2_list {
+                let mut windowed_retry: Vec<(usize, Hit, u8)> = vec![];
+                for (rank, hit, depth) in tier2_list.drain(..) {
                     if off() { return Err("stopped".into()) }
                     let host = google::place(&hit);
                     let t2_start = Instant::now();
-                    on(Event::Log(format!("  [Tier 2 tab] loading {host} (reusing single tab)")));
-                    if desk.navigate(&hit.url).is_err() { continue }
-                    match take(desk, &hit.url, 3500, true, off) {
-                        Got::Text(t, links) => {
+                    match fetch_tier2_headless(&hit.url, 6000, off) {
+                        Ok((t, links)) => {
                             let ms = t2_start.elapsed().as_millis();
-                            if t.chars().count() >= 250 {
-                                if let Some(bp) = accept_local(box_num, 2, ms, &hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
+                            if guarded(&t) {
+                                on(Event::Log(format!("  [Tier 2 headless] {host} asks whether a person is there (skipped)")));
+                                on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": host, "url": hit.url, "tier": 2, "headless": true, "status": "guarded", "chars": 0, "ms": ms, "next": "skip"})));
+                                rep.other.push(format!("{host}: asks whether a person is there"));
+                            } else if t.chars().count() >= 250 {
+                                on(Event::Log(format!("  [Tier 2 headless] {host} -> Ready ({} chars, {ms} ms, 0 windows)", t.chars().count())));
+                                if let Some(bp) = accept_local(box_num, 2, true, ms, &hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
                                     rep.good += 1; t2_pages.push(bp);
                                 }
-                            } else if shot_tried < TIER3_LIMIT {
-                                shot_tried += 1;
-                                if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
-                                    if let Some(bp) = accept_local(box_num, 3, ms, &hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
-                                        rep.good += 1; t2_pages.push(bp);
-                                    }
-                                }
+                            } else {
+                                windowed_retry.push((rank, hit, depth));
                             }
                         }
-                        Got::Guarded => {
-                            on(Event::Log(format!("  [Tier 2] {host} asks whether a person is there (skipped)")));
-                            on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": host, "url": hit.url, "tier": 2, "status": "guarded", "chars": 0, "ms": t2_start.elapsed().as_millis(), "next": "skip"})));
-                            rep.other.push(format!("{host}: asks whether a person is there"));
+                        Err(e) => {
+                            on(Event::Log(format!("  [Tier 2 headless] {host} -> {e}")));
+                            if e != "not_public" && e != "bad url" && e != "stopped" {
+                                windowed_retry.push((rank, hit, depth));
+                            }
                         }
-                        Got::Blank | Got::Away => {
-                            let ms = t2_start.elapsed().as_millis();
-                            if shot_tried < TIER3_LIMIT {
-                                shot_tried += 1;
-                                if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
-                                    if let Some(bp) = accept_local(box_num, 3, ms, &hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
-                                        rep.good += 1; t2_pages.push(bp);
+                    }
+                }
+                if t2_pages.is_empty() && !windowed_retry.is_empty() && !off() {
+                    if keep.is_none() {
+                        match Desk::open_isolated(&windowed_retry[0].1.url, true) {
+                            Ok((d, _)) => *keep = Some(d),
+                            Err(e) => {
+                                on(Event::Log(format!("  [Tier 2] skipped: {e}")));
+                                on(Event::Box("box_route", json!({"box": box_num, "decision": "background_unavailable", "reason": e})));
+                                windowed_retry.clear();
+                            }
+                        }
+                    }
+                    if !windowed_retry.is_empty() {
+                        let desk = keep.as_mut().unwrap();
+                        for (rank, hit, depth) in windowed_retry {
+                            if off() { return Err("stopped".into()) }
+                            let host = google::place(&hit);
+                            let t2_start = Instant::now();
+                            on(Event::Log(format!("  [Tier 2 tab] loading {host} (reusing single tab)")));
+                            if desk.navigate(&hit.url).is_err() { continue }
+                            match take(desk, &hit.url, 3500, true, off) {
+                                Got::Text(t, links) => {
+                                    let ms = t2_start.elapsed().as_millis();
+                                    if t.chars().count() >= 250 {
+                                        if let Some(bp) = accept_local(box_num, 2, false, ms, &hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
+                                            rep.good += 1; t2_pages.push(bp);
+                                        }
+                                    } else if shot_tried < TIER3_LIMIT {
+                                        shot_tried += 1;
+                                        if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
+                                            if let Some(bp) = accept_local(box_num, 3, false, ms, &hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
+                                                rep.good += 1; t2_pages.push(bp);
+                                            }
+                                        }
+                                    }
+                                }
+                                Got::Guarded => {
+                                    on(Event::Log(format!("  [Tier 2] {host} asks whether a person is there (skipped)")));
+                                    on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": host, "url": hit.url, "tier": 2, "headless": false, "status": "guarded", "chars": 0, "ms": t2_start.elapsed().as_millis(), "next": "skip"})));
+                                    rep.other.push(format!("{host}: asks whether a person is there"));
+                                }
+                                Got::Blank | Got::Away => {
+                                    let ms = t2_start.elapsed().as_millis();
+                                    if shot_tried < TIER3_LIMIT {
+                                        shot_tried += 1;
+                                        if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
+                                            if let Some(bp) = accept_local(box_num, 3, false, ms, &hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
+                                                rep.good += 1; t2_pages.push(bp);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1070,37 +1293,41 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 }
                 if !t2_pages.is_empty() {
                     let (shards, verdicts) = judge_box(box_num, &t2_pages, "", &job.want, job.simple && !job.watch, on);
-                    let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
+                    let combined = combine_verdicts_for_goal(&shards, &verdicts, job.simple, has_more_box, &job.want);
                     if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &mut candidates, &mut seen, &mut depths_followed, &t2_pages) {
                         return done
                     }
-                }
                 }
             }
         }
     }
 
-    // Check if partials disagreed across Box 1 and Box 2 without any Solved verdict.
+    // Check if partials disagreed across Box 1 and Box 2 without any Solved verdict (skip duplicate settle if nothing new arrived).
     if !carried_partials.is_empty() && any_clash(&carried_partials) && !off() {
-        on(Event::Log("  Boxes 1 & 2 disagree -> running tie-break".into()));
-        let said = carried_partials.iter().map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 450))).collect::<Vec<_>>().join("\n");
-        let (res, meta) = reader::settle_meta(&format!("{} (today is {})", job.want, crate::brain::clock()), &said);
-        if let Ok(Some(winner)) = res {
-            let win_nums = marks(&winner).1;
-            let mut matching: Vec<&Solved> = carried_partials.iter().filter(|s| !s.key.is_empty() && marks(&s.key).1.iter().any(|n| win_nums.contains(n))).collect();
-            if matching.is_empty() { matching = carried_partials.iter().collect(); }
-            let proof_url = matching.first().map(|s| s.url.clone()).unwrap_or_default();
-            on(Event::Box("box_tiebreak", json!({"box": box_num, "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms, "status": "settled", "winner": winner, "proof_url": proof_url})));
-            rep.solved = true; rep.doubt = false;
-            rep.proof = proof_url;
-            rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {winner}"));
-            for m in matching.into_iter().take(4) {
-                rep.answers.push(format!("Source {}: {}", m.place, m.answer));
-            }
-        } else {
-            on(Event::Box("box_tiebreak", json!({"box": box_num, "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms, "status": "open"})));
+        if tie_break_tried_len == Some(carried_partials.len()) {
             rep.doubt = true;
             rep.answers = carried_partials.into_iter().take(4).map(|s| format!("From {}:\n{}", s.place, s.answer)).collect();
+        } else {
+            on(Event::Log("  Boxes 1 & 2 disagree -> running tie-break".into()));
+            let said = carried_partials.iter().map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 450))).collect::<Vec<_>>().join("\n");
+            let (res, meta) = reader::settle_meta(&format!("{} (today is {})", job.want, crate::brain::clock()), &said);
+            if let Ok(Some(winner)) = res {
+                let win_nums = marks(&winner).1;
+                let mut matching: Vec<&Solved> = carried_partials.iter().filter(|s| !s.key.is_empty() && marks(&s.key).1.iter().any(|n| win_nums.contains(n))).collect();
+                if matching.is_empty() { matching = carried_partials.iter().collect(); }
+                let proof_url = matching.first().map(|s| s.url.clone()).unwrap_or_default();
+                on(Event::Box("box_tiebreak", json!({"box": box_num, "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms, "status": "settled", "winner": winner, "proof_url": proof_url})));
+                rep.solved = true; rep.doubt = false;
+                rep.proof = proof_url;
+                rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {winner}"));
+                for m in matching.into_iter().take(4) {
+                    rep.answers.push(format!("Source {}: {}", m.place, m.answer));
+                }
+            } else {
+                on(Event::Box("box_tiebreak", json!({"box": box_num, "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms, "status": "open"})));
+                rep.doubt = true;
+                rep.answers = carried_partials.into_iter().take(4).map(|s| format!("From {}:\n{}", s.place, s.answer)).collect();
+            }
         }
     } else if !denied_all.is_empty() && !rep.solved {
         rep.denied = denied_all.len();
@@ -1222,6 +1449,76 @@ mod tests { use super::*;
         assert!(bad("Please log in to continue. Log in or sign up.", "test", 10).is_some());
         assert!(clash("1179", "1180") && !clash("1180", "Episode 1180, 28 December"));
         assert!(walled("www.instagram.com", "newest photos") && !walled("instagram.com", "photos on Instagram"));
+    }
+
+    #[test] fn entity_mismatch_blocks_substitutions_without_false_positives() {
+        // Real substitution bugs that MUST be caught:
+        assert!(entity_mismatch("Python 7.4 release notes and download", "Python 3.7.4 release notes and download links are available."));
+        assert!(entity_mismatch("Python 7.4 release notes and download", "Python 2.7.4 is available on python.org."));
+        assert!(entity_mismatch("iPhone 42 Ultra Max official price", "The official price for the iPhone Ultra Max foldable is estimated at $2,199."));
+        assert!(entity_mismatch("iPhone 42 Ultra Max official price", "iPhone 16 Pro Max starts at $1,199."));
+        assert!(entity_mismatch("RFC 99999 specification", "RFC 9110 defines HTTP semantics."));
+        assert!(entity_mismatch("Where can I buy the Zorblatt X9 lamp in red?", "Buy the Zorblatt X8 lamp in red for $49."));
+        assert!(entity_mismatch("Dr. Thaddeus Quintrell 2024 Nobel Prize in Physics", "The 2024 Nobel Prize in Physics was awarded to John Hopfield and Geoffrey Hinton."));
+
+        // Honest denials and exact matches MUST pass:
+        assert!(!entity_mismatch("iPhone 42 Ultra Max official price", "The iPhone 42 Ultra Max does not exist or has not been officially announced."));
+        assert!(!entity_mismatch("Python 7.4 release notes and download", "Python 7.4 does not exist; the latest Python 3 release is 3.13."));
+        assert!(!entity_mismatch("Python 3.12 release notes", "Python 3.12.0 was released in October 2023."));
+        assert!(!entity_mismatch("iPhone 17 official price", "iPhone 17 starts at $799."));
+        assert!(!entity_mismatch("SQLite default file header magic string and max database size", "SQLite databases begin with 'SQLite format 3' and max out at 281 TB."));
+        assert!(!entity_mismatch("best restaurants in 2024", "Here are the top restaurants this year."));
+        assert!(!entity_mismatch("longest river in the world Nile vs Amazon", "The Nile and Amazon are the two longest rivers."));
+
+        // Combiner demotes near-match substitution instead of returning Solved:
+        let shards = vec![vec![bp(1, "Python 3.7.4", "https://www.python.org/downloads/release/python-374/")]];
+        let v = Ok(BoxVerdict {
+            status: BoxStatus::Solved,
+            confidence: Confidence::High,
+            source_index: 1,
+            follow_link_index: 0,
+            answer: "Python 3.7.4 release notes and download links are available.".into(),
+            exact_steps: vec![],
+            key_value: "".into(),
+            source_date: "2019-07-08".into(),
+            needs_corroboration: false,
+            needs_screenshot: false,
+            suggested_next_query: String::new(),
+            other_summary: String::new(),
+        });
+        let combined = combine_verdicts_for_goal(&shards, &[v], false, false, "Python 7.4 release notes and download");
+        assert!(matches!(combined, Combined::Unsolved { .. }), "got {combined:?}");
+    }
+
+    #[test] fn race_workers_cancellable_sets_flag_on_early_stop() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let saw_cancel = Arc::new(AtomicBool::new(false));
+        let saw_cancel_w = saw_cancel.clone();
+        let race = race_workers_cancellable(
+            3,
+            true,
+            cancel.clone(),
+            move |idx, c| {
+                if idx == 0 {
+                    nap(30);
+                    (verdict(BoxStatus::Solved, Confidence::High, 1, "ok", false), WorkerMeta { model: "fast".into(), trail: vec![], latency_ms: 30 })
+                } else {
+                    for _ in 0..40 {
+                        if c.load(SeqCst) {
+                            saw_cancel_w.store(true, SeqCst);
+                            return (Err("cancelled".into()), WorkerMeta { model: "cancelled".into(), trail: vec![], latency_ms: 0 });
+                        }
+                        nap(20);
+                    }
+                    (verdict(BoxStatus::NoAnswer, Confidence::Low, 0, "", false), WorkerMeta::default())
+                }
+            },
+            |_, _| {},
+        );
+        assert_eq!(race.winner_worker, Some(0));
+        assert!(cancel.load(SeqCst), "cancel flag must be set on early stop");
+        nap(80);
+        assert!(saw_cancel.load(SeqCst), "detached worker must observe cancel flag");
     }
 
     /// End-to-end live-scrape test (12 real public pages, zero Chrome tabs, local mock Gemini JSON server).

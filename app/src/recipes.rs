@@ -16,7 +16,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const VERSION: &str = "10.10.2";
+pub const VERSION: &str = "10.10.3";
 pub const MAX_FAILS: u32 = 2;
 const MAX_RECIPES: usize = 500;
 
@@ -546,20 +546,21 @@ fn looks_secret(s: &str) -> bool {
     {
         return true;
     }
-    if t.starts_with("sk-") && t.len() >= 11
-        || t.starts_with("AIza") && t.len() >= 12
-        || t.starts_with("AKIA") && t.len() >= 16
-        || ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
-            .iter()
-            .any(|p| t.starts_with(p) && t.len() >= 12)
-        || ["xoxb-", "xoxp-", "xoxa-", "xoxs-"]
-            .iter()
-            .any(|p| t.starts_with(p) && t.len() >= 10)
-    {
-        return true;
-    }
-    // JWT-shaped 3-segment token.
-    if t.starts_with("eyJ") && t.split('.').count() == 3 && !t.contains(' ') {
+    // Check prefix-shaped secrets across the full string and every whitespace-separated token.
+    let token_secret = |w: &str| {
+        let w = w.trim_matches(|c: char| ",;:?!()[]\"'’“”`".contains(c));
+        w.starts_with("sk-") && w.len() >= 11
+            || w.starts_with("AIza") && w.len() >= 12
+            || w.starts_with("AKIA") && w.len() >= 16
+            || ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+                .iter()
+                .any(|p| w.starts_with(p) && w.len() >= 12)
+            || ["xoxb-", "xoxp-", "xoxa-", "xoxs-"]
+                .iter()
+                .any(|p| w.starts_with(p) && w.len() >= 10)
+            || (w.starts_with("eyJ") && w.split('.').count() == 3)
+    };
+    if token_secret(t) || t.split_whitespace().any(token_secret) {
         return true;
     }
     // Payment card-shaped 13..=19 digit run (ignoring spaces/hyphens).
@@ -731,6 +732,32 @@ mod tests {
             stats: Stats::default(),
         };
         assert_eq!(sanitize(only_bad), None);
+
+        // Embedded token inside intent text must also be rejected, and no `.tmp.` files left behind.
+        let p = temp_path("secret_cleanup");
+        let embedded = Recipe {
+            key: "emb".into(),
+            intent: "paste sk-1234567890abcdef into box".into(),
+            app: "Safari".into(),
+            url_host: None,
+            steps: vec![RecipeStep {
+                action: "click".into(),
+                locator: Locator::default(),
+                text: None,
+            }],
+            stats: Stats::default(),
+        };
+        assert!(save_to(&p, embedded).is_err());
+        assert!(save_to(&p, sample_recipe("clean_k")).is_ok());
+        if let Some(dir) = p.parent() {
+            let tmps: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+                .collect();
+            assert!(tmps.is_empty(), "leftover tmp files: {tmps:?}");
+        }
+        cleanup(&p);
     }
 
     #[test]

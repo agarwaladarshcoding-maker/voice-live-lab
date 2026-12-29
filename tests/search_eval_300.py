@@ -1501,7 +1501,7 @@ def parse_adaskive_search_output(raw: str) -> dict[str, Any]:
                 routes.append(dec)
                 if dec in ("browser_fallback",):
                     browser_windows = max(browser_windows, 1)
-            if kind == "box_fetch" and ev.get("tier") in (2, 3):
+            if kind == "box_fetch" and ev.get("tier") in (2, 3) and not ev.get("headless", False):
                 browser_windows = max(browser_windows, 1)
             continue
         m_done = re.match(r"^\s*[\d.]+\s+DONE,\s+solved:\s+(true|false),\s+(\d+)\s+good of\s+(\d+)\s+opened", line)

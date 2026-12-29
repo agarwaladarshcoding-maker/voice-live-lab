@@ -194,7 +194,7 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
         }
         "shortcut" => crate::files::shortcut(target),
         "menu" => { same_app(scr)?; crate::screen::choose(scr.pid, target) }
-        "scroll" => { if !target.contains("up") && crate::screen::roll(scr) { return Ok(()) } if crate::hidden::on() { return crate::hidden::send(if target.contains("up") { "scroll up" } else { "scroll down" }) } let d = if target.contains("up") { 8 } else { -8 }; for _ in 0..4 { unsafe { post(CGEventCreateScrollWheelEvent2(ptr::null(), 1, 1, d, 0, 0)) } ms(20) } Ok(()) }
+        "scroll" => { if !target.contains("up") && crate::screen::roll(scr) { return Ok(()) } if crate::hidden::on() { return crate::hidden::send(if target.contains("up") { "scroll up" } else { "scroll down" }) } let steps = text.trim().parse::<usize>().ok().filter(|&n| n > 0).map_or(4, |n| n.min(12)); let d = if target.contains("up") { 8 } else { -8 }; for _ in 0..steps { unsafe { post(CGEventCreateScrollWheelEvent2(ptr::null(), 1, 1, d, 0, 0)) } ms(20) } Ok(()) }
         _ => Err("unknown step".into()),
     }
 }

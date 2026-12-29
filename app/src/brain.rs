@@ -8,7 +8,7 @@ use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ord
 use tungstenite::{client::IntoClientRequest, stream::MaybeTlsStream, Message, WebSocket};
 
 const HOST: &str = "generativelanguage.googleapis.com";
-pub const VERSION: &str = "10.10.2";
+pub const VERSION: &str = "10.10.3";
 const FRAME: usize = 320; // 20 ms
 const KEEP: Duration = Duration::from_secs(600); // stay connected this long after the last use
 const NOT_SET_UP: &str = "Not set up. Set it up first";
@@ -366,10 +366,19 @@ impl Brain {
         let h: String = self.heard.trim().chars().take(300).collect(); if !h.is_empty() { self.before = format!("the user asked \"{h}\" and it was {how}.") } self.heard.clear(); self.tokens = 0; self.end_job(); let _ = self.fresh();
     }
     fn record(&self, how: &str) { let words = self.heard.trim();
-        if how == "done" && !self.cfg.dry && self.here_private().is_none() && !self.done.is_empty() && !words.is_empty() {
+        if !self.cfg.dry && self.here_private().is_none() && !words.is_empty() {
             if let Some(s) = self.scr.as_ref().filter(|s| !s.app.is_empty()) {
                 let host = (!s.url.is_empty()).then_some(s.site()).filter(|h| !h.is_empty());
-                let _ = recipes::record_ok(&recipes::make_key(&s.app, host, words));
+                let key = recipes::make_key(&s.app, host, words);
+                if how == "done" && !self.done.is_empty() {
+                    if !recipes::record_ok(&key).unwrap_or(false) {
+                        if let Some(r) = build_safe_recipe(&key, words, &s.app, host, &self.done) {
+                            let _ = recipes::save(r);
+                        }
+                    }
+                } else if how != "done" && how != "stopped" {
+                    let _ = recipes::record_fail(&key);
+                }
             }
         }
         if !words.is_empty() { history::add(&history::Job { words, how, answer: &self.shown, title: self.pad.goals.first().map_or("", |g| &g.text), secs: self.done.began.elapsed().as_secs_f64(), steps: self.done.list(), undo: self.undo.can_now().map_or(0, |x| x.0) }); memory::add(&self.note(how)); memory::notepad(&self.note(how), &self.looked) } }
@@ -1585,9 +1594,10 @@ impl Brain {
             }
             grammar::LocalCmd::Scroll { dy } | grammar::LocalCmd::RepeatScroll { dy } => {
                 let dir = if *dy >= 0 { "up" } else { "down" };
+                let steps = grammar::scroll_steps(*dy);
                 let s = screen::read().unwrap_or_else(Screen::none);
-                let r = if dry { Ok(format!("Scrolled {dir}")) } else { hands::run("scroll", dir, "", &s).map(|_| format!("Scrolled {dir}")) };
-                (format!("scroll:{dir}"), r)
+                let r = if dry { Ok(format!("Scrolled {dir} ({steps} steps)")) } else { hands::run("scroll", dir, &steps.to_string(), &s).map(|_| format!("Scrolled {dir} ({steps} steps)")) };
+                (format!("scroll:{dir}:{steps}"), r)
             }
             grammar::LocalCmd::Key(chord) => {
                 let s = screen::read().unwrap_or_else(Screen::none);
@@ -1601,11 +1611,57 @@ impl Brain {
         self.done.push(format!("grammar: {label}"));
         runlog::note("grammar_hit", json!({"cmd": label, "ms": ms, "text": raw}));
         self.log(&format!("grammar hit [{label}] in {ms} ms"));
+        if !self.cfg.dry {
+            if let Some(s) = screen::read().filter(|s| !s.app.is_empty()) {
+                let host = (!s.url.is_empty()).then_some(s.site()).filter(|h| !h.is_empty());
+                let key = recipes::make_key(&s.app, host, raw);
+                if let Some(hit) = recipes::lookup(&key) {
+                    runlog::note("recipe_hit", json!({"key": key, "ok": hit.stats.ok, "steps": hit.steps.len()}));
+                }
+            }
+        }
         self.answer(msg);
         self.finish("done");
         true
     }
 }
+fn build_safe_recipe(key: &str, intent: &str, app: &str, host: Option<&str>, done: &[String]) -> Option<recipes::Recipe> {
+    let mut steps = Vec::new();
+    for entry in done.iter().take(6) {
+        let e = entry.trim();
+        let (action, target) = if let Some(rest) = e.strip_prefix("grammar: ") {
+            let mut it = rest.splitn(2, ':');
+            (it.next().unwrap_or("").trim().to_lowercase(), it.next().map(str::to_string))
+        } else if let Some(rest) = e.strip_prefix("pressed ") {
+            ("press".to_string(), Some(rest.trim().to_string()))
+        } else if let Some(rest) = e.strip_prefix("chose menu ") {
+            ("menu".to_string(), Some(rest.trim().to_string()))
+        } else {
+            continue;
+        };
+        if !matches!(action.as_str(), "key" | "press" | "menu" | "scroll" | "open_app" | "open_folder") {
+            continue;
+        }
+        steps.push(recipes::RecipeStep {
+            action,
+            locator: recipes::Locator {
+                ax_name: target.clone(),
+                ..recipes::Locator::default()
+            },
+            text: None,
+        });
+    }
+    if steps.is_empty() { return None }
+    recipes::sanitize(recipes::Recipe {
+        key: key.to_string(),
+        intent: intent.to_string(),
+        app: app.to_string(),
+        url_host: host.map(String::from),
+        steps,
+        stats: recipes::Stats::default(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1637,6 +1693,26 @@ mod tests {
         let done_a = vec!["open https://example.com/a".to_string()];
         assert!(!url_already_open_here("open", "https://example.com/a", &done_a, "https://example.com/ab", false));
         assert!(url_already_open_here("open", "https://example.com/a", &done_a, "https://example.com/a/b", false));
+    }
+    #[test] fn build_safe_recipe_filters_unsafe_and_saves_deterministic() {
+        let done = vec![
+            "grammar: key:cmd+t".to_string(),
+            "typed secret password123".to_string(),
+            "chose menu View > Reload Page".to_string(),
+        ];
+        let r = build_safe_recipe("safari|example.com|new tab", "new tab", "Safari", Some("example.com"), &done).unwrap();
+        assert_eq!(r.steps.len(), 2);
+        assert_eq!(r.steps[0].action, "key");
+        assert_eq!(r.steps[1].action, "menu");
+        // Secret intent must be refused cleanly.
+        assert!(build_safe_recipe("k", "enter sk-1234567890abcdef", "Safari", None, &done).is_none());
+    }
+    #[test] fn degenerate_queries_rejected_in_filter() {
+        for q in ["", " ", "google", "GOOGLE", "search", "web", "internet"] {
+            let mut l = vec![q.to_string()];
+            l.retain(|s| !matches!(s.trim().to_lowercase().as_str(), "" | "google" | "search" | "web" | "internet"));
+            assert!(l.is_empty(), "should reject {q:?}");
+        }
     }
     #[test] fn calculator_does_not_search_on_first_miss() {
         let mut calc = Screen::none(); calc.app = "Calculator".into();

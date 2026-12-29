@@ -2,7 +2,7 @@
 //! Every address, also one that a page sends on to, is looked up first and refused when it leads into this Mac or its network; curl then may only go to exactly the address that was checked.
 use std::{io::Read, net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs}, process::{Command, Stdio}};
 const BIG: u64 = 3_000_000;
-pub const VERSION: &str = "10.10.2";
+pub const VERSION: &str = "10.10.3";
 pub const TIER1_TIMEOUT_SECS: &str = "2.5";
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const SKIP_EXTS: &[&str] = &[
@@ -35,6 +35,11 @@ fn target(u: &str) -> Option<(String, u16)> {
     let (scheme, rest) = u.split_once("://")?; let port = match scheme { "https" => 443, "http" => 80, _ => return None }; let host = rest.split(['/', '?', '#']).next()?;
     let (host, port) = match host.split_once(':') { Some((h, p)) => (h, p.parse().ok().filter(|p| *p == port)?), None => (host, port) };
     let host = host.trim_end_matches('.').to_lowercase(); (host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)) && ![".local", ".localhost", ".internal", ".lan", ".home", ".arpa"].iter().any(|e| host.ends_with(e))).then_some((host, port))
+}
+/// True when `u` is a plain `http`/`https` URL whose DNS resolution contains only public internet IPs.
+pub fn is_public_url(u: &str) -> bool {
+    let Some((host, port)) = target(u) else { return false };
+    checked(&host, port).is_ok()
 }
 /// The checked address of a host (with a 2 s DNS timeout). When only one of its addresses is inside, all are refused.
 fn checked(host: &str, port: u16) -> Result<IpAddr, String> {
@@ -181,6 +186,7 @@ fn entities(s: &str) -> String {
     o + r
 }
 /// Title, words and links of a page without its programs, styles and tags. Nothing of it is ever run.
+pub fn extract_html(h: &str, base: &str) -> (String, String, Vec<(String, String)>) { plain_with_links(h, base) }
 fn plain_with_links(h: &str, base: &str) -> (String, String, Vec<(String, String)>) {
     let (mut o, mut title, mut r) = (String::new(), String::new(), h);
     let (mut links, mut cur_href, mut cur_label) = (Vec::<(String, String)>::new(), None::<String>, String::new());

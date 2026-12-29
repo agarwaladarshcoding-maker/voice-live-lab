@@ -4,7 +4,7 @@ use objc2::{class, msg_send, rc::{autoreleasepool, Retained}, runtime::AnyObject
 use objc2_foundation::{NSRect, NSString};
 use std::{path::Path, sync::atomic::{AtomicU32, Ordering::SeqCst}};
 
-pub const VERSION: &str = "10.10.2";
+pub const VERSION: &str = "10.10.3";
 
 // Coordinate mapping and crop-diff primitives inspired by DeskDive (MIT OR Apache-2.0).
 /// Half-open pixel rectangle `[x0, x1) × [y0, y1)` inside an image.
@@ -23,13 +23,17 @@ pub struct DisplayMap {
 }
 impl DisplayMap {
     #[allow(dead_code)]
-    pub fn scale_x(&self) -> f64 { if self.logical_w > 0.0 { self.img_w as f64 / self.logical_w } else { 1.0 } }
+    pub fn scale_x(&self) -> f64 { if self.logical_w.is_finite() && self.logical_w > 0.0 && self.img_w > 0 { self.img_w as f64 / self.logical_w } else { 1.0 } }
     #[allow(dead_code)]
-    pub fn scale_y(&self) -> f64 { if self.logical_h > 0.0 { self.img_h as f64 / self.logical_h } else { 1.0 } }
+    pub fn scale_y(&self) -> f64 { if self.logical_h.is_finite() && self.logical_h > 0.0 && self.img_h > 0 { self.img_h as f64 / self.logical_h } else { 1.0 } }
     /// Projects a logical screen rect `(x, y, w, h)` to a clamped pixel crop `[x0, x1) × [y0, y1)`.
     #[allow(dead_code)]
     pub fn logical_rect_to_crop(&self, x: f64, y: f64, w: f64, h: f64) -> Option<ViewRegion> {
-        if !(self.logical_w > 0.0 && self.logical_h > 0.0 && self.img_w > 0 && self.img_h > 0 && w > 0.0 && h > 0.0) { return None }
+        if !(self.origin_pt_x.is_finite() && self.origin_pt_y.is_finite()
+            && self.logical_w.is_finite() && self.logical_h.is_finite()
+            && x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()
+            && self.logical_w > 0.0 && self.logical_h > 0.0
+            && self.img_w > 0 && self.img_h > 0 && w > 0.0 && h > 0.0) { return None }
         let (sx, sy) = (self.scale_x(), self.scale_y());
         if !(sx > 0.0 && sy > 0.0 && sx.is_finite() && sy.is_finite()) { return None }
         let x0 = ((x - self.origin_pt_x) * sx).floor().clamp(0.0, self.img_w as f64) as u32;
@@ -41,10 +45,12 @@ impl DisplayMap {
     /// Projects pixel center `(px + 0.5, py + 0.5)` back to logical display points.
     #[allow(dead_code)]
     pub fn crop_px_to_logical_pt(&self, px: u32, py: u32) -> (f64, f64) {
+        let ox = if self.origin_pt_x.is_finite() { self.origin_pt_x } else { 0.0 };
+        let oy = if self.origin_pt_y.is_finite() { self.origin_pt_y } else { 0.0 };
         let (sx, sy) = (self.scale_x(), self.scale_y());
         let sx = if sx > 0.0 && sx.is_finite() { sx } else { 1.0 };
         let sy = if sy > 0.0 && sy.is_finite() { sy } else { 1.0 };
-        (self.origin_pt_x + (px as f64 + 0.5) / sx, self.origin_pt_y + (py as f64 + 0.5) / sy)
+        (ox + (px as f64 + 0.5) / sx, oy + (py as f64 + 0.5) / sy)
     }
 }
 
@@ -549,6 +555,37 @@ mod tests { use super::*;
         assert_eq!(d.diff_bbox, Some(ViewRegion { x0: 4, y0: 2, x1: 5, y1: 3 }));
         write_bmp24(&c, 6, 3, false, &vec![[10u8, 20, 30]; 18]);
         assert_eq!(image_diff(a.to_str().unwrap(), c.to_str().unwrap(), 4).unwrap_err(), "size changed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn display_map_nan_inf_zero_and_bmp_invalid_headers() {
+        let bad_nan = DisplayMap { origin_pt_x: f64::NAN, origin_pt_y: 0.0, logical_w: 1440.0, logical_h: 900.0, img_w: 2880, img_h: 1800 };
+        assert_eq!(bad_nan.logical_rect_to_crop(0.0, 0.0, 10.0, 10.0), None);
+        let (px, py) = bad_nan.crop_px_to_logical_pt(10, 10);
+        assert!(px.is_finite() && py.is_finite());
+
+        let bad_zero = DisplayMap { origin_pt_x: 0.0, origin_pt_y: 0.0, logical_w: 0.0, logical_h: 0.0, img_w: 0, img_h: 0 };
+        assert_eq!(bad_zero.scale_x(), 1.0);
+        assert_eq!(bad_zero.scale_y(), 1.0);
+        assert_eq!(bad_zero.logical_rect_to_crop(0.0, 0.0, 10.0, 10.0), None);
+
+        let good = DisplayMap { origin_pt_x: 0.0, origin_pt_y: 0.0, logical_w: 1440.0, logical_h: 900.0, img_w: 2880, img_h: 1800 };
+        assert_eq!(good.logical_rect_to_crop(0.0, 0.0, f64::INFINITY, 10.0), None);
+        assert_eq!(good.logical_rect_to_crop(f64::NAN, 0.0, 10.0, 10.0), None);
+
+        // Invalid BMP pixel offset (< 54) and truncated data rejected cleanly.
+        let dir = std::env::temp_dir().join(format!("adaskive-bmp-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad_off = dir.join("bad_off.bmp");
+        let mut buf = vec![0u8; 64];
+        buf[0..2].copy_from_slice(b"BM");
+        buf[10..14].copy_from_slice(&10u32.to_le_bytes()); // invalid offset < 54
+        buf[14..18].copy_from_slice(&40u32.to_le_bytes());
+        buf[18..22].copy_from_slice(&2i32.to_le_bytes());
+        buf[22..26].copy_from_slice(&2i32.to_le_bytes());
+        buf[28..30].copy_from_slice(&24u16.to_le_bytes());
+        std::fs::write(&bad_off, &buf).unwrap();
+        assert!(read_bmp_rgb(&bad_off).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

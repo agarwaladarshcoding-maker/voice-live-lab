@@ -10,6 +10,16 @@ fn at(q: &str, page: usize, test: Option<&str>) -> String {
 }
 
 /// Scheme, host (small letters, no port), path and query. None for anything odd: spaces, a name before the host, no host.
+pub fn is_excluded_google_url(u: &str) -> bool {
+    if advert(u) { return true }
+    let Some((_, host, path, _)) = parts(u) else { return true };
+    (host == "support.google.com" && path.starts_with("/websearch"))
+        || (host != "support.google.com"
+            && (google_host(&host)
+                || ["gstatic.com", "googleusercontent.com"]
+                    .iter()
+                    .any(|d| host == *d || host.ends_with(&format!(".{d}")))))
+}
 fn parts(u: &str) -> Option<(String, String, &str, &str)> {
     if u.len() > 2000 || u.chars().any(|c| c.is_whitespace() || c.is_control() || "\\\"<>".contains(c)) { return None }
     let (scheme, rest) = u.split_once("://")?; let end = rest.find(['/', '?', '#']).unwrap_or(rest.len()); let (host, tail) = rest.split_at(end);
