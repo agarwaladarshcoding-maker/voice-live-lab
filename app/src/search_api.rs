@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const VERSION: &str = "10.10.3";
+pub const VERSION: &str = "10.10.4";
 const MAX_BODY: u64 = 2_000_000;
 const CONNECT_TIMEOUT_SECS: &str = "3";
 const MAX_TIMEOUT_SECS: &str = "8";
@@ -149,6 +149,31 @@ fn filter_hits(
         }
     }
     out
+}
+
+fn valid_mock(v: &Value) -> bool {
+    v.is_object() && v["results"].is_array()
+}
+fn valid_serper(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else { return false };
+    match obj.get("organic") {
+        Some(x) => x.is_array(),
+        // Serper omits `organic` on some valid 0-result responses while including `searchParameters`.
+        None => obj.contains_key("searchParameters"),
+    }
+}
+fn valid_brave(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else { return false };
+    match obj.get("web").and_then(Value::as_object) {
+        Some(w) => match w.get("results") {
+            Some(r) => r.is_array(),
+            None => true,
+        },
+        None => !obj.contains_key("web") && obj.contains_key("query"),
+    }
+}
+fn valid_gemini(v: &Value) -> bool {
+    v.is_object() && v["candidates"].is_array()
 }
 
 fn parse_mock(v: &Value, allow_loopback: bool, max_results: usize) -> Vec<Hit> {
@@ -387,13 +412,17 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                     let url = format!("{base}/search?q={enc_q}&n={limit}");
                     match curl_json(&url, "GET", &[("Accept", "application/json")], None) {
                         Ok((code, val)) if record_status(&mut trail, "mock", code, &val) => {
-                            let hits = parse_mock(&val, true, limit);
-                            if !hits.is_empty() {
-                                trail.push("mock:ok".into());
-                                return finish_ok("mock", hits, trail, started);
+                            if !valid_mock(&val) {
+                                trail.push("mock:parse".into());
+                            } else {
+                                let hits = parse_mock(&val, true, limit);
+                                if !hits.is_empty() {
+                                    trail.push("mock:ok".into());
+                                    return finish_ok("mock", hits, trail, started);
+                                }
+                                clean_empty_provider.get_or_insert("mock");
+                                trail.push("mock:empty".into());
                             }
-                            clean_empty_provider.get_or_insert("mock");
-                            trail.push("mock:empty".into());
                         }
                         Ok(_) => {}
                         Err(e) => trail.push(format!("mock:{e}")),
@@ -421,13 +450,17 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                             Some(Instant::now() + Duration::from_secs(secs));
                     }
                     if record_status(&mut trail, "serper", code, &val) {
-                        let hits = parse_serper(&val, cfg.allow_loopback, limit);
-                        if !hits.is_empty() {
-                            trail.push("serper:ok".into());
-                            return finish_ok("serper", hits, trail, started);
+                        if !valid_serper(&val) {
+                            trail.push("serper:parse".into());
+                        } else {
+                            let hits = parse_serper(&val, cfg.allow_loopback, limit);
+                            if !hits.is_empty() {
+                                trail.push("serper:ok".into());
+                                return finish_ok("serper", hits, trail, started);
+                            }
+                            clean_empty_provider.get_or_insert("serper");
+                            trail.push("serper:empty".into());
                         }
-                        clean_empty_provider.get_or_insert("serper");
-                        trail.push("serper:empty".into());
                     }
                 }
                 Err(e) => trail.push(format!("serper:{e}")),
@@ -456,13 +489,17 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                             Some(Instant::now() + Duration::from_secs(secs));
                     }
                     if record_status(&mut trail, "brave", code, &val) {
-                        let hits = parse_brave(&val, cfg.allow_loopback, limit);
-                        if !hits.is_empty() {
-                            trail.push("brave:ok".into());
-                            return finish_ok("brave", hits, trail, started);
+                        if !valid_brave(&val) {
+                            trail.push("brave:parse".into());
+                        } else {
+                            let hits = parse_brave(&val, cfg.allow_loopback, limit);
+                            if !hits.is_empty() {
+                                trail.push("brave:ok".into());
+                                return finish_ok("brave", hits, trail, started);
+                            }
+                            clean_empty_provider.get_or_insert("brave");
+                            trail.push("brave:empty".into());
                         }
-                        clean_empty_provider.get_or_insert("brave");
-                        trail.push("brave:empty".into());
                     }
                 }
                 Err(e) => trail.push(format!("brave:{e}")),
@@ -502,13 +539,17 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                             Some(Instant::now() + Duration::from_secs(secs));
                     }
                     if record_status(&mut trail, model, code, &val) {
-                        let hits = parse_gemini(&val, cfg.allow_loopback, limit);
-                        if !hits.is_empty() {
-                            trail.push(format!("{model}:ok"));
-                            return finish_ok(model, hits, trail, started);
+                        if !valid_gemini(&val) {
+                            trail.push(format!("{model}:parse"));
+                        } else {
+                            let hits = parse_gemini(&val, cfg.allow_loopback, limit);
+                            if !hits.is_empty() {
+                                trail.push(format!("{model}:ok"));
+                                return finish_ok(model, hits, trail, started);
+                            }
+                            clean_empty_provider.get_or_insert(model);
+                            trail.push(format!("{model}:empty"));
                         }
-                        clean_empty_provider.get_or_insert(model);
-                        trail.push(format!("{model}:empty"));
                     }
                 }
                 Err(e) => trail.push(format!("{model}:{e}")),
@@ -962,5 +1003,32 @@ mod tests {
         );
         assert!(conf.contains("header = \"X-API-KEY: a\\\"b\\\\cinjected\""));
         assert!(!conf.contains("\r"));
+
+        // 6. Corrupt HTTP 200 JSON (wrong container type) triggers parse error & failover instead of false empty.
+        reset_spent();
+        assert!(!valid_serper(&json!({"organic": "oops"})));
+        assert!(valid_serper(&json!({"searchParameters": {"q": "none"}})));
+        let (corrupt_url, _, hc) = spawn_server(vec![("200 OK", json!({"organic": "oops"}).to_string())]);
+        let (brave_ok2, _, hb2) = spawn_server(vec![(
+            "200 OK",
+            json!({"web": {"results": [{"title": "Saved", "url": "https://brave.example.org/ok"}]}}).to_string(),
+        )]);
+        let ccfg = SearchCfg {
+            mock_base: None,
+            serper_base: &corrupt_url,
+            serper_key: Some("SECRET-SERPER-KEY"),
+            brave_base: &brave_ok2,
+            brave_key: Some("SECRET-BRAVE-KEY"),
+            gemini_base: "http://127.0.0.1:1",
+            gemini_key: None,
+            allow_loopback: true,
+        };
+        let (rc, mc) = search_with_cfg("corrupt json test", 5, &ccfg);
+        hc.join().unwrap();
+        hb2.join().unwrap();
+        assert!(mc.ok);
+        assert_eq!(mc.provider, "brave");
+        assert_eq!(mc.trail, vec!["serper:parse", "brave:ok"]);
+        assert_eq!(rc.unwrap()[0].url, "https://brave.example.org/ok");
     }
 }

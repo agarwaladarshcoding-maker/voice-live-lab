@@ -8,7 +8,7 @@ use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ord
 use tungstenite::{client::IntoClientRequest, stream::MaybeTlsStream, Message, WebSocket};
 
 const HOST: &str = "generativelanguage.googleapis.com";
-pub const VERSION: &str = "10.10.3";
+pub const VERSION: &str = "10.10.4";
 const FRAME: usize = 320; // 20 ms
 const KEEP: Duration = Duration::from_secs(600); // stay connected this long after the last use
 const NOT_SET_UP: &str = "Not set up. Set it up first";

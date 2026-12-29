@@ -16,7 +16,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const VERSION: &str = "10.10.3";
+pub const VERSION: &str = "10.10.4";
 pub const MAX_FAILS: u32 = 2;
 const MAX_RECIPES: usize = 500;
 
