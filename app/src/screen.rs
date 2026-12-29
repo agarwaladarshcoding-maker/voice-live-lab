@@ -281,6 +281,8 @@ unsafe fn each(root: Ax, ms: u128, f: &mut dyn FnMut(&Node) -> Go) {
 unsafe fn app(pid: i32) -> Ax { let a = Ax(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(a.0, 0.6); a }
 unsafe fn press(e: CFTypeRef) -> bool { let k = cfstr("AXPress"); let r = AXUIElementPerformAction(e, k); CFRelease(k); r == 0 }
 unsafe fn web(pid: i32) -> Option<Ax> { let mut w = None; each(window(app(pid).0)?, 1500, &mut |n| if n.role == "AXWebArea" { w = Some(Ax(CFRetain(n.el))); Go::Stop } else { Go::In }); w }
+/// The address of the page in the window in front, without what stands behind the question mark.
+pub fn page_url(pid: i32) -> Option<String> { let w = unsafe { web(pid) }?; let u = attr(w.0, "AXURL")?; let u = unsafe { if CFGetTypeID(u.0) == CFURLGetTypeID() { string(CFURLGetString(u.0)) } else { text(u.0) } }; (!u.is_empty()).then(|| page(&u)) }
 /// The whole page (or window) in front as text, also what is below the edge of the window, and its links to other pages (name, address).
 pub fn whole(pid: i32) -> (Vec<String>, Vec<(String, String)>) { unsafe {
     let (mut lines, mut links): (Vec<String>, Vec<(String, String)>) = (vec![], vec![]); let Some(w) = web(pid).or_else(|| window(app(pid).0)) else { return (lines, links) };

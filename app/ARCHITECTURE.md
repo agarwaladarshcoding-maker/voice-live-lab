@@ -112,14 +112,21 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 
 ## When it does not know how
 
-Every step is compared with the screen before and after it. A step that changed nothing, failed, or only led back to a screen seen before is a miss (`habit.rs`). After three misses (two after a help) it stops trying and searches. This is a loop, as a person does it: search, read until something answers it, try it, look whether it worked, search again with better words. It ends after **10 searches or 10 minutes** (`habit.rs`); how many pages are read is not limited.
+Every step is compared with the screen before and after it. A step that changed nothing, failed, or only led back to a screen seen before is a miss (`habit.rs`). After three misses (two after a help) it stops trying and searches. This is a loop, as a person does it: search, read until something answers it, try it, look whether it worked, search again with better words. It ends after **10 minutes** (`habit.rs`), however many searches and pages that were.
 
-One round of the loop (`search` in `brain.rs`):
+One search (`research.rs`, on its own thread, so that listening and working go on meanwhile):
 
-1. Google's result page, up to 20 results: official help first, then one of each site. A search for something to do always names the app or site.
-2. Three pages are read at the same time, each judged: does it answer the question? If none does, the next three.
-3. Pages that only a browser can open are opened and read from top to bottom (`dig`). A small text model judges each one: FOUND, MISSING, or NEXT with the link that most likely has the answer. It follows up to three links in a row on the same site; never to paying pages, downloads, or addresses that sign out or delete.
-4. Nothing found: the second page of results. Still nothing: Google's AI Mode, which searches by itself.
+1. Google opens in a window of its own in the user's Chrome; their tabs and windows are never read, scrolled or closed. While the first pages load behind it, the result page is read to its end, with Google's AI answer (a hint only).
+2. **The queries.** A small text model writes two other searches for the same question: exact names, the words of a good title, month and year for the newest of something, one of them perhaps only in the maker's own site. All results go into one list (`Pool`): what several searches bring comes first, then the right site; sites that show nothing without an account come last. Only the cleaned search words and the text of public pages go into a query, never the user's own words.
+3. Six pages load side by side, and the first one that is there is read, from top to bottom. It scrolls only as long as that brings more text, at most 2 s. Blank pages are reloaded (2 times, 4 for the right site, which is then opened once more). Pages that ask for a person are waited for, never solved. Nearly empty pages and the same page twice do not count.
+4. A small text model judges each page at the same time as the next is read: FOUND, MISSING, NEXT (a link that has it), or SITE (the right site, another page: it is searched with `site:`, once). After four pages of one site another one has its turn.
+5. Each answer goes to the fast brain at once, so it can answer before all is read. Otherwise: five pages at least. No answer in them: new queries with the words these pages use (up to three times), then Google's second page.
+
+How much is read (`Depth`): *one fact* only Google's own answer; *normal* five pages and two answers, up to 75 s; *problem* up to 15 pages, 120 s. What is newest, planned or has a price is never *one fact*: Google's own answer is often wrong there.
+
+**Speaking during a search.** Half a sentence is not searched (`half`). A second question does not throw the first away: it waits (`then`) and is searched as soon as the first has an answer. While a search runs and nothing is read yet, an answer from memory is refused. "No", "wait", "instead" stop the steps that are left (`turned`), and Return is not pressed while the user talks.
+
+In the hidden test browser, and in browsers other than Chrome and its relatives, one page after the other is read in one tab.
 
 **From the page to the button (`guide` in `reader.rs`).** Help pages say "the icon after the search button"; the list of the window says "Panel". A small text model holds the steps, the log and the list next to each other and names the next thing to click. It costs about 1 s and runs only while found steps have not worked yet.
 
@@ -141,7 +148,7 @@ Other means: hover, drag, select, click on words in a picture, wait until words 
 
 ## Files
 
-`brain.rs` connection, work loop, big jobs. `habit.rs` counts misses and says which help is next. `google.rs` search addresses, results, search words. `see.rs` pictures and their words. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `talk.rs` the talk key. `words.rs`, `bundle/words.swift` the words on the screen while talking (a small helper program). `undo.rs` the record of changes and the way back. `history.rs` prompts and answers. `screen.rs` reading the window. `shop.rs` prices, account, buttons that bind, the notepad. `hidden.rs` only for tests. `reader.rs` web pages, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
+`brain.rs` connection, work loop, big jobs. `habit.rs` counts misses and says which help is next. `google.rs` search addresses, results, search words. `see.rs` pictures and their words. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `talk.rs` the talk key. `words.rs`, `bundle/words.swift` the words on the screen while talking (a small helper program). `undo.rs` the record of changes and the way back. `history.rs` prompts and answers. `screen.rs` reading the window. `shop.rs` prices, account, buttons that bind, the notepad. `hidden.rs` only for tests. `research.rs` the reader: searches and reads in the browser. `reader.rs` the small text models: judges, queries, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
 
 ## The small text models
 

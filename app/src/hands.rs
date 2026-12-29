@@ -292,6 +292,8 @@ pub fn send_wanted(words: &str) -> bool {
         || matches!(*x, "say" | "ask") && !w[..i].iter().any(|p| matches!(*p, "does" | "did" | "do" | "what" | "says")) || *x == "wish" && !matches!(next(i), "to" | "i") || *x == "remind" && next(i) != "me"
         || matches!(*x, "leave" | "drop") && w[i + 1..].iter().take(4).any(|n| matches!(*n, "message" | "note" | "comment" | "reply" | "line" | "review" | "mail")) || matches!(*x, "message" | "reply" | "text" | "mail" | "email" | "post" | "answer" | "comment") && !thing(i))
 }
+/// Return or enter: in most apps it sends or confirms what is written.
+pub fn is_return(target: &str) -> bool { matches!(parse_key(target), Some((36 | 76, f)) if f & 0x20000 == 0) }
 /// Does this step send or post something to people? To whom, or "" when that is not known.
 pub fn sends(what: &str, target: &str, _text: &str, scr: &Screen) -> Option<String> {
     match what {

@@ -115,6 +115,8 @@ pub fn further_in(links: &[(String, String)], page: &str, seen: &[String]) -> Ve
     let home = site(&host(page)); let bare = |u: &str| u.split('#').next().unwrap_or("").trim_end_matches('/').to_string(); let seen: Vec<String> = seen.iter().map(|u| bare(u)).collect(); let mut had = std::collections::HashSet::new();
     links.iter().filter(|(_, u)| { let b = bare(u); let file = b.split('?').next().unwrap_or("").to_lowercase(); parts(u).is_some_and(|p| p.0 == "https" || crate::hidden::on() && p.1 == "127.0.0.1") && !home.is_empty() && site(&host(u)) == home && !google_host(&host(u)) && !seen.contains(&b) && !advert(u) && !shop::paying_address(u) && !["logout", "signout", "sign-out", "delete", "unsubscribe"].iter().any(|k| file.contains(k)) && ![".dmg", ".pkg", ".zip", ".exe", ".app", ".pdf"].iter().any(|e| file.ends_with(e)) && had.insert(b) }).take(40).cloned().collect()
 }
+/// The site to search in: the host of the page as it was really opened.
+pub fn site_of(url: &str) -> String { site(&host(url)) }
 /// The site of a page, for the user to see what is being read.
 pub fn place(h: &Hit) -> String { host_of(h) }
 
