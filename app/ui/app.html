@@ -375,7 +375,7 @@ function sidebar() {
         el('span.mark', null, i < step ? icon('check', 14, 'ok') : dot(i === step ? 'link' : '')), name)),
     ]);
     paint($('sList'), ['none'], () => []);
-    paint($('sFoot'), ['steps'], () => el('small.muted', { style: 'font-size:11.5px;padding:0 4px;display:block' }, 'Keys and settings stay on this Mac.'));
+    paint($('sFoot'), ['steps', st.version], () => el('small.muted', { style: 'font-size:11.5px;padding:0 4px;display:block' }, `Keys and settings stay on this Mac. · V${st.version || '10.10.1'}`));
     return;
   }
   paint($('sTop'), ['search'], () => el('label.search', null, icon('search'), el('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search history', f: 'search', value: query, autocomplete: 'off', oninput: e => { query = e.target.value; histList(); } })));
@@ -389,6 +389,7 @@ function sidebar() {
       nav('What it can do', 'grid', 'can'), nav('Memory', 'book', 'memory'), nav('Settings', 'gear', 'settings'),
       el('button.item', { type: 'button', f: 'Usage limits', onclick: openUsage }, icon('usage'), el('span', null, 'Usage limits'), el('span.meter', null, el('i', { style: `width:${used}%` }))),
       el('button.item', { type: 'button', f: 'Quit', onclick: askQuit }, icon('power'), el('span', null, 'Quit')),
+      el('small.muted', { style: 'font-size:11px;padding:4px 10px 0;display:block' }, `Adaskive V${st.version || '10.10.1'}`),
     ];
   });
 }

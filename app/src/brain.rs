@@ -8,6 +8,7 @@ use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ord
 use tungstenite::{client::IntoClientRequest, stream::MaybeTlsStream, Message, WebSocket};
 
 const HOST: &str = "generativelanguage.googleapis.com";
+pub const VERSION: &str = "10.10.1";
 const FRAME: usize = 320; // 20 ms
 const KEEP: Duration = Duration::from_secs(600); // stay connected this long after the last use
 const NOT_SET_UP: &str = "Not set up. Set it up first";
@@ -876,6 +877,7 @@ impl Brain {
         match e {
             research::Event::Log(l) => self.log(&format!("  {l}")), research::Event::Shows(_) => self.reading_pill(),
             research::Event::Page(p) => { runlog::note("page", json!({"url": p.url, "title": p.title, "counted": p.counted, "why": p.why, "text": p.text})); self.pad.pages.push(p); self.reading_pill() }
+            research::Event::Box(k, v) => runlog::note(k, v),
             research::Event::Done(r) => { let Some(mut d) = self.dig.take() else { return }; let (q, name, home, how) = (d.q, std::mem::take(&mut d.name), std::mem::take(&mut d.home), d.how); drop(d); self.return_to_work(&home); self.read_done(q, name, how, r) }
         }
     }

@@ -33,6 +33,10 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$dir/target/release/adaskive" "$app/Contents/MacOS/Adaskive"
 cp "$dir/bundle/Info.plist" "$app/Contents/Info.plist"
+ver="$(awk -F'"' '/^version = "/{print $2; exit}' "$dir/Cargo.toml")"
+commit="$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $ver" "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $ver" "$app/Contents/Info.plist"
 cp "$dir/bundle/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 xattr -cr "$app"
 if [ -x "$words" ]; then
@@ -43,7 +47,7 @@ fi
 codesign --force --options runtime --entitlements "$dir/bundle/Adaskive.entitlements" --sign "$sign" "$app" \
   || die "signing failed with identity '$sign'"
 codesign --verify --strict "$app" || die "the signature does not verify"
-echo "Built $app"
+echo "Built $app (V$ver, commit $commit)"
 if [ "$sign" = "-" ]; then
   echo "Note: signed ad-hoc, so macOS forgets the app's permissions after every rebuild."
   echo "      To keep them, set ADASKIVE_SIGN to a signing identity of yours."
@@ -85,4 +89,4 @@ fi
 
 if [ -e "$dest" ]; then mv "$dest" "$tmp/old.app" || die "cannot replace $dest"; fi
 mv "$tmp/new.app" "$dest" || die "cannot put the new app at $dest"
-echo "Installed $dest"
+echo "Installed $dest (V$ver, commit $commit)"

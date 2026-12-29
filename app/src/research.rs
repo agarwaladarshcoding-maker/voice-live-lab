@@ -2,8 +2,10 @@
 //! Results are processed in two local boxes: Box 1 (pages 1-10), and Box 2 (pages 11-20) only if Box 1 did not solve the goal.
 //! Each URL uses a 4-tier ladder: (1) SSRF-safe curl + browser UA, (2) single reused Chrome tab + scroll, (3) screenshot OCR/vision for visual/thin pages, (4) Google AI Overview / AI context hint.
 //! Each box is sharded across up to 3 parallel fast JSON workers (reader::dig_box), combined in pure code (tie-break via reader::settle only on clash), stopping immediately once solved.
-use crate::{fetch::{self, FetchErr}, google::{self, Hit}, hands, pad::Page, privacy, reader::{self, BoxPage, BoxStatus, BoxVerdict, Confidence}, screen::{self, Screen}, see, settings, stopped};
+use crate::{fetch::{self, FetchErr}, google::{self, Hit}, hands, pad::Page, privacy, reader::{self, BoxPage, BoxStatus, BoxVerdict, Confidence, WorkerMeta}, screen::{self, Screen}, see, settings, stopped};
+use serde_json::{json, Value};
 use std::{collections::HashMap, process::Command, sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc, Mutex}, time::{Duration, Instant}};
+pub const VERSION: &str = "10.10.1";
 
 const BOX_SIZE: usize = 10;
 const MAX_BOXES: usize = 2;
@@ -17,7 +19,7 @@ const MOST_GOOD: usize = 20;
 const LISTS: usize = 2;
 
 pub struct Job { /** Search words, already without anything private. None: only `old` and `hints` are read. */ pub q: Option<String>, /** What a page must solve. */ pub want: String, /** One plain fact: a single good page may be enough. */ pub simple: bool, /** The page where the work is: its own site is looked at first. */ pub site: String, /** What the user said, to tell walled sites they named themselves. */ pub words: String, /** Addresses that were read already in this job. */ pub seen: Vec<String>, /** Good pages from earlier searches that may answer this goal too. */ pub old: Vec<Page>, /** Pages to read without a search first. */ pub hints: Vec<Hit>, /** Something to watch or listen to: a site that plays it counts more. */ pub watch: bool, /** At most this long, in seconds. */ pub secs: u64 }
-#[derive(Clone, Debug)] pub enum Event { Log(String), Shows(String), /** A page that was dealt with, whether it counts or not. */ Page(Page), Done(Result<Report, String>) }
+#[derive(Clone, Debug)] pub enum Event { Log(String), Shows(String), /** A page that was dealt with, whether it counts or not. */ Page(Page), /** Structured box pipeline event for the runlog viewer. */ Box(&'static str, Value), Done(Result<Report, String>) }
 #[derive(Clone, Debug, Default)] pub struct Report { pub solved: bool, /** The page that solves it. */ pub proof: String, pub answers: Vec<String>, /** Good pages that nobody could judge, with their text. */ pub raw: Vec<String>, pub other: Vec<String>, /** What the result page itself says. */ pub shows: String, /** Pages that say it is not possible. */ pub denied: usize, /** Good pages disagree, and weighing could not settle it. */ pub doubt: bool, pub good: usize, pub opened: usize, pub secs: f64 }
 impl Report {
     pub fn text(&self) -> String {
@@ -288,10 +290,12 @@ fn combine_verdicts(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdict, Strin
 }
 
 /// Filters a fetched page using free local checks (0 model tokens).
-fn accept_local(hit: &Hit, rank: usize, text: String, links: Vec<(String, String)>, depth: u8, far: Option<&str>, seen: &[String], want: &str, q: &str, least: usize, had: &mut Vec<std::collections::HashSet<u64>>, on: &dyn Fn(Event), rep: &mut Report) -> Option<BoxPage> {
+fn accept_local(box_num: usize, tier: u8, ms: u128, hit: &Hit, rank: usize, text: String, links: Vec<(String, String)>, depth: u8, far: Option<&str>, seen: &[String], want: &str, q: &str, least: usize, had: &mut Vec<std::collections::HashSet<u64>>, on: &dyn Fn(Event), rep: &mut Report) -> Option<BoxPage> {
     let place = google::place(hit);
+    let chars = text.chars().count();
     let log_no = |why: &str| {
         on(Event::Log(format!("  Box skip #{rank} {place}: {why}")));
+        on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": place, "url": hit.url, "tier": tier, "status": "filtered", "why": why, "chars": chars, "ms": ms, "next": "skip"})));
         on(Event::Page(Page { url: hit.url.clone(), title: hit.title.clone(), counted: false, why: why.into(), text: String::new() }));
     };
     if crate::shop::paying_address(&hit.url) { log_no("a page for paying"); rep.other.push(format!("{place}: a page for paying")); return None }
@@ -302,6 +306,7 @@ fn accept_local(hit: &Hit, rank: usize, text: String, links: Vec<(String, String
     had.push(sh);
     let trimmed = passages(&text, want, PASSAGE_ROOM);
     let useful_links = if depth < 3 { google::further_in(&links, &hit.url, seen, far) } else { vec![] };
+    on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": place, "url": hit.url, "tier": tier, "status": "ready", "chars": chars, "ms": ms, "next": "worker"})));
     on(Event::Page(Page { url: hit.url.clone(), title: hit.title.clone(), counted: true, why: String::new(), text: cut(&text, 12000) }));
     Some(BoxPage { rank, title: hit.title.clone(), url: hit.url.clone(), text: trimmed, links: useful_links, depth })
 }
@@ -370,24 +375,45 @@ fn scrape_box_silent(items: Vec<(usize, Hit)>, off: &dyn Fn() -> bool, on: &dyn 
     list
 }
 
-/// Runs up to 3 parallel sharded JSON workers on `pages`.
-fn judge_box(pages: &[BoxPage], ai_overview: &str, want: &str, on: &dyn Fn(Event)) -> (Vec<Vec<BoxPage>>, Vec<Result<BoxVerdict, String>>) {
+/// Runs up to 3 parallel sharded JSON workers on `pages`, emitting structured `box_worker` events showing exact model and failover trail.
+fn judge_box(box_num: usize, pages: &[BoxPage], ai_overview: &str, want: &str, on: &dyn Fn(Event)) -> (Vec<Vec<BoxPage>>, Vec<Result<BoxVerdict, String>>) {
     let shards = shard_pages(pages, SHARD_WORKERS);
     on(Event::Log(format!("  Running {} parallel JSON worker{} on {} page{}", shards.len(), if shards.len() == 1 { "" } else { "s" }, pages.len(), if pages.len() == 1 { "" } else { "s" })));
     let mut handles = vec![];
     for (idx, shard) in shards.iter().cloned().enumerate() {
         let ov = if idx == 0 { ai_overview.to_string() } else { String::new() };
         let w = want.to_string();
-        handles.push(std::thread::spawn(move || reader::dig_box(&shard, &ov, &w, idx)));
+        handles.push(std::thread::spawn(move || reader::dig_box_meta(&shard, &ov, &w, idx)));
     }
-    let verdicts: Vec<Result<BoxVerdict, String>> = handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("worker panicked".into()))).collect();
-    for (i, (shard, v)) in shards.iter().zip(verdicts.iter()).enumerate() {
-        let ranks = shard.iter().map(|p| format!("#{}", p.rank)).collect::<Vec<_>>().join(",");
+    let out: Vec<(Result<BoxVerdict, String>, WorkerMeta)> = handles.into_iter().map(|h| h.join().unwrap_or_else(|_| (Err("worker panicked".into()), WorkerMeta::default()))).collect();
+    for (i, (shard, (v, meta))) in shards.iter().zip(out.iter()).enumerate() {
+        let ranks: Vec<String> = shard.iter().map(|p| format!("#{}", p.rank)).collect();
+        let urls: Vec<String> = shard.iter().map(|p| p.url.clone()).collect();
+        let rank_str = ranks.join(",");
         match v {
-            Ok(v) => on(Event::Log(format!("  [Worker {} pages {ranks}] {:?} ({:?}) key=\"{}\" date=\"{}\" shot={}", i + 1, v.status, v.confidence, v.key_value, v.source_date, v.needs_screenshot))),
-            Err(e) => on(Event::Log(format!("  [Worker {} pages {ranks}] failed: {e}", i + 1))),
+            Ok(v) => {
+                on(Event::Log(format!("  [Worker {} pages {rank_str}] {:?} ({:?}) model={} {}ms key=\"{}\" date=\"{}\" shot={}", i + 1, v.status, v.confidence, meta.model, meta.latency_ms, v.key_value, v.source_date, v.needs_screenshot)));
+                on(Event::Box("box_worker", json!({
+                    "box": box_num, "worker": i + 1, "pages": ranks, "urls": urls,
+                    "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms,
+                    "status": format!("{:?}", v.status).to_lowercase(),
+                    "confidence": format!("{:?}", v.confidence).to_lowercase(),
+                    "key_value": v.key_value, "source_date": v.source_date,
+                    "needs_screenshot": v.needs_screenshot,
+                    "summary": v.other_summary, "suggested_query": v.suggested_next_query,
+                })));
+            }
+            Err(e) => {
+                on(Event::Log(format!("  [Worker {} pages {rank_str}] failed ({}): {e}", i + 1, meta.model)));
+                on(Event::Box("box_worker", json!({
+                    "box": box_num, "worker": i + 1, "pages": ranks, "urls": urls,
+                    "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms,
+                    "status": "failed", "error": e,
+                })));
+            }
         }
     }
+    let verdicts = out.into_iter().map(|(v, _)| v).collect();
     (shards, verdicts)
 }
 
@@ -435,7 +461,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
             BoxPage { rank: i + 1, title: p.title.clone(), url: p.url.clone(), text: passages(&p.text, &job.want, PASSAGE_ROOM), links: vec![], depth: 9 }
         }).collect();
         on(Event::Log(format!("Checks {} pages read before", old_pages.len())));
-        let (shards, verdicts) = judge_box(&old_pages, "", &job.want, on);
+        let (shards, verdicts) = judge_box(0, &old_pages, "", &job.want, on);
         if let Combined::Solved { items, proof, settled } = combine_verdicts(&shards, &verdicts, job.simple, false) {
             rep.solved = true; rep.proof = proof; rep.good = old_pages.len(); rep.secs = t0.elapsed().as_secs_f64();
             let _ = settled;
@@ -528,7 +554,10 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         let box_items: Vec<(usize, Hit, u8)> = candidates[cursor..end].iter().cloned().enumerate().map(|(i, (h, d))| (cursor + i + 1, h, d)).collect();
         cursor = end;
         rep.opened += box_items.len();
-        on(Event::Log(format!("=== Box {box_num} (pages {}-{}) ===", box_items[0].0, box_items.last().unwrap().0)));
+        let range = format!("{}-{}", box_items[0].0, box_items.last().unwrap().0);
+        let mode = if near { "near_single_tab" } else { "tier1_curl_ua" };
+        on(Event::Log(format!("=== Box {box_num} (pages {range}) ===")));
+        on(Event::Box("box_start", json!({"box": box_num, "range": range, "count": box_items.len(), "mode": mode, "query": job.q.clone().unwrap_or_default()})));
         on(Event::Shows(format!("Box {box_num}: scraping {} pages", box_items.len())));
 
         let mut ready: Vec<BoxPage> = vec![];
@@ -540,16 +569,28 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
             for (rank, hit, depth) in box_items {
                 if off() { return Err("stopped".into()) }
                 seen.push(same(&hit.url));
+                let t_tab = Instant::now();
                 let _ = desk.navigate(&hit.url);
                 match take(desk, &hit.url, 3000, true, off) {
                     Got::Text(t, links) => {
+                        let ms = t_tab.elapsed().as_millis();
                         on(Event::Log(format!("  [Tab #{rank:02}] {} -> {} chars", google::place(&hit), t.chars().count())));
-                        if let Some(bp) = accept_local(&hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
+                        if let Some(bp) = accept_local(box_num, 2, ms, &hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
                             rep.good += 1; ready.push(bp);
                         }
                     }
-                    Got::Guarded => { on(Event::Log(format!("  [Tab #{rank:02}] {} -> guarded", google::place(&hit)))); rep.other.push(format!("{}: asks whether a person is there", google::place(&hit))); }
-                    Got::Blank | Got::Away => { on(Event::Log(format!("  [Tab #{rank:02}] {} -> blank", google::place(&hit)))); rep.other.push(format!("{}: stayed blank", google::place(&hit))); }
+                    Got::Guarded => {
+                        let ms = t_tab.elapsed().as_millis();
+                        on(Event::Log(format!("  [Tab #{rank:02}] {} -> guarded", google::place(&hit))));
+                        on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": google::place(&hit), "url": hit.url, "tier": 2, "status": "guarded", "chars": 0, "ms": ms, "next": "skip"})));
+                        rep.other.push(format!("{}: asks whether a person is there", google::place(&hit)));
+                    }
+                    Got::Blank | Got::Away => {
+                        let ms = t_tab.elapsed().as_millis();
+                        on(Event::Log(format!("  [Tab #{rank:02}] {} -> blank", google::place(&hit))));
+                        on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": google::place(&hit), "url": hit.url, "tier": 2, "status": "blank", "chars": 0, "ms": ms, "next": "skip"})));
+                        rep.other.push(format!("{}: stayed blank", google::place(&hit)));
+                    }
                 }
             }
         } else {
@@ -557,18 +598,32 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
             let scraped = scrape_box_silent(box_items.into_iter().map(|(r, h, _)| (r, h)).collect(), off, on);
             for s in scraped {
                 let depth = *depth_map.get(&same(&s.hit.url)).unwrap_or(&0);
+                let host = google::place(&s.hit);
                 seen.push(same(&s.hit.url));
                 match s.status {
                     FetchStatus::Ready => {
                         if s.text.chars().count() < least {
+                            on(Event::Box("box_fetch", json!({"box": box_num, "rank": s.rank, "host": host, "url": s.hit.url, "tier": 1, "status": "thin_js", "chars": s.text.chars().count(), "ms": s.ms, "next": "tier2_tab"})));
                             fallback_queue.push((s.rank, s.hit, depth));
-                        } else if let Some(bp) = accept_local(&s.hit, s.rank, s.text, s.links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
+                        } else if let Some(bp) = accept_local(box_num, 1, s.ms, &s.hit, s.rank, s.text, s.links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
                             rep.good += 1; ready.push(bp);
                         }
                     }
-                    FetchStatus::Blocked(_) | FetchStatus::RateLimited | FetchStatus::NeedsJs => fallback_queue.push((s.rank, s.hit, depth)),
+                    FetchStatus::Blocked(c) => {
+                        on(Event::Box("box_fetch", json!({"box": box_num, "rank": s.rank, "host": host, "url": s.hit.url, "tier": 1, "status": format!("blocked_{c}"), "chars": 0, "ms": s.ms, "next": "tier2_tab"})));
+                        fallback_queue.push((s.rank, s.hit, depth));
+                    }
+                    FetchStatus::RateLimited => {
+                        on(Event::Box("box_fetch", json!({"box": box_num, "rank": s.rank, "host": host, "url": s.hit.url, "tier": 1, "status": "rate_limited_429", "chars": 0, "ms": s.ms, "next": "tier2_tab"})));
+                        fallback_queue.push((s.rank, s.hit, depth));
+                    }
+                    FetchStatus::NeedsJs => {
+                        on(Event::Box("box_fetch", json!({"box": box_num, "rank": s.rank, "host": host, "url": s.hit.url, "tier": 1, "status": "needs_js", "chars": 0, "ms": s.ms, "next": "tier2_tab"})));
+                        fallback_queue.push((s.rank, s.hit, depth));
+                    }
                     FetchStatus::Failed(e) => {
-                        rep.other.push(format!("{}: {e}", google::place(&s.hit)));
+                        on(Event::Box("box_fetch", json!({"box": box_num, "rank": s.rank, "host": host, "url": s.hit.url, "tier": 1, "status": "failed", "why": e, "chars": 0, "ms": s.ms, "next": "skip"})));
+                        rep.other.push(format!("{host}: {e}"));
                         on(Event::Page(Page { url: s.hit.url, title: s.hit.title, counted: false, why: e, text: String::new() }));
                     }
                 }
@@ -585,28 +640,34 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                         ready_pages.iter().filter(|p| p.depth < 2 && items.iter().any(|s| same(&s.url) == same(&p.url))).flat_map(|p| p.links.iter().take(2).map(|(t, u)| Hit { title: t.clone(), url: u.clone() })).collect()
                     } else { vec![] };
                     if !follow_hits.is_empty() {
+                        let urls: Vec<String> = follow_hits.iter().map(|h| h.url.clone()).collect();
                         let added = add_hits(follow_hits, 1, candidates, seen_ref);
                         if added > 0 {
                             *depths_followed += added;
                             on(Event::Log(format!("  Following {added} promising link(s) to find playable page")));
+                            on(Event::Box("box_route", json!({"box": box_num, "decision": "follow_link", "reason": "looking for playable page", "urls": urls})));
                             carried.extend(items);
                             return None
                         }
                     }
-                    rep.solved = true; rep.proof = proof; rep.secs = t0.elapsed().as_secs_f64();
+                    rep.solved = true; rep.proof = proof.clone(); rep.secs = t0.elapsed().as_secs_f64();
                     let _ = settled;
                     rep.answers = items.into_iter().take(6).map(|s| format!("From {}{}:\n{}", s.place, if s.date.is_empty() { String::new() } else { format!(", dated {}", s.date) }, s.answer)).collect();
                     on(Event::Log(format!("Box {box_num} SOLVED in {:.1} s -> stopping immediately!", rep.secs)));
+                    on(Event::Box("box_route", json!({"box": box_num, "decision": "solved_stop", "reason": format!("solved in {:.1} s", rep.secs), "next_target": proof})));
                     Some(Ok(rep.clone()))
                 }
                 Combined::NeedTieBreak { items } => {
                     on(Event::Log("  Values disagree -> running 1 tie-break call (reader::settle)".into()));
                     let said = items.iter().map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 450))).collect::<Vec<_>>().join("\n");
-                    match reader::settle(&format!("{} (today is {})", job.want, crate::brain::clock()), &said) {
+                    let (res, meta) = reader::settle_meta(&format!("{} (today is {})", job.want, crate::brain::clock()), &said);
+                    match res {
                         Ok(Some(winner)) => {
                             let win_nums = marks(&winner).1;
                             let mut matching: Vec<&Solved> = items.iter().filter(|s| !s.key.is_empty() && marks(&s.key).1.iter().any(|n| win_nums.contains(n))).collect();
                             if matching.is_empty() { matching = items.iter().collect(); }
+                            let proof_url = matching.first().map(|s| s.url.clone()).unwrap_or_default();
+                            on(Event::Box("box_tiebreak", json!({"box": box_num, "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms, "status": "settled", "winner": winner, "proof_url": proof_url})));
                             // For watch jobs, follow any link on the winning page (e.g. news -> show -> /play/42)!
                             if job.watch && *depths_followed < 6 && !matching.iter().any(|s| s.url.contains("/play/") || s.url.contains("/watch")) {
                                 let follow_hits: Vec<Hit> = ready_pages.iter().filter(|p| p.depth < 2 && matching.iter().any(|s| same(&s.url) == same(&p.url))).flat_map(|p| p.links.iter().take(3).map(|(t, u)| Hit { title: t.clone(), url: u.clone() })).collect();
@@ -614,19 +675,22 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                                 if added > 0 {
                                     *depths_followed += added;
                                     on(Event::Log(format!("  Tie-break chose \"{}\" -> following {added} link(s) to find playable page", cut(&winner, 60))));
+                                    on(Event::Box("box_route", json!({"box": box_num, "decision": "follow_link", "reason": "tie-break winner points to playable page"})));
                                     carried.extend(matching.into_iter().cloned());
                                     return None
                                 }
                             }
-                            rep.solved = true; rep.proof = matching.first().map(|s| s.url.clone()).unwrap_or_default();
+                            rep.solved = true; rep.proof = proof_url.clone();
                             rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {winner}"));
                             for m in matching.into_iter().take(4) {
                                 rep.answers.push(format!("Source {}: {}", m.place, m.answer));
                             }
                             rep.secs = t0.elapsed().as_secs_f64();
+                            on(Event::Box("box_route", json!({"box": box_num, "decision": "solved_stop", "reason": "settled by tie-break", "next_target": proof_url})));
                             Some(Ok(rep.clone()))
                         }
                         _ => {
+                            on(Event::Box("box_tiebreak", json!({"box": box_num, "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms, "status": "open"})));
                             rep.doubt = true;
                             carried.extend(items);
                             None
@@ -634,17 +698,24 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                     }
                 }
                 Combined::Denied { items } => {
+                    on(Event::Box("box_route", json!({"box": box_num, "decision": "denied", "reason": "pages say not supported"})));
                     denied_all.extend(items);
                     None
                 }
                 Combined::Unsolved { partials, follow, suggested, summary } => {
                     carried.extend(partials);
                     if !follow.is_empty() && *depths_followed < 8 {
+                        let urls: Vec<String> = follow.iter().map(|h| h.url.clone()).collect();
                         let added = add_hits(follow, 1, candidates, seen_ref);
                         if added > 0 {
                             *depths_followed += added;
                             on(Event::Log(format!("  Queued {added} follow_link URL(s) for next box")));
+                            on(Event::Box("box_route", json!({"box": box_num, "decision": "follow_link", "reason": format!("queued {added} outbound link(s)"), "urls": urls})));
                         }
+                    } else if has_more_box {
+                        on(Event::Box("box_route", json!({"box": box_num, "decision": "next_box", "reason": "not solved yet"})));
+                    } else {
+                        on(Event::Box("box_route", json!({"box": box_num, "decision": "unsolved", "reason": if suggested.is_empty() { "no answer in box".into() } else { format!("try: {suggested}") }})));
                     }
                     if !suggested.is_empty() { rep.other.push(format!("Try query: {suggested}")) }
                     for s in summary { rep.other.push(s) }
@@ -652,13 +723,17 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 }
                 Combined::AllFailed => {
                     on(Event::Log("  All flash-lite workers failed -> passing top passages to Live".into()));
+                    on(Event::Box("box_route", json!({"box": box_num, "decision": "raw_fallback", "reason": "all workers failed, sent passages to Live"})));
                     for p in ready_pages.iter().take(4) {
                         rep.raw.push(format!("From {} ({}{}), look yourself whether it solves this:\n{}", p.title, google::place(&Hit { title: p.title.clone(), url: p.url.clone() }), address_of(&p.url), cut(&p.text, 2200)));
                     }
                     rep.secs = t0.elapsed().as_secs_f64();
                     Some(Ok(rep.clone()))
                 }
-                Combined::NeedScreenshot { .. } => None,
+                Combined::NeedScreenshot { url } => {
+                    on(Event::Box("box_route", json!({"box": box_num, "decision": "tier3_screenshot", "reason": "worker requested screenshot", "next_target": url})));
+                    None
+                }
             }
         };
 
@@ -666,7 +741,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         let mut need_shot_url: Option<String> = None;
         if !ready.is_empty() {
             let overview = if box_num == 1 { rep.shows.as_str() } else { "" };
-            let (shards, verdicts) = judge_box(&ready, overview, &job.want, on);
+            let (shards, verdicts) = judge_box(box_num, &ready, overview, &job.want, on);
             let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
             if let Combined::NeedScreenshot { url } = &combined { need_shot_url = Some(url.clone()) }
             if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &mut candidates, &mut seen, &mut depths_followed, &ready) {
@@ -689,29 +764,36 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 for (rank, hit, depth) in tier2_list {
                     if off() { return Err("stopped".into()) }
                     let host = google::place(&hit);
+                    let t2_start = Instant::now();
                     on(Event::Log(format!("  [Tier 2 tab] loading {host} (reusing single tab)")));
                     if desk.navigate(&hit.url).is_err() { continue }
                     match take(desk, &hit.url, 3500, true, off) {
                         Got::Text(t, links) => {
+                            let ms = t2_start.elapsed().as_millis();
                             if t.chars().count() >= 250 {
-                                if let Some(bp) = accept_local(&hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
+                                if let Some(bp) = accept_local(box_num, 2, ms, &hit, rank, t, links, depth, far, &seen, &job.want, q_text, least, &mut had, on, &mut rep) {
                                     rep.good += 1; t2_pages.push(bp);
                                 }
                             } else if shot_tried < TIER3_LIMIT {
                                 shot_tried += 1;
                                 if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
-                                    if let Some(bp) = accept_local(&hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
+                                    if let Some(bp) = accept_local(box_num, 3, ms, &hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
                                         rep.good += 1; t2_pages.push(bp);
                                     }
                                 }
                             }
                         }
-                        Got::Guarded => { on(Event::Log(format!("  [Tier 2] {host} asks whether a person is there (skipped)"))); rep.other.push(format!("{host}: asks whether a person is there")); }
+                        Got::Guarded => {
+                            on(Event::Log(format!("  [Tier 2] {host} asks whether a person is there (skipped)")));
+                            on(Event::Box("box_fetch", json!({"box": box_num, "rank": rank, "host": host, "url": hit.url, "tier": 2, "status": "guarded", "chars": 0, "ms": t2_start.elapsed().as_millis(), "next": "skip"})));
+                            rep.other.push(format!("{host}: asks whether a person is there"));
+                        }
                         Got::Blank | Got::Away => {
+                            let ms = t2_start.elapsed().as_millis();
                             if shot_tried < TIER3_LIMIT {
                                 shot_tried += 1;
                                 if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
-                                    if let Some(bp) = accept_local(&hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
+                                    if let Some(bp) = accept_local(box_num, 3, ms, &hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
                                         rep.good += 1; t2_pages.push(bp);
                                     }
                                 }
@@ -720,7 +802,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                     }
                 }
                 if !t2_pages.is_empty() {
-                    let (shards, verdicts) = judge_box(&t2_pages, "", &job.want, on);
+                    let (shards, verdicts) = judge_box(box_num, &t2_pages, "", &job.want, on);
                     let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
                     if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &mut candidates, &mut seen, &mut depths_followed, &t2_pages) {
                         return done
@@ -734,17 +816,21 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
     if !carried_partials.is_empty() && any_clash(&carried_partials) && !off() {
         on(Event::Log("  Boxes 1 & 2 disagree -> running tie-break".into()));
         let said = carried_partials.iter().map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 450))).collect::<Vec<_>>().join("\n");
-        if let Ok(Some(winner)) = reader::settle(&format!("{} (today is {})", job.want, crate::brain::clock()), &said) {
+        let (res, meta) = reader::settle_meta(&format!("{} (today is {})", job.want, crate::brain::clock()), &said);
+        if let Ok(Some(winner)) = res {
             let win_nums = marks(&winner).1;
             let mut matching: Vec<&Solved> = carried_partials.iter().filter(|s| !s.key.is_empty() && marks(&s.key).1.iter().any(|n| win_nums.contains(n))).collect();
             if matching.is_empty() { matching = carried_partials.iter().collect(); }
+            let proof_url = matching.first().map(|s| s.url.clone()).unwrap_or_default();
+            on(Event::Box("box_tiebreak", json!({"box": box_num, "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms, "status": "settled", "winner": winner, "proof_url": proof_url})));
             rep.solved = true; rep.doubt = false;
-            rep.proof = matching.first().map(|s| s.url.clone()).unwrap_or_default();
+            rep.proof = proof_url;
             rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {winner}"));
             for m in matching.into_iter().take(4) {
                 rep.answers.push(format!("Source {}: {}", m.place, m.answer));
             }
         } else {
+            on(Event::Box("box_tiebreak", json!({"box": box_num, "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms, "status": "open"})));
             rep.doubt = true;
             rep.answers = carried_partials.into_iter().take(4).map(|s| format!("From {}:\n{}", s.place, s.answer)).collect();
         }
@@ -889,6 +975,7 @@ mod tests { use super::*;
             Event::Log(l) => println!("LOG: {l}"),
             Event::Shows(s) => println!("PILL: {s}"),
             Event::Page(p) => println!("PAGE: counted={} why='{}' len={} {}", p.counted, p.why, p.text.len(), p.url),
+            Event::Box(k, v) => println!("BOX [{k}]: {v}"),
             Event::Done(r) => *got_a.lock().unwrap() = Some(r),
         });
         let rep_a = got_a.into_inner().unwrap().unwrap().unwrap();
@@ -906,6 +993,7 @@ mod tests { use super::*;
             Event::Log(l) => println!("LOG: {l}"),
             Event::Shows(s) => println!("PILL: {s}"),
             Event::Page(p) => println!("PAGE: counted={} why='{}' len={} {}", p.counted, p.why, p.text.len(), p.url),
+            Event::Box(k, v) => println!("BOX [{k}]: {v}"),
             Event::Done(r) => *got_b.lock().unwrap() = Some(r),
         });
         let rep_b = got_b.into_inner().unwrap().unwrap().unwrap();

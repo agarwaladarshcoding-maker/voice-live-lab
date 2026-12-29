@@ -148,7 +148,7 @@ fn state(seen: u64) -> Value { unsafe {
     let helper = { let a = *AGY.lock().unwrap(); if agy { "ok" } else if a.is_empty() && helper::agy().is_none() { "missing" } else { a } };
     let login: isize = { let svc: Id = msg_send![class!(SMAppService), mainAppService]; msg_send![svc, status] };
     let (ax, mic, h) = (crate::ffi::AXIsProcessTrusted() != 0, mic_status(), history::version());
-    let mut v = json!({"state": {"setup": settings::set_up(&s), "h": h, "undo": undo::Record::new(memory::dir()).can().map_or(0, |x| x.0), "learned": memory::learned(), "now": live(), "problem": problem(ax && mic == 3, helper), "key": key::get().is_some(), "agy": agy, "agyState": helper, "ax": ax, "mic": match mic { 3 => "yes", 0 => "ask", _ => "no" }, "login": login == 1,
+    let mut v = json!({"state": {"version": env!("CARGO_PKG_VERSION"), "commit": env!("ADA_COMMIT"), "setup": settings::set_up(&s), "h": h, "undo": undo::Record::new(memory::dir()).can().map_or(0, |x| x.0), "learned": memory::learned(), "now": live(), "problem": problem(ax && mic == 3, helper), "key": key::get().is_some(), "agy": agy, "agyState": helper, "ax": ax, "mic": match mic { 3 => "yes", 0 => "ask", _ => "no" }, "login": login == 1,
         "settings": s, "rows": settings::rows(), "apps": settings::apps(),
         "defaults": {"browser": settings::system_app("https://example.com"), "mail": settings::system_app("mailto:someone@example.com")}}});
     if h != seen { v["state"]["history"] = json!(history::load()) } let go = GO.replace(""); if !go.is_empty() { v["go"] = json!(go) } v

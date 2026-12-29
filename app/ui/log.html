@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' file:; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width">
-<title>Adaskive test log</title>
+<title>Adaskive log — V10.10.1</title>
 <style>
 :root{color-scheme:dark;--window:#1e1a23;--sidebar:#191219;--surface:#29242e;--raised:#333038;--selected:#443851;--hairline:#332d39;--text:#e2e1e5;--muted:#9a97a0;--accent:#7e4fc4;--link:#4aa49e;--working:#7da0e0;--ok:#4fb58a;--warn:#d9a45b;--bad:#e5736b}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -13,7 +13,8 @@ button,input,select{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--link);outline-offset:1px}
 aside{background:var(--sidebar);border-right:1px solid var(--hairline);display:flex;flex-direction:column;min-height:0}
 header{padding:20px 16px 12px;display:grid;gap:12px;border-bottom:1px solid var(--hairline)}
-h1{font-size:17px;font-weight:600}
+h1{font-size:17px;font-weight:600;display:flex;align-items:center;gap:8px}
+.ver-badge{font:600 11px/1 ui-monospace,Menlo,monospace;color:var(--ok);background:rgba(79,181,138,.14);border:1px solid rgba(79,181,138,.35);border-radius:999px;padding:3px 7px}
 #sum{color:var(--muted);font-variant-numeric:tabular-nums}
 .tools{display:grid;grid-template-columns:1fr auto auto;gap:8px}
 input,select{background:var(--surface);border:1px solid var(--hairline);border-radius:8px;padding:6px 10px;min-width:0}
@@ -24,9 +25,9 @@ input,select{background:var(--surface);border:1px solid var(--hairline);border-r
 #runs .asked{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #runs .when{grid-column:2/4;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .mark{font-weight:600;font-size:12px;align-self:center;min-width:42px}
-.pass{color:var(--ok)}.fail{color:var(--bad)}.wait{color:var(--muted)}
+.pass{color:var(--ok)}.fail{color:var(--bad)}.warn{color:var(--warn)}.wait{color:var(--working)}
 main{overflow:auto;padding:32px clamp(20px,4vw,56px) 80px}
-main>*{max-width:900px}
+main>*{max-width:980px}
 h2{font-size:22px;line-height:1.3;font-weight:600;text-wrap:balance;margin:4px 0 10px}
 h3{font-size:14px;font-weight:600;margin:28px 0 8px}
 .facts{color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 18px;font-variant-numeric:tabular-nums}
@@ -37,10 +38,10 @@ ul.goals li,ul.list li{display:grid;grid-template-columns:22px 1fr auto;gap:8px;
 .small{color:var(--muted);font-size:12.5px}
 .li-more{grid-column:2/4}
 ol{list-style:none;margin-top:6px}
-ol>li{display:grid;grid-template-columns:58px 74px 1fr;gap:10px;padding:7px 0;border-top:1px solid var(--hairline);overflow-wrap:anywhere}
+ol>li{display:grid;grid-template-columns:58px 98px 1fr;gap:10px;padding:7px 0;border-top:1px solid var(--hairline);overflow-wrap:anywhere}
 ol time{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
-.kind{font-weight:600}
-.kind.page{color:var(--link)}.kind.next{color:var(--working)}.kind.step{color:var(--text)}.kind.miss{color:var(--warn)}.kind.agy{color:#b594e6}.kind.end,.kind.answer{color:var(--ok)}.kind.line{color:var(--muted);font-weight:400}
+.kind{font-weight:600;font-size:12.5px}
+.kind.page{color:var(--link)}.kind.next{color:var(--working)}.kind.step{color:var(--text)}.kind.miss{color:var(--warn)}.kind.agy{color:#b594e6}.kind.end,.kind.answer,.kind.box_route{color:var(--ok)}.kind.box_start{color:#c084fc}.kind.box_fetch{color:var(--link)}.kind.box_worker{color:#f87171}.kind.box_tiebreak{color:var(--warn)}.kind.line{color:var(--muted);font-weight:400}
 .body{white-space:pre-wrap;min-width:0}
 details{margin-top:4px}summary{cursor:pointer;color:var(--muted)}
 details pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.5 ui-monospace,Menlo,monospace;background:var(--surface);border-radius:8px;padding:12px;margin-top:6px;max-height:420px;overflow:auto}
@@ -48,13 +49,32 @@ label.raw{display:inline-flex;gap:8px;align-items:center;color:var(--muted);marg
 .follow{display:flex;gap:8px;align-items:center;color:var(--muted)}
 .now{margin-top:14px;padding:10px 14px;border-radius:10px;background:var(--selected);font-weight:600;overflow-wrap:anywhere}
 ul.notes{list-style:none;display:grid;gap:8px;overflow-wrap:anywhere}
-.mark.wait{color:var(--working)}
 .empty{color:var(--muted);padding:40px 0;max-width:46ch}
+
+/* Structured Box Research Pipeline cards */
+.box-card{background:var(--surface);border:1px solid var(--hairline);border-radius:12px;padding:14px 16px;margin-top:12px;display:grid;gap:12px}
+.box-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;border-bottom:1px solid var(--hairline);padding-bottom:8px}
+.box-head b{font-size:14.5px}
+.pill{font:600 11px/1 ui-monospace,Menlo,monospace;padding:3px 8px;border-radius:999px;background:var(--raised);color:var(--text)}
+.pill.ok{color:var(--ok);background:rgba(79,181,138,.14)}
+.pill.warn{color:var(--warn);background:rgba(217,164,91,.16)}
+.pill.bad{color:var(--bad);background:rgba(229,115,107,.16)}
+.pill.info{color:var(--working);background:rgba(125,160,224,.16)}
+.box-table{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
+.box-table th{text-align:left;color:var(--muted);font-weight:500;padding:4px 8px 6px 0;border-bottom:1px solid var(--hairline)}
+.box-table td{padding:5px 8px 5px 0;border-bottom:1px solid rgba(51,45,57,.65);vertical-align:top;overflow-wrap:anywhere}
+.box-table tr:last-child td{border-bottom:0}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.route-bar{background:rgba(79,181,138,.1);border:1px solid rgba(79,181,138,.35);border-radius:8px;padding:8px 12px;font-size:13px}
+.route-bar.warn{background:rgba(217,164,91,.12);border-color:rgba(217,164,91,.35)}
+.route-bar.bad{background:rgba(229,115,107,.12);border-color:rgba(229,115,107,.35)}
+.subhead{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+
 @media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:45vh 1fr}aside{border-right:0;border-bottom:1px solid var(--hairline)}ol>li{grid-template-columns:44px 1fr}ol>li>.body{grid-column:1/3}}
 </style>
 <aside>
   <header>
-    <div><h1>Adaskive test log</h1><p id="sum"></p></div>
+    <div><h1>Adaskive log <span class="ver-badge">V10.10.1</span></h1><p id="sum"></p></div>
     <div class="tools"><input id="find" type="search" placeholder="Search" aria-label="Search the runs"><select id="kind" aria-label="Kind of run"><option value="">All kinds</option><option value="real">Real</option><option value="pretend">Pretend</option><option value="unit">Unit</option></select><select id="how" aria-label="Pass or fail"><option value="">All</option><option value="pass">Pass</option><option value="fail">Fail</option></select></div>
     <label class="follow"><input id="follow" type="checkbox" checked>Follow the newest run while it works</label>
   </header>
@@ -64,35 +84,165 @@ ul.notes{list-style:none;display:grid;gap:8px;overflow-wrap:anywhere}
 <script>
 "use strict";
 // Every text goes in with textContent: words from web pages are shown, never run.
-let all = new Map(), coming = all, events = [], open = null; // open: the run that is shown
+let all = new Map(), coming = all, events = [], open = null;
 function R(o) { coming.set(o.id, Object.assign(coming.get(o.id) || {}, o)); }
 function E(o) { events.push(o); }
 const $ = id => document.getElementById(id);
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; }
-// A script that looked for itself knows better than the app's own word.
 const mark = r => r.pass === true ? "pass" : r.pass === false ? "fail" : r.result === "running" ? (Date.now() - r.at > 1200000 ? "fail" : "wait") : r.ok ? "pass" : "fail";
 const word = {pass: "Pass", fail: "Fail", wait: "Open"};
 const when = r => new Date(Number(r.at) || 0).toLocaleString([], {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
 const secs = s => s === undefined ? "" : s < 90 ? s + " s" : Math.floor(s / 60) + " min " + Math.round(s % 60) + " s";
 const ended = r => r.result === "running" ? (mark(r) === "fail" ? "ended without a result" : "still running") : r.result;
+const statusTone = s => {
+  s = String(s || "").toLowerCase();
+  if (s === "ready" || s === "solved" || s === "solved_stop") return "ok";
+  if (s.includes("blocked") || s.includes("fail") || s === "denied") return "bad";
+  if (s.includes("429") || s.includes("rate") || s.includes("js") || s.includes("partial") || s.includes("tie") || s.includes("follow") || s.includes("shot") || s.includes("guard")) return "warn";
+  return "info";
+};
 function list() {
   const q = $("find").value.toLowerCase(), k = $("kind").value, h = $("how").value;
-  const runs = [...all.values()].sort((a, b) => b.at - a.at), show = runs.filter(r => (!k || r.kind === k) && (!h || mark(r) === h) && (!q || JSON.stringify([r.asked, r.why, r.answer, r.name, r.commit]).toLowerCase().includes(q)));
+  const runs = [...all.values()].sort((a, b) => b.at - a.at), show = runs.filter(r => (!k || r.kind === k) && (!h || mark(r) === h) && (!q || JSON.stringify([r.asked, r.why, r.answer, r.name, r.commit, r.version]).toLowerCase().includes(q)));
   const n = m => show.filter(r => mark(r) === m).length;
   $("sum").textContent = show.length + (show.length === 1 ? " run, " : " runs, ") + n("pass") + " pass, " + n("fail") + " fail";
-  $("runs").replaceChildren(...show.map(r => { const li = el("li"), b = el("button"); b.setAttribute("aria-current", r.id === open); b.append(el("span", "mark " + mark(r), word[mark(r)]), el("span", "asked", r.name || r.asked || "(nothing heard)"), el("span", "small", secs(r.secs)), el("span", "when", when(r) + " · " + r.kind + (r.why && mark(r) === "fail" ? " · " + r.why : ""))); b.onclick = () => { location.hash = r.id; }; li.append(b); return li; }));
+  $("runs").replaceChildren(...show.map(r => {
+    const li = el("li"), b = el("button");
+    b.setAttribute("aria-current", r.id === open);
+    const v = r.version ? " · V" + r.version : "";
+    b.append(el("span", "mark " + mark(r), word[mark(r)]), el("span", "asked", r.name || r.asked || "(nothing heard)"), el("span", "small", secs(r.secs)), el("span", "when", when(r) + " · " + r.kind + v + (r.why && mark(r) === "fail" ? " · " + r.why : "")));
+    b.onclick = () => { location.hash = r.id; };
+    li.append(b);
+    return li;
+  }));
 }
-const box = s => ({done: "☑", closed: "☒", claimed: "◪"}[s] || "☐");
-function goals(l) { const u = el("ul", "goals"); for (const g of l || []) { const li = el("li"); li.append(el("span", "", box(g.state)), el("span", "", g.text), el("span", "small", g.by || g.who)); if (g.proof) li.append(el("span", "small li-more", (g.state === "closed" ? "Given up: " : "Proof: ") + g.proof)); u.append(li); } return u; }
+const boxGlyph = s => ({done: "☑", closed: "☒", claimed: "◪"}[s] || "☐");
+function goals(l) { const u = el("ul", "goals"); for (const g of l || []) { const li = el("li"); li.append(el("span", "", boxGlyph(g.state)), el("span", "", g.text), el("span", "small", g.by || g.who)); if (g.proof) li.append(el("span", "small li-more", (g.state === "closed" ? "Given up: " : "Proof: ") + g.proof)); u.append(li); } return u; }
 function queries(l) { const u = el("ul", "list"); (l || []).forEach((q, i) => { const li = el("li"); li.append(el("span", "small", i + 1), el("span", "", q.words), el("span", q.mark === "used" ? "pass" : "small", q.mark), el("span", "small li-more", q.good + " good of " + q.opened + " opened")); u.append(li); }); return u; }
 function fold(name, text) { const d = el("details"); d.append(el("summary", "", name), el("pre", "", text)); return d; }
-const names = {goals: "Goals", queries: "Queries", page: "Page", next: "Next", step: "Step", miss: "Failed", judge: "Check", agy: "agy", answer: "Answer", line: "", now: "Now", facts: "Known", note: "Note", end: "End", test: "Test"};
+
+function boxSection() {
+  const bEvents = events.filter(e => e.e && e.e.startsWith("box_"));
+  if (!bEvents.length) return null;
+  const wrap = el("div");
+  wrap.append(el("h3", "", "Box Research Pipeline (how it went & who handled each page)"));
+  const boxes = new Map();
+  const getBox = n => { const k = n || 0; if (!boxes.has(k)) boxes.set(k, {num: k, start: null, fetches: [], workers: [], routes: [], ties: []}); return boxes.get(k); };
+  for (const e of bEvents) {
+    const b = getBox(e.box);
+    if (e.e === "box_start") b.start = e;
+    else if (e.e === "box_fetch") b.fetches.push(e);
+    else if (e.e === "box_worker") b.workers.push(e);
+    else if (e.e === "box_route") b.routes.push(e);
+    else if (e.e === "box_tiebreak") b.ties.push(e);
+  }
+  for (const b of [...boxes.values()].sort((a, c) => a.num - c.num)) {
+    const card = el("div", "box-card");
+    const hd = el("div", "box-head");
+    hd.append(el("b", "", b.num ? "Box " + b.num : "Tie-break"));
+    if (b.start) {
+      if (b.start.range) hd.append(el("span", "pill info", "pages " + b.start.range));
+      if (b.start.mode) hd.append(el("span", "pill", b.start.mode));
+      if (b.start.query) hd.append(el("span", "small", "query: " + b.start.query));
+    }
+    card.append(hd);
+
+    if (b.fetches.length) {
+      card.append(el("div", "subhead", "1. Fetch & local filter (" + b.fetches.length + " pages)"));
+      const t = el("table", "box-table"), thead = el("thead"), hr = el("tr");
+      for (const h of ["#", "Host / URL", "Tier", "Status", "Size", "Time", "Next hop"]) hr.append(el("th", "", h));
+      thead.append(hr); t.append(thead);
+      const tb = el("tbody");
+      for (const f of b.fetches) {
+        const tr = el("tr");
+        const hostCell = el("td");
+        hostCell.append(el("div", "", f.host || ""), el("div", "small mono", f.url || ""));
+        const stCell = el("td");
+        stCell.append(el("span", "pill " + statusTone(f.status), f.status || ""));
+        if (f.why) stCell.append(el("div", "small", f.why));
+        tr.append(
+          el("td", "mono", f.rank ? "#" + f.rank : "-"),
+          hostCell,
+          el("td", "mono", "T" + (f.tier || 1)),
+          stCell,
+          el("td", "mono", f.chars !== undefined ? f.chars + " c" : "-"),
+          el("td", "mono", f.ms !== undefined ? f.ms + " ms" : "-"),
+          el("td", "", f.next || "")
+        );
+        tb.append(tr);
+      }
+      t.append(tb); card.append(t);
+    }
+
+    if (b.workers.length) {
+      card.append(el("div", "subhead", "2. Parallel JSON workers (to whom each slice went)"));
+      const t = el("table", "box-table"), thead = el("thead"), hr = el("tr");
+      for (const h of ["Worker", "Pages", "Model used (trail)", "Time", "Verdict", "Key / Date", "Summary / Next"]) hr.append(el("th", "", h));
+      thead.append(hr); t.append(thead);
+      const tb = el("tbody");
+      for (const w of b.workers) {
+        const tr = el("tr");
+        const trail = Array.isArray(w.trail) && w.trail.length > 1 ? w.trail.join(" -> ") : (w.model || "-");
+        const vdCell = el("td");
+        vdCell.append(el("span", "pill " + statusTone(w.status), (w.status || "?") + (w.confidence ? " (" + w.confidence + ")" : "")));
+        if (w.needs_screenshot) vdCell.append(el("div", "small warn", "needs screenshot"));
+        const kd = [w.key_value ? "key=" + w.key_value : "", w.source_date ? "date=" + w.source_date : ""].filter(Boolean).join("\n");
+        const sn = [w.summary || "", w.suggested_query ? "next q: " + w.suggested_query : "", w.error ? "err: " + w.error : ""].filter(Boolean).join("\n");
+        tr.append(
+          el("td", "mono", "W" + w.worker),
+          el("td", "mono", (w.pages || []).join(", ")),
+          el("td", "mono", trail),
+          el("td", "mono", w.ms !== undefined ? w.ms + " ms" : "-"),
+          vdCell,
+          el("td", "mono", kd || "-"),
+          el("td", "small", sn || "-")
+        );
+        tb.append(tr);
+      }
+      t.append(tb); card.append(t);
+    }
+
+    for (const tb of b.ties) {
+      const bar = el("div", "route-bar warn");
+      const trail = Array.isArray(tb.trail) && tb.trail.length > 1 ? tb.trail.join(" -> ") : (tb.model || "unknown");
+      bar.textContent = "Tie-break (" + trail + ", " + (tb.ms ?? "?") + " ms): " + (tb.winner || tb.status || "unresolved") + (tb.proof_url ? " | proof: " + tb.proof_url : "");
+      card.append(bar);
+    }
+
+    for (const rt of b.routes) {
+      const tone = statusTone(rt.decision);
+      const bar = el("div", "route-bar" + (tone === "warn" ? " warn" : tone === "bad" ? " bad" : ""));
+      const extra = Array.isArray(rt.urls) && rt.urls.length ? " | urls: " + rt.urls.join(", ") : "";
+      bar.textContent = "Route -> " + (rt.decision || "") + (rt.reason ? " (" + rt.reason + ")" : "") + (rt.next_target ? " -> " + rt.next_target : "") + extra;
+      card.append(bar);
+    }
+
+    wrap.append(card);
+  }
+  return wrap;
+}
+
+const names = {
+  goals: "Goals", queries: "Queries", page: "Page", next: "Next", step: "Step",
+  miss: "Failed", judge: "Check", agy: "agy", answer: "Answer", line: "", now: "Now",
+  facts: "Known", note: "Note", end: "End", test: "Test",
+  box_start: "Box Start", box_fetch: "Box Fetch", box_worker: "Box Worker",
+  box_route: "Box Route", box_tiebreak: "Tie-break",
+};
 function body(e) {
   const b = el("div", "body");
-  if (e.e === "goals") b.append(goals(e.list)); else if (e.e === "queries") b.append(queries(e.list)); else if (e.e === "facts") b.textContent = (e.list || []).map(x => x.text + " (" + x.from + ")").join("\n");
+  if (e.e === "goals") b.append(goals(e.list));
+  else if (e.e === "queries") b.append(queries(e.list));
+  else if (e.e === "facts") b.textContent = (e.list || []).map(x => x.text + " (" + x.from + ")").join("\n");
   else if (e.e === "page") { b.append(el("span", e.counted ? "pass" : "fail", e.counted ? "Counted" : "Not counted: " + e.why), el("div", "", e.title), el("div", "small", e.url)); if (e.text) b.append(fold("Text of the page", e.text)); }
+  else if (e.e === "box_start") b.textContent = "Box " + e.box + " (pages " + e.range + ") · mode=" + e.mode + (e.query ? " · query=" + e.query : "");
+  else if (e.e === "box_fetch") b.textContent = "[B" + e.box + " #" + e.rank + " T" + e.tier + "] " + e.host + " -> " + e.status + " (" + (e.chars ?? 0) + " chars, " + (e.ms ?? 0) + " ms) -> " + e.next + (e.why ? " (" + e.why + ")" : "");
+  else if (e.e === "box_worker") b.textContent = "[B" + e.box + " W" + e.worker + " " + (e.pages || []).join(",") + "] model=" + (e.model || "-") + " (" + (e.ms ?? 0) + " ms) -> " + e.status + (e.confidence ? " (" + e.confidence + ")" : "") + (e.key_value ? " key=" + e.key_value : "") + (e.source_date ? " date=" + e.source_date : "");
+  else if (e.e === "box_route") b.textContent = "[B" + e.box + "] " + e.decision + (e.reason ? ": " + e.reason : "") + (e.next_target ? " -> " + e.next_target : "");
+  else if (e.e === "box_tiebreak") b.textContent = "[B" + e.box + "] model=" + (e.model || "-") + " (" + (e.ms ?? 0) + " ms) -> " + (e.winner || e.status || "");
   else if (e.e === "step") { b.append(el("span", "", e.what)); if (!e.ok) b.append(el("div", "fail", e.why)); }
-  else if (e.e === "miss") b.append(el("span", "", e.what), el("div", "small", e.why)); else if (e.e === "test") { b.append(el("span", e.ok ? "pass" : "fail", e.ok ? "ok" : "FAILED"), document.createTextNode("  " + e.what)); if (e.text) b.append(fold("Output", e.text)); }
+  else if (e.e === "miss") b.append(el("span", "", e.what), el("div", "small", e.why));
+  else if (e.e === "test") { b.append(el("span", e.ok ? "pass" : "fail", e.ok ? "ok" : "FAILED"), document.createTextNode("  " + e.what)); if (e.text) b.append(fold("Output", e.text)); }
   else { const t = e.text || e.what || e.result || ""; if (t.length > 700) b.append(el("span", "", t.slice(0, 300) + "…"), fold("All of it", t)); else b.textContent = t; }
   return b;
 }
@@ -104,31 +254,38 @@ function show(id) {
   fetchRun(id);
 }
 function fetchRun(id) { events = []; busy = true; load("runs/" + encodeURIComponent(id) + "/run.js", () => { busy = false; if (open === id) draw(all.get(id)); else if (open) fetchRun(open); }); }
-// The pad on top is drawn anew each time; the timeline only grows, so that nothing jumps while somebody reads it.
 function draw(r) {
   const m = $("main");
-  if (!parts) { parts = {head: el("div"), ol: el("ol"), raw: el("input"), n: 0, was: {}}; parts.raw.type = "checkbox"; const h = el("h3", "", "Timeline"), raw = el("label", "raw"); raw.append(parts.raw, document.createTextNode("Show the app’s own log lines")); h.append(raw); parts.raw.onchange = () => { parts.n = 0; parts.was = {}; parts.ol.replaceChildren(); lines(); }; m.replaceChildren(parts.head, h, parts.ol); }
+  if (!parts) { parts = {head: el("div"), ol: el("ol"), raw: el("input"), fetches: el("input"), n: 0, was: {}}; parts.raw.type = "checkbox"; parts.fetches.type = "checkbox"; const h = el("h3", "", "Timeline"); const raw = el("label", "raw"); raw.append(parts.raw, document.createTextNode("Show app’s raw lines")); const fl = el("label", "raw"); fl.append(parts.fetches, document.createTextNode("Show per-page fetches")); h.append(fl, raw); const reset = () => { parts.n = 0; parts.was = {}; parts.ol.replaceChildren(); lines(); }; parts.raw.onchange = reset; parts.fetches.onchange = reset; m.replaceChildren(parts.head, h, parts.ol); }
   parts.head.replaceChildren(...head(r)); lines();
 }
 function lines() {
-  const again = e => { const k = JSON.stringify(e.list); if (!e.list) return false; if (parts.was[e.e] === k) return true; parts.was[e.e] = k; return false; }; // the pad is written often; only its changes are shown
-  for (const e of events.slice(parts.n)) if (!again(e) && (parts.raw.checked || !["line", "now"].includes(e.e))) { const li = el("li"); li.append(el("time", "", e.s === undefined ? "" : e.s.toFixed(1) + " s"), el("span", "kind " + e.e, names[e.e] ?? e.e), body(e)); parts.ol.append(li); }
+  const again = e => { const k = JSON.stringify(e.list); if (!e.list) return false; if (parts.was[e.e] === k) return true; parts.was[e.e] = k; return false; };
+  for (const e of events.slice(parts.n)) {
+    if (again(e)) continue;
+    if (!parts.raw.checked && ["line", "now"].includes(e.e)) continue;
+    if (!parts.fetches.checked && e.e === "box_fetch") continue;
+    const li = el("li");
+    li.append(el("time", "", e.s === undefined ? "" : e.s.toFixed(1) + " s"), el("span", "kind " + e.e, names[e.e] ?? e.e), body(e));
+    parts.ol.append(li);
+  }
   parts.n = events.length;
 }
 function head(r) {
   const k = mark(r), facts = el("div", "facts"), last = w => [...events].reverse().find(e => e.e === w);
-  for (const t of [when(r), r.kind + " run", secs(r.secs), r.tokens ? r.tokens + " tokens" : "", r.asked_models ? r.asked_models + " small-model requests" : "", r.agy ? r.agy + " agy turns" : "", "version " + r.version + ", commit " + r.commit]) if (t) facts.append(el("span", "", t));
+  for (const t of [when(r), r.kind + " run", secs(r.secs), r.tokens ? r.tokens + " tokens" : "", r.asked_models ? r.asked_models + " small-model requests" : "", r.agy ? r.agy + " agy turns" : "", "V" + (r.version || "?"), "commit " + (r.commit || "?")]) if (t) facts.append(el("span", "", t));
   const live = k === "wait", now = last("now"), out = [el("p", "mark " + k, live ? "Working now" : word[k] + (r.why ? ": " + r.why : "") + (k !== "pass" || r.result !== "done" ? " (" + ended(r) + ")" : "")), el("h2", "", r.name || r.asked || "(nothing heard yet)"), facts];
+  if (r.parts) out.push(fold("Component versions", Object.entries(r.parts).map(([p, v]) => p + ": V" + v).join("\n")));
   if (live && now) out.push(el("p", "now", now.text));
   if (r.name && r.asked && r.asked !== r.name) out.push(el("p", "small", "Asked: " + r.asked));
   if (r.answer) out.push(el("div", "answer" + (k === "fail" ? " fail" : ""), r.answer));
+  const bs = boxSection(); if (bs) out.push(bs);
   const g = (live ? null : r.goals) || (last("goals") || {}).list, q = (last("queries") || {}).list, f = (last("facts") || {}).list, ways = events.filter(e => e.e === "miss"), pages = events.filter(e => e.e === "page");
   if (g && g.length) out.push(el("h3", "", "Goals"), goals(g)); if (q && q.length) out.push(el("h3", "", "Queries"), queries(q));
   if (pages.length) out.push(el("h3", "", "Pages: " + pages.filter(p => p.counted).length + " counted of " + pages.length));
   const plain = (name, l) => { if (!l.length) return; const u = el("ul", "notes"); for (const [a, b] of l) { const li = el("li", "", a); if (b) li.append(el("div", "small", b)); u.append(li); } out.push(el("h3", "", name), u); };
   plain("Known so far", (f || []).map(x => [x.text, x.from])); plain("Ways that failed", ways.map(w => [w.what, w.why])); return out;
 }
-// While something works, the page looks again every second; else every three seconds, for a new run.
 function tick() { coming = new Map(); load("index.js", () => { all = coming; const n = newest().id; if ($("follow").checked && n && n !== open) location.hash = n; else { const r = all.get(open); list(); if (r && !busy && (mark(r) === "wait" || parts && parts.last !== JSON.stringify(r))) { fetchRun(open); if (parts) parts.last = JSON.stringify(r); } } setTimeout(tick, mark(newest()) === "wait" ? 1000 : 3000); }); }
 </script>
 <script src="index.js"></script>
