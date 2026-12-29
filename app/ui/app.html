@@ -198,40 +198,46 @@ h3{font-size:17px;line-height:26px;font-weight:700;overflow-wrap:anywhere}
 .bar.agy i{background:#5a5173}
 .bar span{position:absolute;right:8px;top:9px;display:flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:var(--sidebar);font-size:12px;font-weight:500}
 
-/* In-app Logs view (matches app theme) */
-.col.logs{max-width:980px;padding:20px 24px 60px;gap:16px}
+/* In-app Logs view (matches app theme, zero WebKit table bugs) */
+.col.logs{max-width:1080px;padding:20px 24px 60px;gap:16px}
 .log-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .log-tools input,.log-tools select{background:var(--surface);border:1px solid var(--hairline);border-radius:8px;padding:5px 10px;color:var(--text);font:inherit;font-size:12.5px;outline:0}
 .log-tools input:focus,.log-tools select:focus{border-color:var(--link)}
-.log-grid{display:grid;grid-template-columns:minmax(220px,280px) 1fr;gap:14px;align-items:start}
-.log-list{max-height:560px;overflow:auto;padding:6px}
-.log-row{width:100%;display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;padding:8px 10px;border-radius:8px;text-align:left}
+.log-grid{display:grid;grid-template-columns:minmax(250px,300px) minmax(0,1fr);gap:14px;align-items:start}
+.log-list{max-height:calc(100vh - 230px);overflow:auto;padding:6px;min-width:0}
+.log-row{width:100%;display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;gap:2px 10px;padding:9px 10px;border-radius:8px;text-align:left}
 .log-row:hover{background:var(--raised)}
 .log-row.on{background:var(--selected);color:var(--text)}
-.log-row small{grid-column:2/4;font-size:11.5px;color:var(--muted)}
-.log-detail{padding:16px 18px;display:flex;flex-direction:column;gap:12px;min-width:0}
-.log-facts{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
-.ver-pill{font:600 11px/1 ui-monospace,Menlo,monospace;color:var(--ok);background:rgba(79,181,138,.14);border:1px solid rgba(79,181,138,.35);border-radius:999px;padding:3px 7px;white-space:nowrap}
-.pill{font:600 10.5px/1 ui-monospace,Menlo,monospace;padding:3px 7px;border-radius:999px;background:var(--raised);color:var(--text);display:inline-block;white-space:nowrap}
+.log-row .cut{min-width:0;padding-right:4px}
+.log-row .dur{font-size:11px;color:var(--muted);font-family:ui-monospace,Menlo,monospace;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.log-row small{grid-column:2/4;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.log-detail{padding:18px 20px;display:flex;flex-direction:column;gap:14px;min-width:0;overflow:hidden}
+.log-facts{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ver-pill{font:600 11px/1 ui-monospace,Menlo,monospace;color:var(--ok);background:rgba(79,181,138,.14);border:1px solid rgba(79,181,138,.35);border-radius:999px;padding:3px 8px;white-space:nowrap}
+.pill{font:600 10.5px/1.1 ui-monospace,Menlo,monospace;padding:3px 8px;border-radius:999px;background:var(--raised);color:var(--text);display:inline-block;white-space:nowrap;flex:none}
 .pill.ok{color:var(--ok);background:rgba(79,181,138,.14)}.pill.warn{color:var(--warn);background:rgba(217,164,91,.16)}.pill.bad{color:var(--bad);background:rgba(229,115,107,.16)}.pill.info{color:var(--working);background:rgba(125,160,224,.16)}
-.box-card{background:var(--window);border:1px solid var(--hairline);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
-.box-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;border-bottom:1px solid var(--hairline);padding-bottom:7px}
-.box-sub{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
-.box-tbl{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
-.box-tbl th{text-align:left;color:var(--muted);font-weight:500;padding:3px 8px 5px 0;border-bottom:1px solid var(--hairline)}
-.box-tbl td{padding:5px 8px 5px 0;border-bottom:1px solid rgba(51,45,57,.55);vertical-align:top;overflow-wrap:anywhere}
-.box-tbl tr:last-child td{border-bottom:0}
+.box-card{background:var(--window);border:1px solid var(--hairline);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.box-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;border-bottom:1px solid var(--hairline);padding-bottom:9px}
+.box-sub{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.box-items{display:flex;flex-direction:column;gap:6px;min-width:0}
+.box-item{background:var(--surface);border:1px solid var(--hairline);border-radius:9px;padding:9px 11px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.box-item-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:12px;min-width:0}
+.box-item-top .sp{flex:1;min-width:8px}
+.box-item-url{font:11.5px/1.4 ui-monospace,Menlo,monospace;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.box-item-meta{font:11.5px/1.4 ui-monospace,Menlo,monospace;color:var(--link);word-break:break-word}
+.box-item-body{font-size:12.5px;line-height:1.45;color:var(--text);word-break:break-word}
+.box-item-next{font-size:11.5px;color:var(--warn);word-break:break-word}
 .mono{font-family:ui-monospace,Menlo,monospace;font-size:11.5px}
-.route-bar{background:rgba(79,181,138,.1);border:1px solid rgba(79,181,138,.35);border-radius:8px;padding:7px 10px;font-size:12px;overflow-wrap:anywhere}
+.route-bar{background:rgba(79,181,138,.1);border:1px solid rgba(79,181,138,.35);border-radius:8px;padding:8px 11px;font-size:12px;line-height:1.45;word-break:break-word}
 .route-bar.warn{background:rgba(217,164,91,.12);border-color:rgba(217,164,91,.35)}.route-bar.bad{background:rgba(229,115,107,.12);border-color:rgba(229,115,107,.35)}
-.log-tl{list-style:none;display:flex;flex-direction:column}
-.log-tl li{display:grid;grid-template-columns:48px 82px 1fr;gap:8px;padding:6px 0;border-top:1px solid var(--hairline);font-size:12px;overflow-wrap:anywhere}
+.log-tl{list-style:none;display:flex;flex-direction:column;min-width:0}
+.log-tl li{display:grid;grid-template-columns:46px 78px minmax(0,1fr);gap:8px;padding:7px 0;border-top:1px solid var(--hairline);font-size:12px;word-break:break-word}
 .log-tl time{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
 .log-kind{font-weight:600;font-size:11.5px}.log-kind.box_start{color:#c084fc}.log-kind.box_fetch,.log-kind.page{color:var(--link)}.log-kind.box_worker{color:#f87171}.log-kind.box_route,.log-kind.end,.log-kind.answer{color:var(--ok)}.log-kind.box_tiebreak,.log-kind.miss{color:var(--warn)}.log-kind.next{color:var(--working)}.log-kind.agy{color:#b594e6}.log-kind.line,.log-kind.now{color:var(--muted);font-weight:400}
 .log-fold summary{cursor:pointer;color:var(--muted);font-size:12px;user-select:none}
-.log-fold pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11.5px/1.45 ui-monospace,Menlo,monospace;background:var(--sidebar);border-radius:8px;padding:10px;margin-top:6px;max-height:300px;overflow:auto}
+.log-fold pre{white-space:pre-wrap;word-break:break-word;font:11.5px/1.45 ui-monospace,Menlo,monospace;background:var(--sidebar);border-radius:8px;padding:10px;margin-top:6px;max-height:300px;overflow:auto}
 .log-chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer}
-@media (max-width:860px){.log-grid{grid-template-columns:1fr}}
+@media (max-width:860px){.log-grid{grid-template-columns:minmax(0,1fr)}}
 
 @media (max-width:1039px){
   aside{width:208px}
@@ -664,30 +670,36 @@ function boxPipeline(evs) {
         b.start?.range && el('span.pill.info', null, `pages ${b.start.range}`),
         b.start?.mode && el('span.pill', null, b.start.mode),
         b.start?.query && el('span.muted', { style: 'font-size:12px' }, `query: ${b.start.query}`)),
-      b.fetches.length > 0 && el('div', null,
-        el('div.box-sub', { style: 'margin-bottom:4px' }, `1. Fetch & filter (${b.fetches.length})`),
-        el('table.box-tbl', null,
-          el('thead', null, el('tr', null, ['#', 'Host / URL', 'Tier', 'Status', 'Size', 'Time', 'Next'].map(h => el('th', null, h)))),
-          el('tbody', null, b.fetches.map(f => el('tr', null,
-            el('td.mono', null, f.rank ? `#${f.rank}` : '-'),
-            el('td', null, el('div', null, f.host || ''), el('div.mono.muted', null, f.url || '')),
-            el('td.mono', null, `T${f.tier || 1}`),
-            el('td', null, el(`span.pill.${logTone(f.status)}`, null, f.status || ''), f.why && el('div.muted', null, f.why)),
-            el('td.mono', null, f.chars !== undefined ? `${f.chars} c` : '-'),
-            el('td.mono', null, f.ms !== undefined ? `${f.ms} ms` : '-'),
-            el('td', null, f.next || '')))))),
-      b.workers.length > 0 && el('div', null,
-        el('div.box-sub', { style: 'margin-bottom:4px' }, '2. Parallel JSON workers (to whom each slice went)'),
-        el('table.box-tbl', null,
-          el('thead', null, el('tr', null, ['Worker', 'Pages', 'Model (trail)', 'Time', 'Verdict', 'Key / Date', 'Summary / Next'].map(h => el('th', null, h)))),
-          el('tbody', null, b.workers.map(w => el('tr', null,
-            el('td.mono', null, `W${w.worker}`),
-            el('td.mono', null, (w.pages || []).join(', ')),
-            el('td.mono', null, Array.isArray(w.trail) && w.trail.length > 1 ? w.trail.join(' -> ') : (w.model || '-')),
-            el('td.mono', null, w.ms !== undefined ? `${w.ms} ms` : '-'),
-            el('td', null, el(`span.pill.${logTone(w.status)}`, null, `${w.status || '?'}${w.confidence ? ` (${w.confidence})` : ''}`), w.needs_screenshot && el('div', { style: 'color:var(--warn)' }, 'needs screenshot')),
-            el('td.mono', null, [w.key_value && `key=${w.key_value}`, w.source_date && `date=${w.source_date}`].filter(Boolean).join('\n') || '-'),
-            el('td.muted', null, [w.summary, w.suggested_query && `next q: ${w.suggested_query}`, w.error && `err: ${w.error}`].filter(Boolean).join('\n') || '-')))))),
+      b.fetches.length > 0 && el('div.box-items', null,
+        el('div.box-sub', null, `1. Fetch & filter (${b.fetches.length})`),
+        b.fetches.map(f => el('div.box-item', null,
+          el('div.box-item-top', null,
+            el('span.mono.muted', null, f.rank ? `#${f.rank}` : '-'),
+            el('b', null, f.host || '-'),
+            el('span.pill', null, `T${f.tier || 1}`),
+            el(`span.pill.${logTone(f.status)}`, null, f.status || '-'),
+            el('span.sp'),
+            el('span.mono.muted', null, `${f.chars !== undefined ? `${f.chars} chars` : '-'} · ${f.ms !== undefined ? `${f.ms} ms` : '-'}`),
+            f.next && el('span.muted', null, `-> ${f.next}`)),
+          (f.url || f.why) && el('div.box-item-url.sel-text', { title: f.url || '' }, [f.url, f.why && `(${f.why})`].filter(Boolean).join(' '))))),
+      b.workers.length > 0 && el('div.box-items', null,
+        el('div.box-sub', null, '2. Parallel JSON workers (to whom each slice went)'),
+        b.workers.map(w => {
+          const trail = Array.isArray(w.trail) && w.trail.length > 1 ? w.trail.join(' -> ') : (w.model || '-');
+          const kd = [w.key_value && `key=${w.key_value}`, w.source_date && `date=${w.source_date}`].filter(Boolean).join('  ·  ');
+          return el('div.box-item', null,
+            el('div.box-item-top', null,
+              el('b.mono', null, `W${w.worker}`),
+              el('span.pill.info', null, (w.pages || []).join(', ') || '-'),
+              el(`span.pill.${logTone(w.status)}`, null, `${w.status || '?'}${w.confidence ? ` (${w.confidence})` : ''}`),
+              w.needs_screenshot && el('span.pill.warn', null, 'needs screenshot'),
+              el('span.sp'),
+              el('span.mono.muted', null, w.ms !== undefined ? `${w.ms} ms` : '-')),
+            el('div.box-item-meta.sel-text', null, `model: ${trail}${kd ? `  ·  ${kd}` : ''}`),
+            w.summary && el('div.box-item-body.sel-text', null, w.summary),
+            w.suggested_query && el('div.box-item-next.sel-text', null, `Next query hint: ${w.suggested_query}`),
+            w.error && el('div.box-item-next.sel-text', { style: 'color:var(--bad)' }, `Error: ${w.error}`));
+        })),
       b.ties.map(tb => el('div.route-bar.warn.sel-text', null, `Tie-break (${Array.isArray(tb.trail) && tb.trail.length > 1 ? tb.trail.join(' -> ') : (tb.model || 'unknown')}, ${tb.ms ?? '?'} ms): ${tb.winner || tb.status || 'unresolved'}${tb.proof_url ? ` | proof: ${tb.proof_url}` : ''}`)),
       b.routes.map(rt => {
         const t = logTone(rt.decision);
@@ -705,7 +717,7 @@ function logsView() {
     const dt = new Date(Number(r.at) || 0).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     return el(`button.log-row${r.id === logSel ? '.on' : ''}`, { type: 'button', f: 'log-' + r.id, onclick: () => selectLog(r.id) },
       dot(d), el('span.cut', null, r.name || r.asked || '(nothing heard)'),
-      el('span.muted.mono', { style: 'font-size:11px' }, r.secs !== undefined ? `${r.secs}s` : ''),
+      el('span.dur', null, r.secs !== undefined ? `${r.secs}s` : ''),
       el('small', null, `${dt} · ${r.kind || ''}${r.version ? ` · V${r.version}` : ''}`));
   }) : [el('div.more', null, logRuns.length ? 'No matching runs' : 'No logs yet')];
   const tlNames = { goals: 'Goals', queries: 'Queries', page: 'Page', next: 'Next', step: 'Step', miss: 'Failed', judge: 'Check', agy: 'agy', answer: 'Answer', line: '', now: 'Now', facts: 'Known', note: 'Note', end: 'End', test: 'Test', box_start: 'Box Start', box_fetch: 'Box Fetch', box_worker: 'Box Worker', box_route: 'Box Route', box_tiebreak: 'Tie-break' };
