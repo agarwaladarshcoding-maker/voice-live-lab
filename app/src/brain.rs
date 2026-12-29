@@ -775,11 +775,11 @@ impl Brain {
     /// What is possible right now. In a test only what the test allows.
     fn can(&self) -> Can {
         let t = self.since.map_or(Duration::ZERO, |t| t.elapsed()); let first = crate::hidden::on() && std::env::var("ADA_AGY").is_ok_and(|x| x == "first"); let look = self.can_look() && !first;
-        Can { agy: self.agy() && helper::empty().is_none() && self.rest.is_none_or(|t| Instant::now() >= t), search: look && !self.blocked, time: t < pad::SEARCHING, any: pad::time_left(t, self.is_heavy()) }
+        Can { agy: self.agy() && helper::has_quota() && self.rest.is_none_or(|t| Instant::now() >= t), search: look && !self.blocked, time: t < pad::SEARCHING, any: pad::time_left(t, self.is_heavy()) }
     }
     fn can_look(&self) -> bool { !self.cfg.dry && (self.cfg.only.is_none() || crate::hidden::on() && std::env::var_os("ADA_GOOGLE").is_some()) }
-    /// Is there an agy to ask? Tests leave it alone.
-    fn agy(&self) -> bool { settings::helper() && !self.cfg.dry && (!crate::hidden::on() || std::env::var_os("ADA_AGY").is_some()) }
+    /// Is there a helper (`agy`, `opencode`, or `auto`) to ask? Tests leave it alone unless `ADA_AGY` is set.
+    fn agy(&self) -> bool { helper::configured() && !self.cfg.dry && (!crate::hidden::on() || std::env::var_os("ADA_AGY").is_some()) }
     /// Its goal, and agy can be asked: Live has nothing to do there.
     fn agys(&self) -> bool { self.pad.goal().is_some_and(|g| (g.who == Who::Agy || self.pad.takeover) && !g.agy_out) && self.can().agy }
     /// The model wrote no goals: the user's words are the goal.
@@ -823,7 +823,7 @@ impl Brain {
     fn next_up(&mut self) {
         if stopped() || !self.job { return } self.calm(); self.ensure(); self.drive = None; self.advice = None;
         // Its limit was used up. Is it still? The user may have signed in with another account meanwhile.
-        if self.agy() && helper::empty().is_some() && !self.limit_asked { self.limit_asked = true; self.aside_for(helper::still_empty_wait(), || { helper::still_empty(); None::<()> }); }
+        if self.agy() && settings::helper() && helper::empty().is_some() && !self.limit_asked { self.limit_asked = true; self.aside_for(helper::still_empty_wait(), || { helper::still_empty(); None::<()> }); }
         if self.pad.goal().is_some_and(|g| g.tries >= pad::TRIES && !g.lost) { self.since.get_or_insert_with(Instant::now); let c = self.can(); if c.search && c.time && !self.agys() { self.better_queries() } }
         let can = self.can();
         if self.is_heavy() && !can.agy && self.pad.goal().is_some_and(|g| !g.agy_out) && !self.cfg.dry && (!crate::hidden::on() || std::env::var_os("ADA_AGY").is_some()) {
@@ -993,8 +993,9 @@ impl Brain {
         if heavy { self.since.get_or_insert_with(Instant::now); }
         self.drive = Some(Drive { turns: 0, lost: 0, odd: 0, told: false, advice: false, had: was, heavy });
         let s = self.look();
-        self.log(if heavy { "agy loop does this heavy goal" } else { "agy does this goal" });
-        ui(Ui::Fallback("agy helper".into()));
+        let lbl = helper::label();
+        self.log(&if heavy { format!("{lbl} loop does this heavy goal") } else { format!("{lbl} does this goal") });
+        ui(Ui::Fallback(format!("{lbl} helper")));
         self.ask_agy("", s)
     }
     /// The pad and, when it may be seen, the screen go to agy. `note`: what the last steps brought.
@@ -1544,7 +1545,7 @@ impl Brain {
                 else if keeping_heavy && !self.spoke && self.out.is_empty() { self.log("no speech during tap; heavy agy loop continues"); self.restore_heavy_pill() }
                 else if self.out.is_empty() && self.awaiting.is_none() && self.ask.is_none() { if self.heard.trim().is_empty() && !self.spoke { self.log(&format!("heard nothing, room noise {:.0}", self.pauses.floor())); self.end_job(); ui(Ui::Hint("I heard nothing. Say it again".into())) } else { let s = self.settle(800); self.tell(DONE_TALKING, s, true) } } }
             // The new session is opened by the next press, or by the main loop if it was used lately.
-            Cmd::Settings => { self.log("settings saved"); if !self.job { self.close(); self.retry_at = None; if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } } }
+            Cmd::Settings => { self.log("settings saved"); if !self.job { self.close(); self.retry_at = None; self.rest = None; if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } } }
             Cmd::Audio(a) => if self.talking { self.sound = true; self.hear(a) },
             Cmd::Text(t) => {
                 crate::clear_stop(); self.home = screen::front_app().map(|a| a.0); self.tried = true; self.used = Some(Instant::now());

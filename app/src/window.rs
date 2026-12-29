@@ -1,5 +1,5 @@
 //! The setup window: one web page in a native window, only alive while it is open. Main thread only.
-use crate::{brain, helper, history, key, memory, mic::Mic, on_main, settings, undo, Cmd, Fix, Ui, BUSY};
+use crate::{brain, helper, history, key, memory, mic::Mic, on_main, opencode, settings, undo, Cmd, Fix, Ui, BUSY};
 use objc2::{class, define_class, msg_send, rc::Retained, runtime::AnyObject, sel, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -26,6 +26,9 @@ thread_local!(static DELEGATE: Cell<Id> = const { Cell::new(NIL) });
 thread_local!(static CLOSING: Cell<bool> = const { Cell::new(false) }); // close once full screen is left
 /// What the last look at the helper said: "", "checking", "ok", "missing" or "signin".
 static AGY: Mutex<&str> = Mutex::new("");
+/// What the last look at OpenCode said: "", "checking", "ok", "missing" or "error".
+static OPENCODE: Mutex<&str> = Mutex::new("");
+static OPENCODE_MODELS: Mutex<Vec<String>> = Mutex::new(vec![]);
 
 /// The font of the window and the panel (DM Sans, open licence, ui/DMSans-OFL.txt), only the letters that are needed.
 pub const FONT: &[u8] = include_bytes!("../ui/DMSans.ttf");
@@ -94,9 +97,9 @@ pub fn now(u: &Ui) {
     send(json!({"now": live()})); if NOW.with_borrow(|n| n.0 == "idle") { std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); on_main(|| send(json!({"changed": true}))) }); } // the list is written a moment after the end; the page then asks for it
 }
 fn live() -> Value { NOW.with_borrow(|n| json!({"state": n.0, "text": n.1, "words": n.2, "tokens": brain::used(), "limit": brain::PER_MINUTE})) }
-fn problem(ok: bool, agy: &str) -> Value {
+fn problem(ok: bool, agy: &str, agy_needed: bool) -> Value {
     let mut t = TROUBLE.lock().unwrap(); if t.is_some_and(|x| x.1.is_some_and(|e| e <= Instant::now())) { *t = None }
-    if !ok { json!({"kind": "access"}) } else if let Some((k, e)) = *t { json!({"kind": k, "secs": e.map_or(0, |e| e.saturating_duration_since(Instant::now()).as_secs() + 1)}) } else if key::get().is_none() { json!({"kind": "key"}) } else if agy == "missing" || agy == "signin" { json!({"kind": "helper"}) } else { Value::Null }
+    if !ok { json!({"kind": "access"}) } else if let Some((k, e)) = *t { json!({"kind": k, "secs": e.map_or(0, |e| e.saturating_duration_since(Instant::now()).as_secs() + 1)}) } else if key::get().is_none() { json!({"kind": "key"}) } else if agy_needed && (agy == "missing" || agy == "signin") { json!({"kind": "helper"}) } else { Value::Null }
 }
 /// Puts text on the clipboard, only when the user pressed Copy.
 pub fn copy(s: &str) { unsafe { let p: Id = msg_send![class!(NSPasteboard), generalPasteboard]; let _: isize = msg_send![p, clearContents]; let (s, t) = (NSString::from_str(s), NSString::from_str("public.utf8-plain-text")); let _: bool = msg_send![p, setString: &*s, forType: &*t]; } }
@@ -146,9 +149,13 @@ fn reply(v: Value) { on_main(move || { send(v); send(state(0)) }) }
 fn state(seen: u64) -> Value { unsafe {
     let s = settings::load(); let agy = s["agy"] == true;
     let helper = { let a = *AGY.lock().unwrap(); if agy { "ok" } else if a.is_empty() && helper::agy().is_none() { "missing" } else { a } };
+    let oc_available = opencode::bin().is_some();
+    let oc_state = { let c = *OPENCODE.lock().unwrap(); if c.is_empty() && !oc_available { "missing" } else { c } };
+    let oc_models = OPENCODE_MODELS.lock().unwrap().clone();
+    let agy_needed = settings::active_helper_backend_in(&s) == "agy" || !oc_available;
     let login: isize = { let svc: Id = msg_send![class!(SMAppService), mainAppService]; msg_send![svc, status] };
     let (ax, mic, h) = (crate::ffi::AXIsProcessTrusted() != 0, mic_status(), history::version());
-    let mut v = json!({"state": {"version": env!("CARGO_PKG_VERSION"), "commit": env!("ADA_COMMIT"), "setup": settings::set_up(&s), "h": h, "undo": undo::Record::new(memory::dir()).can().map_or(0, |x| x.0), "learned": memory::learned(), "now": live(), "problem": problem(ax && mic == 3, helper), "key": key::get().is_some(), "agy": agy, "agyState": helper, "ax": ax, "mic": match mic { 3 => "yes", 0 => "ask", _ => "no" }, "login": login == 1,
+    let mut v = json!({"state": {"version": env!("CARGO_PKG_VERSION"), "commit": env!("ADA_COMMIT"), "setup": settings::set_up(&s), "h": h, "undo": undo::Record::new(memory::dir()).can().map_or(0, |x| x.0), "learned": memory::learned(), "now": live(), "problem": problem(ax && mic == 3, helper, agy_needed), "key": key::get().is_some(), "agy": agy, "agyState": helper, "opencodeAvailable": oc_available, "opencodeState": oc_state, "opencodeModels": oc_models, "ax": ax, "mic": match mic { 3 => "yes", 0 => "ask", _ => "no" }, "login": login == 1,
         "settings": s, "rows": settings::rows(), "apps": settings::apps(),
         "defaults": {"browser": settings::system_app("https://example.com"), "mail": settings::system_app("mailto:someone@example.com")}}});
     if h != seen { v["state"]["history"] = json!(history::load()) } let go = GO.replace(""); if !go.is_empty() { v["go"] = json!(go) } v
@@ -156,11 +163,26 @@ fn state(seen: u64) -> Value { unsafe {
 unsafe fn mic_status() -> isize { let t = NSString::from_str("soun"); msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: &*t] }
 fn visit(url: &str) { if let Ok(mut c) = std::process::Command::new("/usr/bin/open").arg(url).spawn() { std::thread::spawn(move || c.wait()); } }
 fn changed() { if let Some(tx) = crate::TX.get() { let _ = tx.send(Cmd::Settings); } }
-/// Keeps what is already in the file, and only lets the page change documented string settings (never `agy`).
-const ALLOWED_SETTINGS: [&str; 13] = ["name", "phrases", "browser", "mail", "calendar", "chat", "notes", "music", "files", "main", "mic", "quiet", "setup"];
+/// Keeps what is already in the file, and only lets the page change documented string settings (never `agy`, flags, or binary paths).
+const ALLOWED_SETTINGS: [&str; 17] = ["name", "phrases", "browser", "mail", "calendar", "chat", "notes", "music", "files", "main", "mic", "quiet", "setup", "opencode", "opencode_model", "helper_backend", "reader_backend"];
+fn allowed_value(k: &str, v: &str) -> bool {
+    match k {
+        "opencode" => matches!(v, "" | "on" | "off"),
+        "helper_backend" => matches!(v, "" | "agy" | "opencode" | "auto"),
+        "reader_backend" => matches!(v, "" | "gemini" | "opencode" | "auto"),
+        "opencode_model" => { let t = v.trim(); t.is_empty() || opencode::valid_model(t) }
+        _ => true,
+    }
+}
 fn merge(old: Value, new: &Value) -> Value {
     let mut s = if old.is_object() { old } else { json!({}) };
-    for (k, v) in new.as_object().into_iter().flatten() { if ALLOWED_SETTINGS.contains(&k.as_str()) && v.is_string() { s[k] = v.clone() } }
+    for (k, v) in new.as_object().into_iter().flatten() {
+        if ALLOWED_SETTINGS.contains(&k.as_str()) {
+            if let Some(val) = v.as_str().filter(|val| allowed_value(k, val)) {
+                s[k] = if k == "opencode_model" { json!(val.trim()) } else { v.clone() };
+            }
+        }
+    }
     s
 }
 fn agy_login() -> bool {
@@ -186,6 +208,22 @@ fn action(a: Value) { unsafe {
         "agylogin" => if !agy_login() { send(json!({"note": "The helper is not on this Mac yet. Choose “Get it” first."})) },
         "agypage" => visit(AGY_PAGE),
         "agylogout" => { std::thread::spawn(|| { let ok = helper::logout(); on_main(move || { if ok { *AGY.lock().unwrap() = "signin"; let mut s = merge(settings::load(), &Value::Null); if s["setup"] != "done" { s["setup"] = json!("done") } s["agy"] = json!(false); settings::save(&s); } send(json!({"note": if ok { "agy is signed out." } else { "agy could not be signed out." }})); send(state(0)) }) }); }
+        "opencode" => {
+            { let mut s = OPENCODE.lock().unwrap(); if *s == "checking" { return } *s = "checking"; }
+            std::thread::spawn(|| {
+                let (st, models) = if opencode::bin().is_none() {
+                    ("missing", vec![])
+                } else {
+                    match opencode::models() {
+                        Ok(m) => ("ok", m),
+                        Err(_) => ("error", vec![]),
+                    }
+                };
+                *OPENCODE.lock().unwrap() = st;
+                if !models.is_empty() { *OPENCODE_MODELS.lock().unwrap() = models; }
+                on_main(move || { send(json!({"opencode": st})); send(state(0)) });
+            });
+        }
         "ax" => {
             let yes: Id = msg_send![class!(NSNumber), numberWithBool: true];
             let d: Id = msg_send![class!(NSDictionary), dictionaryWithObject: yes, forKey: kAXTrustedCheckOptionPrompt as Id];
@@ -223,5 +261,39 @@ fn action(a: Value) { unsafe {
 mod tests { use super::*;
     #[test] fn text_cannot_break_out_of_the_script() { let s = script(&json!({"a": "</script>\u{2028}\u{2029}"})); assert!(!s.contains('<') && !s.contains('\u{2028}') && !s.contains('\u{2029}') && s.contains("\\u003c")) }
     #[test] fn the_page_only_shows_plain_text() { for x in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "srcdoc", "DOMParser", "createContextualFragment"] { assert!(!PAGE.contains(x), "{x}") } }
-    #[test] fn the_page_cannot_set_the_helper_flag() { let s = merge(json!({"agy": false, "mail": "Mail"}), &json!({"agy": "yes", "browser": "Safari", "unknown": "bad", "x": 1})); assert_eq!(s, json!({"agy": false, "mail": "Mail", "browser": "Safari"})) }
+    #[test] fn the_page_cannot_set_the_helper_flag() {
+        let s = merge(json!({"agy": false, "mail": "Mail"}), &json!({"agy": "yes", "browser": "Safari", "unknown": "bad", "x": 1}));
+        assert_eq!(s, json!({"agy": false, "mail": "Mail", "browser": "Safari"}));
+        let oc = merge(
+            json!({"agy": false}),
+            &json!({
+                "opencode": "on",
+                "opencode_model": " opencode/deepseek-v4.1-flash-free ",
+                "helper_backend": "auto",
+                "reader_backend": "opencode",
+                "opencode_bin": "/evil/path",
+                "opencode_flags": "--auto"
+            }),
+        );
+        assert_eq!(
+            oc,
+            json!({
+                "agy": false,
+                "opencode": "on",
+                "opencode_model": "opencode/deepseek-v4.1-flash-free",
+                "helper_backend": "auto",
+                "reader_backend": "opencode"
+            })
+        );
+        let rejected = merge(
+            oc.clone(),
+            &json!({
+                "opencode": "yes",
+                "opencode_model": "--auto",
+                "helper_backend": "bash",
+                "reader_backend": "curl"
+            }),
+        );
+        assert_eq!(rejected, oc);
+    }
 }
