@@ -189,17 +189,18 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &impl Fn(Event), keep: &mut Optio
                 // The right site, but another page of it: it is searched, as with "site:" by hand.
                 Ok(Dug::Site(w)) if deep < 2 && !near && !searched.contains(&google::site_of(&url)) => { let s = google::site_of(&url); searched.push(s.clone()); log(format!("{place} is the right place; searches in it for: {w}")); make(vec![Hit { title: format!("in {s}: {w}"), url: google::url(Kind::Web, &format!("site:{s} {w}")) }], 9, desk, &mut tabs, "") }
                 Ok(Dug::Missing(m)) => { log(format!("{place} does not answer it")); rep.other.push(format!("{place}: {}", cut(&m, 160))) } Ok(_) => { log(format!("{place} does not answer it")); rep.other.push(format!("{place}: only leads on")) }
-                Err(e) => { log(format!("nobody could judge {place}: {e}")); if rep.raw.len() < 3 { rep.raw.push(format!("From {title} ({place}), look yourself whether it answers this:\n{}", cut(&text, 2500))) } }
+                Err(e) => { log(format!("nobody could judge {place}: {e}")); // No judge left today: the fast brain, which has a limit of its own, gets the right parts of the page itself.
+                    if rep.raw.len() < 5 { let t = passages(&text, &job.q, 2200); on(Event::Fact(format!("{place}, parts of its text; look yourself whether it answers this: {t}"))); rep.raw.push(format!("From {title} ({place}), look yourself whether it answers this:\n{t}")) } }
             }
         }
         if let Ok(more) = qrx.try_recv() { asking = false; if !more.is_empty() { log(format!("also searches: {}", more.join(" | "))); let front = tabs.iter().find(|t| t.open).map_or(home.clone(), |t| t.id.clone()); make(more.iter().map(|q| Hit { title: q.clone(), url: google::url(Kind::Web, q) }).collect(), 9, desk, &mut tabs, &front); tried.extend(more) } }
         if off() || t0.elapsed().as_secs() >= plan.secs || rep.read >= plan.most && judging == 0 { break }
-        if plan.enough(rep.read, rep.good.len()) { break }
+        if plan.enough(rep.read, rep.good.len() + rep.raw.len() / 2) { break }
         // Enough pages on their way? First as many as must be read, then a few more at a time. A quick question first waits for what Google itself says.
         let open = tabs.iter().filter(|t| t.open && t.deep != 9).count(); let want = if job.depth == Depth::Quick { if below || judging > 0 && rep.read == 0 { 0 } else { 3 } } else if rep.read < plan.least { plan.least - rep.read + (rep.read == 0) as usize } else { 3 };
         if open < want.min(if near || !desk.side_by_side() { 1 } else { 6 }) && rep.read + open < plan.most {
             // Read enough without an answer: not deeper into the same results, but better words, learned from these pages.
-            if widen && !asking && rounds < 3 && rep.good.is_empty() && judging == 0 && rep.read >= plan.least * (rounds + 1) { rounds += 1; asking = true; log("no answer yet; looks for better words".into()); think(&tried, cut(&rep.other.join("\n"), 2500)) }
+            if widen && !asking && rounds < 3 && rep.good.is_empty() && rep.raw.is_empty() && judging == 0 && rep.read >= plan.least * (rounds + 1) { rounds += 1; asking = true; log("no answer yet; looks for better words".into()); think(&tried, cut(&rep.other.join("\n"), 2500)) }
             if left.is_empty() && !asking && !second { second = true; log("goes on to the second page of results".into()); let u = google::further(job.kind, &job.q);
                 make(vec![Hit { title: "more results".into(), url: u }], 9, desk, &mut tabs, ""); continue }
             let n = left.len().min(want.min(if near || !desk.side_by_side() { 1 } else { 6 }) - open); if n > 0 { let now: Vec<Hit> = left.drain(..n).collect(); pool.used.extend(now.iter().map(google::place)); if desk.side_by_side() { on(Event::Shows(format!("Opening {n} pages"))) } let front = tabs.iter().find(|t| t.open).map_or(home.clone(), |t| t.id.clone()); make(now, 0, desk, &mut tabs, &front); continue }

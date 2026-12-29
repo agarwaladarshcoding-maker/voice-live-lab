@@ -122,6 +122,8 @@ One search (`research.rs`, on its own thread, so that listening and working go o
 4. A small text model judges each page at the same time as the next is read: FOUND, MISSING, NEXT (a link that has it), or SITE (the right site, another page: it is searched with `site:`, once). After four pages of one site another one has its turn.
 5. Each answer goes to the fast brain at once, so it can answer before all is read. Otherwise: five pages at least. No answer in them: new queries with the words these pages use (up to three times), then Google's second page.
 
+When the small models have reached their daily limit, the fast brain gets the right parts of each page itself: slower, but it goes on.
+
 How much is read (`Depth`): *one fact* only Google's own answer; *normal* five pages and two answers, up to 75 s; *problem* up to 15 pages, 120 s. What is newest, planned or has a price is never *one fact*: Google's own answer is often wrong there.
 
 **Speaking during a search.** Half a sentence is not searched (`half`). A second question does not throw the first away: it waits (`then`) and is searched as soon as the first has an answer. While a search runs and nothing is read yet, an answer from memory is refused. "No", "wait", "instead" stop the steps that are left (`turned`), and Return is not pressed while the user talks.
