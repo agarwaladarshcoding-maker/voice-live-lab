@@ -210,6 +210,9 @@ fn action(a: Value) { unsafe {
             send(state(0))
         }
         "clear" => { history::clear(); send(state(0)) }
+        "logs" => { std::thread::spawn(|| { let runs = crate::runlog::list_runs(); on_main(move || send(json!({"logs": runs}))) }); }
+        "log_run" => { let id = a["id"].as_str().unwrap_or("").to_string(); std::thread::spawn(move || { let ev = crate::runlog::read_run(&id); on_main(move || send(json!({"logRun": {"id": id, "events": ev}}))) }); }
+        "log_clear" => { crate::runlog::clear(); send(json!({"logs": [], "logRun": {"id": "", "events": []}, "note": "Logs cleared"})) }
         "close" => on_main(close), // not while the page is still calling us
         "quit" => { let app: Id = msg_send![class!(NSApplication), sharedApplication]; let _: () = msg_send![app, terminate: NIL]; }
         _ => {}

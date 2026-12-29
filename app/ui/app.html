@@ -198,6 +198,41 @@ h3{font-size:17px;line-height:26px;font-weight:700;overflow-wrap:anywhere}
 .bar.agy i{background:#5a5173}
 .bar span{position:absolute;right:8px;top:9px;display:flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:var(--sidebar);font-size:12px;font-weight:500}
 
+/* In-app Logs view (matches app theme) */
+.col.logs{max-width:980px;padding:20px 24px 60px;gap:16px}
+.log-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.log-tools input,.log-tools select{background:var(--surface);border:1px solid var(--hairline);border-radius:8px;padding:5px 10px;color:var(--text);font:inherit;font-size:12.5px;outline:0}
+.log-tools input:focus,.log-tools select:focus{border-color:var(--link)}
+.log-grid{display:grid;grid-template-columns:minmax(220px,280px) 1fr;gap:14px;align-items:start}
+.log-list{max-height:560px;overflow:auto;padding:6px}
+.log-row{width:100%;display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;padding:8px 10px;border-radius:8px;text-align:left}
+.log-row:hover{background:var(--raised)}
+.log-row.on{background:var(--selected);color:var(--text)}
+.log-row small{grid-column:2/4;font-size:11.5px;color:var(--muted)}
+.log-detail{padding:16px 18px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.log-facts{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ver-pill{font:600 11px/1 ui-monospace,Menlo,monospace;color:var(--ok);background:rgba(79,181,138,.14);border:1px solid rgba(79,181,138,.35);border-radius:999px;padding:3px 7px;white-space:nowrap}
+.pill{font:600 10.5px/1 ui-monospace,Menlo,monospace;padding:3px 7px;border-radius:999px;background:var(--raised);color:var(--text);display:inline-block;white-space:nowrap}
+.pill.ok{color:var(--ok);background:rgba(79,181,138,.14)}.pill.warn{color:var(--warn);background:rgba(217,164,91,.16)}.pill.bad{color:var(--bad);background:rgba(229,115,107,.16)}.pill.info{color:var(--working);background:rgba(125,160,224,.16)}
+.box-card{background:var(--window);border:1px solid var(--hairline);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.box-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;border-bottom:1px solid var(--hairline);padding-bottom:7px}
+.box-sub{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.box-tbl{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+.box-tbl th{text-align:left;color:var(--muted);font-weight:500;padding:3px 8px 5px 0;border-bottom:1px solid var(--hairline)}
+.box-tbl td{padding:5px 8px 5px 0;border-bottom:1px solid rgba(51,45,57,.55);vertical-align:top;overflow-wrap:anywhere}
+.box-tbl tr:last-child td{border-bottom:0}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:11.5px}
+.route-bar{background:rgba(79,181,138,.1);border:1px solid rgba(79,181,138,.35);border-radius:8px;padding:7px 10px;font-size:12px;overflow-wrap:anywhere}
+.route-bar.warn{background:rgba(217,164,91,.12);border-color:rgba(217,164,91,.35)}.route-bar.bad{background:rgba(229,115,107,.12);border-color:rgba(229,115,107,.35)}
+.log-tl{list-style:none;display:flex;flex-direction:column}
+.log-tl li{display:grid;grid-template-columns:48px 82px 1fr;gap:8px;padding:6px 0;border-top:1px solid var(--hairline);font-size:12px;overflow-wrap:anywhere}
+.log-tl time{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+.log-kind{font-weight:600;font-size:11.5px}.log-kind.box_start{color:#c084fc}.log-kind.box_fetch,.log-kind.page{color:var(--link)}.log-kind.box_worker{color:#f87171}.log-kind.box_route,.log-kind.end,.log-kind.answer{color:var(--ok)}.log-kind.box_tiebreak,.log-kind.miss{color:var(--warn)}.log-kind.next{color:var(--working)}.log-kind.agy{color:#b594e6}.log-kind.line,.log-kind.now{color:var(--muted);font-weight:400}
+.log-fold summary{cursor:pointer;color:var(--muted);font-size:12px;user-select:none}
+.log-fold pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11.5px/1.45 ui-monospace,Menlo,monospace;background:var(--sidebar);border-radius:8px;padding:10px;margin-top:6px;max-height:300px;overflow:auto}
+.log-chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer}
+@media (max-width:860px){.log-grid{grid-template-columns:1fr}}
+
 @media (max-width:1039px){
   aside{width:208px}
   #steps{position:absolute;top:0;right:0;bottom:0;width:320px;z-index:3}
@@ -248,6 +283,7 @@ const ICONS = {
   spin: [13, [[1.6, 1.6, 'M 9.74 4.88 C 9.74 5.91 9.41 6.92 8.80 7.75 C 8.19 8.59 7.33 9.21 6.34 9.52 C 5.35 9.83 4.29 9.82 3.31 9.49 C 2.33 9.16 1.48 8.53 0.89 7.68 C 0.29 6.84 -0.01 5.82 0.00 4.79 C 0.01 3.75 0.36 2.75 0.98 1.93 C 1.61 1.10 2.48 0.50 3.47 0.20 C 4.46 -0.09 5.52 -0.06 6.49 0.27']]],
   grid: [15, [[2.5, 2.5, SQ], [8.8, 2.5, SQ], [2.5, 8.8, SQ], [8.8, 8.8, SQ]]],
   book: [15, [[3.1, 2.5, 'M 0 8.75 C 0 9.08 0.13 9.39 0.36 9.63 C 0.60 9.86 0.91 10 1.25 10 L 8.75 10 L 8.75 1.25 C 8.75 0.91 8.61 0.60 8.38 0.36 C 8.14 0.13 7.83 0 7.5 0 L 0 0 L 0 8.75 Z M 0 8.75 C 0 8.41 0.13 8.10 0.36 7.86 C 0.60 7.63 0.91 7.49 1.25 7.5 L 8.75 7.5']]],
+  logs: [15, [[2.5, 3, 'M 0 0 L 10 0 M 0 4.5 L 10 4.5 M 0 9 L 6.5 9']]],
   gear: [15, [[5.6, 5.6, 'M 3.75 1.87 C 3.75 2.91 2.91 3.75 1.87 3.75 C 0.83 3.75 0 2.91 0 1.87 C 0 0.83 0.83 0 1.87 0 C 2.91 0 3.75 0.83 3.75 1.87 Z'], [1.3, 1.3, 'M 6.25 0 L 6.25 1.87 M 6.25 10.62 L 6.25 12.5 M 0 6.25 L 1.87 6.25 M 10.62 6.25 L 12.5 6.25 M 1.87 1.87 L 3.12 3.12 M 9.37 9.37 L 10.62 10.62 M 10.62 1.87 L 9.37 3.12 M 3.12 9.37 L 1.87 10.62']]],
   power: [15, [[2.5, 2, 'M 5 0 L 5 5 M 2.09 2 C 0.79 2.89 0 4.29 0 6 C 0 8.79 2.20 11 5 11 C 7.79 11 10 8.79 10 6 C 10 4.29 9.19 2.89 7.89 2']], 1.4],
   copy: [16, [[6, 6, 'M 1.33 0 L 6.00 0 C 6.73 0 7.33 0.59 7.33 1.33 L 7.33 6.00 C 7.33 6.73 6.73 7.33 6.00 7.33 L 1.33 7.33 C 0.59 7.33 0 6.73 0 6.00 L 0 1.33 C 0 0.59 0.59 0 1.33 0 Z'], [3.3, 2.7, 'M 0 7.33 L 0 0.66 C 0 0.48 0.07 0.32 0.19 0.19 C 0.32 0.07 0.48 0 0.66 0 L 6.66 0']]],
@@ -285,6 +321,7 @@ const fold = {}, shown = {};
 let phSrc = null, phRows = [], phVersion = 0;
 let keyState = { checking: false, error: '', tail: '' };
 let undone = null, undoFor = '', usage = null, limitEnd = 0, wantNewest = false;
+let logRuns = [], logSel = '', logEvents = [], logQ = '', logKind = '', logRes = '', logShowFetches = false, logShowRaw = false, logTick = 0;
 const tried = [false, false, false, false], pending = [false, false, false, false];
 let dialog = null, sheet = false, opener = null;
 
@@ -386,7 +423,7 @@ function sidebar() {
     return [
       el('div.status-box', null, el('div.row', null, dot(cannot() ? 'bad' : 'ok'), el('b', null, cannot() ? 'Cannot work yet' : 'Ready')),
         el('small', null, !st.ax ? 'Turn on Accessibility' : st.mic !== 'yes' ? 'Allow the microphone' : cannot() ? 'Check the Gemini key' : 'Hold right Option to talk')),
-      nav('What it can do', 'grid', 'can'), nav('Memory', 'book', 'memory'), nav('Settings', 'gear', 'settings'),
+      nav('What it can do', 'grid', 'can'), nav('Memory', 'book', 'memory'), nav('Logs', 'logs', 'logs'), nav('Settings', 'gear', 'settings'),
       el('button.item', { type: 'button', f: 'Usage limits', onclick: openUsage }, icon('usage'), el('span', null, 'Usage limits'), el('span.meter', null, el('i', { style: `width:${used}%` }))),
       el('button.item', { type: 'button', f: 'Quit', onclick: askQuit }, icon('power'), el('span', null, 'Quit')),
       el('small.muted', { style: 'font-size:11px;padding:4px 10px 0;display:block' }, `Adaskive V${st.version || '10.10.1'}`),
@@ -594,6 +631,130 @@ function memoryView() {
     el('div.group', null, 'Learned from older jobs'),
     card((st.learned || []).map(x => row(x.text, learnedWhen(x.t), x.t + '-' + x.i, () => post({ do: 'forget', t: x.t, i: x.i }))), 'Nothing yet'));
 }
+function askClearLogs() { confirmBox('Clear all logs?', 'All saved run logs go away for good. Your history and files are not touched.', 'Clear logs', () => post({ do: 'log_clear' })); }
+function logTone(s) {
+  s = String(s || '').toLowerCase();
+  if (s === 'ready' || s === 'solved' || s === 'solved_stop') return 'ok';
+  if (s.includes('blocked') || s.includes('fail') || s === 'denied') return 'bad';
+  if (s.includes('429') || s.includes('rate') || s.includes('js') || s.includes('partial') || s.includes('tie') || s.includes('follow') || s.includes('shot') || s.includes('guard')) return 'warn';
+  return 'info';
+}
+function logMark(r) { return r.pass === true ? 'pass' : r.pass === false ? 'fail' : r.result === 'running' ? (Date.now() - (Number(r.at) || 0) > 1200000 ? 'fail' : 'wait') : r.ok ? 'pass' : 'fail'; }
+function logFold(label, text) { return el('details.log-fold', null, el('summary', null, label), el('pre.sel-text', null, text)); }
+function loadLogs() { post({ do: 'logs' }); }
+function selectLog(id) { logSel = id; logEvents = []; post({ do: 'log_run', id }); render(); }
+function boxPipeline(evs) {
+  const bEvs = evs.filter(e => e.e && e.e.startsWith('box_'));
+  if (!bEvs.length) return null;
+  const boxes = new Map();
+  const getBox = n => { const k = n || 0; if (!boxes.has(k)) boxes.set(k, { num: k, start: null, fetches: [], workers: [], routes: [], ties: [] }); return boxes.get(k); };
+  for (const e of bEvs) {
+    const b = getBox(e.box);
+    if (e.e === 'box_start') b.start = e;
+    else if (e.e === 'box_fetch') b.fetches.push(e);
+    else if (e.e === 'box_worker') b.workers.push(e);
+    else if (e.e === 'box_route') b.routes.push(e);
+    else if (e.e === 'box_tiebreak') b.ties.push(e);
+  }
+  return el('div', { style: 'display:flex;flex-direction:column;gap:10px' },
+    el('div.box-sub', null, 'Box Research Pipeline'),
+    [...boxes.values()].sort((a, c) => a.num - c.num).map(b => el('div.box-card', null,
+      el('div.box-head', null,
+        el('b', null, b.num ? `Box ${b.num}` : 'Tie-break'),
+        b.start?.range && el('span.pill.info', null, `pages ${b.start.range}`),
+        b.start?.mode && el('span.pill', null, b.start.mode),
+        b.start?.query && el('span.muted', { style: 'font-size:12px' }, `query: ${b.start.query}`)),
+      b.fetches.length > 0 && el('div', null,
+        el('div.box-sub', { style: 'margin-bottom:4px' }, `1. Fetch & filter (${b.fetches.length})`),
+        el('table.box-tbl', null,
+          el('thead', null, el('tr', null, ['#', 'Host / URL', 'Tier', 'Status', 'Size', 'Time', 'Next'].map(h => el('th', null, h)))),
+          el('tbody', null, b.fetches.map(f => el('tr', null,
+            el('td.mono', null, f.rank ? `#${f.rank}` : '-'),
+            el('td', null, el('div', null, f.host || ''), el('div.mono.muted', null, f.url || '')),
+            el('td.mono', null, `T${f.tier || 1}`),
+            el('td', null, el(`span.pill.${logTone(f.status)}`, null, f.status || ''), f.why && el('div.muted', null, f.why)),
+            el('td.mono', null, f.chars !== undefined ? `${f.chars} c` : '-'),
+            el('td.mono', null, f.ms !== undefined ? `${f.ms} ms` : '-'),
+            el('td', null, f.next || '')))))),
+      b.workers.length > 0 && el('div', null,
+        el('div.box-sub', { style: 'margin-bottom:4px' }, '2. Parallel JSON workers (to whom each slice went)'),
+        el('table.box-tbl', null,
+          el('thead', null, el('tr', null, ['Worker', 'Pages', 'Model (trail)', 'Time', 'Verdict', 'Key / Date', 'Summary / Next'].map(h => el('th', null, h)))),
+          el('tbody', null, b.workers.map(w => el('tr', null,
+            el('td.mono', null, `W${w.worker}`),
+            el('td.mono', null, (w.pages || []).join(', ')),
+            el('td.mono', null, Array.isArray(w.trail) && w.trail.length > 1 ? w.trail.join(' -> ') : (w.model || '-')),
+            el('td.mono', null, w.ms !== undefined ? `${w.ms} ms` : '-'),
+            el('td', null, el(`span.pill.${logTone(w.status)}`, null, `${w.status || '?'}${w.confidence ? ` (${w.confidence})` : ''}`), w.needs_screenshot && el('div', { style: 'color:var(--warn)' }, 'needs screenshot')),
+            el('td.mono', null, [w.key_value && `key=${w.key_value}`, w.source_date && `date=${w.source_date}`].filter(Boolean).join('\n') || '-'),
+            el('td.muted', null, [w.summary, w.suggested_query && `next q: ${w.suggested_query}`, w.error && `err: ${w.error}`].filter(Boolean).join('\n') || '-')))))),
+      b.ties.map(tb => el('div.route-bar.warn.sel-text', null, `Tie-break (${Array.isArray(tb.trail) && tb.trail.length > 1 ? tb.trail.join(' -> ') : (tb.model || 'unknown')}, ${tb.ms ?? '?'} ms): ${tb.winner || tb.status || 'unresolved'}${tb.proof_url ? ` | proof: ${tb.proof_url}` : ''}`)),
+      b.routes.map(rt => {
+        const t = logTone(rt.decision);
+        return el(`div.route-bar${t === 'warn' ? '.warn' : t === 'bad' ? '.bad' : ''}.sel-text`, null,
+          `Route -> ${rt.decision || ''}${rt.reason ? ` (${rt.reason})` : ''}${rt.next_target ? ` -> ${rt.next_target}` : ''}${Array.isArray(rt.urls) && rt.urls.length ? ` | urls: ${rt.urls.join(', ')}` : ''}`);
+      }))));
+}
+function logsView() {
+  const q = logQ.trim().toLowerCase();
+  const filtered = logRuns.filter(r => (!logKind || r.kind === logKind) && (!logRes || logMark(r) === logRes) && (!q || JSON.stringify([r.asked, r.name, r.why, r.version, r.commit]).toLowerCase().includes(q)));
+  const cur = filtered.find(r => r.id === logSel) || logRuns.find(r => r.id === logSel) || null;
+  const ver = `V${st.version || '10.10.1'}`;
+  const runRows = filtered.length ? filtered.map(r => {
+    const mk = logMark(r), d = mk === 'pass' ? 'ok' : mk === 'fail' ? 'bad' : 'working';
+    const dt = new Date(Number(r.at) || 0).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    return el(`button.log-row${r.id === logSel ? '.on' : ''}`, { type: 'button', f: 'log-' + r.id, onclick: () => selectLog(r.id) },
+      dot(d), el('span.cut', null, r.name || r.asked || '(nothing heard)'),
+      el('span.muted.mono', { style: 'font-size:11px' }, r.secs !== undefined ? `${r.secs}s` : ''),
+      el('small', null, `${dt} · ${r.kind || ''}${r.version ? ` · V${r.version}` : ''}`));
+  }) : [el('div.more', null, logRuns.length ? 'No matching runs' : 'No logs yet')];
+  const tlNames = { goals: 'Goals', queries: 'Queries', page: 'Page', next: 'Next', step: 'Step', miss: 'Failed', judge: 'Check', agy: 'agy', answer: 'Answer', line: '', now: 'Now', facts: 'Known', note: 'Note', end: 'End', test: 'Test', box_start: 'Box Start', box_fetch: 'Box Fetch', box_worker: 'Box Worker', box_route: 'Box Route', box_tiebreak: 'Tie-break' };
+  const evText = e => {
+    if (e.e === 'box_start') return `Box ${e.box} (pages ${e.range}) · ${e.mode}${e.query ? ` · ${e.query}` : ''}`;
+    if (e.e === 'box_fetch') return `[B${e.box} #${e.rank} T${e.tier}] ${e.host} -> ${e.status} (${e.chars ?? 0} c, ${e.ms ?? 0} ms) -> ${e.next}${e.why ? ` (${e.why})` : ''}`;
+    if (e.e === 'box_worker') return `[B${e.box} W${e.worker} ${(e.pages || []).join(',')}] model=${e.model || '-'} (${e.ms ?? 0} ms) -> ${e.status}${e.key_value ? ` key=${e.key_value}` : ''}${e.source_date ? ` date=${e.source_date}` : ''}`;
+    if (e.e === 'box_route') return `[B${e.box}] ${e.decision}${e.reason ? `: ${e.reason}` : ''}${e.next_target ? ` -> ${e.next_target}` : ''}`;
+    if (e.e === 'box_tiebreak') return `[B${e.box}] model=${e.model || '-'} (${e.ms ?? 0} ms) -> ${e.winner || e.status || ''}`;
+    if (e.e === 'page') return `${e.counted ? 'Counted' : `Skipped (${e.why})`}: ${e.title || ''} — ${e.url || ''}`;
+    if (e.e === 'goals') return (e.list || []).map(g => `${g.state === 'done' ? '☑' : g.state === 'closed' ? '☒' : '☐'} ${g.text}`).join('\n');
+    if (e.e === 'queries') return (e.list || []).map((x, i) => `${i + 1}. ${x.words} [${x.mark}]`).join('\n');
+    return e.text || e.what || e.result || '';
+  };
+  const tlRows = logEvents.filter(e => (logShowRaw || !['line', 'now'].includes(e.e)) && (logShowFetches || e.e !== 'box_fetch')).map(e =>
+    el('li', null,
+      el('time', null, e.s !== undefined ? `${Number(e.s).toFixed(1)}s` : ''),
+      el(`span.log-kind.${e.e}`, null, tlNames[e.e] ?? e.e),
+      el('div.sel-text', { style: 'white-space:pre-wrap;min-width:0' }, evText(e))));
+  const detail = !cur ? el('div.card.log-detail', null, el('p.muted', null, 'Choose a run on the left to see its Box pipeline, models used, and timeline.'))
+    : el('div.card.log-detail', null,
+      el('div.row', { style: 'flex-wrap:wrap;gap:8px' },
+        el(`span.pill.${logMark(cur) === 'pass' ? 'ok' : logMark(cur) === 'fail' ? 'bad' : 'info'}`, null, logMark(cur) === 'pass' ? 'Pass' : logMark(cur) === 'fail' ? 'Fail' : 'Running'),
+        el('h3', { style: 'flex:1;min-width:180px' }, cur.name || cur.asked || '(nothing heard)'),
+        el('span.ver-pill', null, `V${cur.version || '?'}`)),
+      el('div.log-facts', null,
+        [cur.kind && `${cur.kind} run`, cur.secs !== undefined && `${cur.secs}s`, cur.tokens && `${cur.tokens} tokens`, cur.asked_models && `${cur.asked_models} small-model calls`, cur.agy && `${cur.agy} agy turns`, cur.commit && `commit ${cur.commit}`].filter(Boolean).map(t => el('span', null, t))),
+      cur.parts && logFold('Component versions', Object.entries(cur.parts).map(([k, v]) => `${k}: V${v}`).join('\n')),
+      cur.answer && el('div.card', { style: 'padding:10px 12px;border-radius:10px;white-space:pre-wrap' }, cur.answer),
+      boxPipeline(logEvents),
+      el('div.row', { style: 'flex-wrap:wrap;margin-top:6px' },
+        el('div.box-sub', { style: 'margin-right:auto' }, 'Timeline'),
+        el('label.log-chk', null, el('input', { type: 'checkbox', checked: logShowFetches, onchange: e => { logShowFetches = e.target.checked; render(); } }), 'Per-page fetches'),
+        el('label.log-chk', null, el('input', { type: 'checkbox', checked: logShowRaw, onchange: e => { logShowRaw = e.target.checked; render(); } }), 'Raw lines')),
+      el('ol.log-tl', null, tlRows.length ? tlRows : [el('li', null, el('span', null, ''), el('span', null, ''), el('span.muted', null, logEvents.length ? 'No visible events with current toggles.' : 'Loading events…'))]));
+  return el('div.col.logs', null,
+    el('div.row', { style: 'flex-wrap:wrap;gap:10px' },
+      el('div.grow', null, el('h2', null, 'Logs ', el('span.ver-pill', null, ver)), el('p.lead', null, 'Local run logs inside Adaskive — Box 1/2 fetches, models used, failover trail, and routing.')),
+      action('Refresh', 'second', () => { loadLogs(); if (logSel) post({ do: 'log_run', id: logSel }); }),
+      action('Clear logs', 'danger', askClearLogs, { disabled: !logRuns.length })),
+    el('div.log-tools', null,
+      el('input', { type: 'search', placeholder: 'Search runs…', 'aria-label': 'Search logs', value: logQ, oninput: e => { logQ = e.target.value; render(); } }),
+      el('select', { 'aria-label': 'Filter by kind', value: logKind, onchange: e => { logKind = e.target.value; render(); } },
+        [['', 'All kinds'], ['real', 'Real'], ['pretend', 'Pretend'], ['unit', 'Unit']].map(([v, l]) => el('option', { value: v, selected: logKind === v }, l))),
+      el('select', { 'aria-label': 'Filter by result', value: logRes, onchange: e => { logRes = e.target.value; render(); } },
+        [['', 'All results'], ['pass', 'Pass'], ['fail', 'Fail']].map(([v, l]) => el('option', { value: v, selected: logRes === v }, l))),
+      el('span.muted', { style: 'font-size:12px;margin-left:auto' }, `${filtered.length} run${filtered.length === 1 ? '' : 's'}`)),
+    el('div.log-grid', null, el('div.card.list.log-list', null, runRows), detail));
+}
 function settingsView() {
   const s = S();
   const group = (name, ...rows) => [el('div.group', { style: 'margin-bottom:-10px' }, name), el('div.card.list', null, rows)];
@@ -628,7 +789,7 @@ function settingsView() {
 function header() {
   if (step !== null) return paint($('head'), ['none'], () => []);
   const i = view.v === 'item' && item();
-  const names = { home: 'New', can: 'What it can do', memory: 'Memory', settings: 'Settings', job: now().words || 'Working' };
+  const names = { home: 'New', can: 'What it can do', memory: 'Memory', logs: 'Logs', settings: 'Settings', job: now().words || 'Working' };
   const cur = i ? titleOf(i) : view.v === 'page' ? PAGES[view.p] : names[view.v] || 'New';
   paint($('head'), ['head', cur, !!i], () => el('header', null, icon('logo', 16), el('span.crumb', null, 'Adaskive'), el('span.muted', null, '/'), el('span.cur.cut.grow', null, cur),
     i && iconButton('panel', 'Steps', () => { stepsOpen = !stepsVisible(); render(); })));
@@ -689,9 +850,11 @@ function body() {
   paint($('pfoot'), ['none'], () => []);
   const i = view.v === 'item' ? item() : null;
   if (view.v === 'memory') phrases();
+  if (view.v === 'logs') { if (!logTick) { logTick = Date.now(); loadLogs(); } } else { logTick = 0; }
   const [sig, build] = {
     can: [[], canView],
     memory: [[phVersion, S(), st.learned], memoryView],
+    logs: [[logRuns.length, logRuns[0]?.id, logRuns[0]?.result, logRuns[0]?.ok, logRuns[0]?.secs, logSel, logEvents.length, logQ, logKind, logRes, logShowFetches, logShowRaw, st.version], logsView],
     settings: [[S(), st.login, st.agyState, st.key, st.ax, st.mic, !list.length, nameEdit], settingsView],
     job: [[now().state, now().words, now().text], jobView],
     item: [[i, i && canUndo(i), undone], itemView],
@@ -802,6 +965,11 @@ window.show = function (m) {
   if (m.note) note(m.note);
   if (m.undone) { const key = undoFor || (view.v === 'item' ? view.key : ''); undone = { key, text: m.undone }; if (!key) note(m.undone); ask(); }
   if (m.usage) usage = m.usage;
+  if (Array.isArray(m.logs)) {
+    logRuns = m.logs;
+    if (view.v === 'logs' && !logSel && logRuns.length) selectLog(logRuns[0].id);
+  }
+  if (m.logRun && m.logRun.id === logSel) logEvents = m.logRun.events || [];
   if (m.changed) ask();
   if (m.go && step === null) {
     if (dialog || sheet) closeOverlay();
@@ -822,6 +990,7 @@ setInterval(() => {
   if (waiting) ask();
 }, 1500);
 setInterval(() => { if (sheet && !document.hidden) ask(); }, 5000);
+setInterval(() => { if (st && !document.hidden && step === null && view.v === 'logs') { loadLogs(); if (logSel) post({ do: 'log_run', id: logSel }); } }, 2000);
 setInterval(() => { if (st && !document.hidden && step === null) render(); }, 30000);
 addEventListener('resize', render);
 

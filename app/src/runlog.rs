@@ -59,6 +59,35 @@ pub fn end(result: &str, ok: bool, more: Value) {
 }
 /// Everything, by the app's own "Clear" or by --clear-log. The page itself stays.
 pub fn clear() { if let Some(d) = dir().filter(|d| d.is_dir()) { alone(&d, || { let _ = std::fs::remove_dir_all(d.join("runs")); let _ = std::fs::write(d.join("index.js"), ""); }); } }
+fn valid_id(id: &str) -> bool { !id.is_empty() && id.len() < 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) }
+fn parse_js(text: &str, prefix: char) -> Vec<Value> {
+    let head = format!("{prefix}(");
+    text.lines().filter_map(|l| l.trim().strip_prefix(&head)?.strip_suffix(");")).filter_map(|s| serde_json::from_str::<Value>(s).ok()).collect()
+}
+/// Reads merged run summaries (newest first) for the in-app Logs view.
+pub fn list_runs() -> Vec<Value> {
+    let Some(d) = dir() else { return vec![] };
+    let Ok(text) = std::fs::read_to_string(d.join("index.js")) else { return vec![] };
+    let mut map: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for v in parse_js(&text, 'R') {
+        let Some(id) = v["id"].as_str().map(String::from) else { continue };
+        let entry = map.entry(id).or_insert_with(|| json!({}));
+        if let (Some(dst), Some(src)) = (entry.as_object_mut(), v.as_object()) {
+            for (k, val) in src { dst.insert(k.clone(), val.clone()); }
+        }
+    }
+    let mut out: Vec<Value> = map.into_values().collect();
+    out.sort_by_key(|v| std::cmp::Reverse(v["at"].as_u64().unwrap_or(0)));
+    out.truncate(100);
+    out
+}
+/// Reads structured events for one run for the in-app Logs view.
+pub fn read_run(id: &str) -> Vec<Value> {
+    if !valid_id(id) { return vec![] }
+    let Some(d) = dir() else { return vec![] };
+    let Ok(text) = std::fs::read_to_string(d.join("runs").join(id).join("run.js")) else { return vec![] };
+    parse_js(&text, 'E')
+}
 
 #[cfg(test)]
 mod tests { use super::*;
@@ -72,5 +101,12 @@ mod tests { use super::*;
     #[test] fn it_does_not_grow_for_ever() {
         let d = own("c"); for i in 0..6 { let mut r = start(d.clone(), format!("{i}"), "x", "unit").unwrap(); r.write("line", json!({"what": "y"})); std::thread::sleep(std::time::Duration::from_millis(15)); } prune(&d, 3, ALL); assert_eq!(std::fs::read_dir(d.join("runs")).unwrap().count(), 3); let i = std::fs::read_to_string(d.join("index.js")).unwrap(); assert_eq!(i.lines().count(), 3); assert!(i.contains("\"id\":\"5\"") && !i.contains("\"id\":\"0\""));
         let mut r = start(d.clone(), "big".into(), "x", "unit").unwrap(); for _ in 0..30 { r.write("page", json!({"text": "z".repeat(100_000)})) } let n = std::fs::metadata(d.join("runs/big/run.js")).unwrap().len(); assert!(n < ONE as u64 + 100_000); assert!(std::fs::read_to_string(d.join("runs/big/run.js")).unwrap().contains("too long")); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn parses_runs_and_blocks_traversal() {
+        assert!(valid_id("123-abc_9") && !valid_id("../secret") && !valid_id("") && !valid_id("a/b"));
+        let rows = parse_js("R({\"id\":\"1\",\"version\":\"10.10.1\"});\nR({\"id\":\"1\",\"ok\":true});\n", 'R');
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["version"], "10.10.1");
+        assert_eq!(rows[1]["ok"], true);
     }
 }
