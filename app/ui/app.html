@@ -11,7 +11,7 @@
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;overflow:hidden}
 body{background:var(--window);color:var(--text);font:400 13px/1.55 "DM Sans",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-user-select:none;user-select:none;-webkit-font-smoothing:antialiased;cursor:default}
-button,input{font:inherit;color:inherit;line-height:inherit}
+button,input,select{font:inherit;color:inherit;line-height:inherit}
 button{border:0;background:none;cursor:pointer;text-align:left}
 button:disabled{opacity:.4;cursor:default}
 :focus-visible{outline:2px solid var(--link);outline-offset:1px}
@@ -121,7 +121,8 @@ h3{font-size:17px;line-height:26px;font-weight:700;overflow-wrap:anywhere}
 .apps label{display:block;font-size:12px;font-weight:500;margin-bottom:3px}
 .sel{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;background:var(--raised);border:1px solid transparent}
 .sel:hover{filter:brightness(1.08)}.sel:focus-within{border-color:var(--link)}
-.sel input{flex:1;min-width:0;border:0;outline:0;background:none}
+.sel input,.sel select{flex:1;min-width:0;border:0;outline:0;background:none}
+.sel select{background:var(--raised);color:var(--text);cursor:pointer}
 .sel input::-webkit-calendar-picker-indicator{display:none!important}
 .sel svg{pointer-events:none}
 .mono{width:18px;height:18px;border-radius:4px;background:var(--selected);font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
@@ -517,7 +518,7 @@ function screenAgy() {
         ok ? el('span.ok', { style: 'font-size:12.5px;font-weight:500' }, 'Connected')
           : checking ? el('span.row.muted', null, icon('spin', 13, 'spin'), 'Checking…')
           : action('Check', 'second', () => { st.agyState = 'checking'; post({ do: 'agy' }); render(); }, { 'aria-label': 'Check agy' }))),
-    el('p.hint', null, 'Without it, big jobs are searched one by one in your browser.'));
+    el('p.hint', null, 'Without it, big jobs are searched one by one in your browser. Optional OpenCode can be set up in Settings.'));
 }
 function phrases() {
   const src = S().phrases || '';
@@ -784,6 +785,14 @@ function settingsView() {
     : action(s.name || 'Add', 'second', () => { nameEdit = true; render(); $('pane').querySelector('.name-input').focus(); }, { f: 'namepill', 'aria-label': 'Change your name', style: 'max-width:200px;overflow:hidden' });
   const access = allowed() ? 'Both allowed' : !st.ax && st.mic !== 'yes' ? 'Both still off' : !st.ax ? 'Accessibility is off' : 'Microphone is off';
   const agy = st.agyState;
+  const opencodeSub = () => {
+    if (st.opencodeAvailable === false || st.opencodeState === 'missing') return 'Not installed on this Mac';
+    if (st.opencodeState === 'checking') return 'Checking models…';
+    if (st.opencodeState === 'error') return 'Could not list models';
+    const n = (st.opencodeModels || []).length;
+    if (s.opencode === 'on') return n ? `Enabled · ${n} models available` : 'Enabled · Text/JSON backend';
+    return n ? `Off · ${n} models found` : 'Off · Optional text/JSON backend';
+  };
   return el('div.col.page', null, heading('Settings', 'Changes are saved as you make them.', 1),
     group('General',
       row('Your name', 'Used to greet you and sign drafts', name),
@@ -793,9 +802,29 @@ function settingsView() {
       row('Listen with my earbuds', 'Off: uses the Mac’s microphone, starts faster and music stays clear', toggle('Listen with my earbuds', s.mic === 'earbuds', on => set({ mic: on ? 'earbuds' : '' }))),
       row('Usual apps and phrases', 'Which apps to open, and your own short phrases', action('Change', 'second', () => openPage(3)))),
     group('Connections',
-      row('Gemini key', st.key ? 'Saved in your Keychain' : 'No key yet', action(st.key ? 'Replace' : 'Add', 'second', () => openPage(1))),
+      row('Gemini key', st.key ? 'Saved in your Keychain · Voice (Gemini 4 Live) always uses this' : 'No key yet · Required for voice (Gemini 4 Live)', action(st.key ? 'Replace' : 'Add', 'second', () => openPage(1))),
       row('agy', agy === 'ok' ? 'Signed in with Google' : agy === 'missing' ? 'Not on this Mac' : agy === 'signin' ? 'Not signed in' : agy === 'checking' ? 'Checking…' : 'Not checked yet',
-        agy === 'ok' ? action('Sign out', 'second', askSignOut) : action('Set up', 'second', () => openPage(2)))),
+        agy === 'ok' ? action('Sign out', 'second', askSignOut) : action('Set up', 'second', () => openPage(2))),
+      row('OpenCode', opencodeSub(), el('div.row', null,
+        action(st.opencodeState === 'checking' ? 'Checking…' : (st.opencodeModels || []).length ? 'Refresh' : 'Check', 'second', () => { st.opencodeState = 'checking'; post({ do: 'opencode' }); render(); }, { disabled: st.opencodeState === 'checking' || st.opencodeAvailable === false, f: 'opencode-check' }),
+        toggle('Enable OpenCode', s.opencode === 'on', on => set({ opencode: on ? 'on' : 'off' })))),
+      row('OpenCode model', 'provider/model (leave empty for OpenCode default)', el('div.sel', { style: 'width:260px' },
+        el('input', { f: 'opencode-model', list: 'opencode-models', autocomplete: 'off', spellcheck: 'false', placeholder: 'e.g. opencode/deepseek-v4.1-flash-free', value: s.opencode_model || '',
+          onchange: e => {
+            const v = e.target.value.trim();
+            if (v && (!/^[A-Za-z0-9._:/-]+$/.test(v) || v.startsWith('-') || v.includes('..') || !v.includes('/') || v.startsWith('/') || v.endsWith('/'))) {
+              note('Use provider/model format'); e.target.value = s.opencode_model || ''; return;
+            }
+            set({ opencode_model: v });
+          } }),
+        el('datalist', { id: 'opencode-models' }, (st.opencodeModels || []).map(m => el('option', { value: m }))))),
+      row('Helper / Brain backend', s.opencode === 'on' ? 'Hard goals & big questions (JSON contract)' : 'Turn on OpenCode above to use it', el('div.sel', { style: 'width:210px' },
+        el('select', { f: 'helper-backend', 'aria-label': 'Helper / Brain backend', value: s.helper_backend || 'agy', onchange: e => set({ helper_backend: e.target.value }) },
+          [['agy', 'agy (default)'], ['opencode', 'OpenCode'], ['auto', 'Auto (agy → OpenCode)']].map(([v, l]) => el('option', { value: v, selected: (s.helper_backend || 'agy') === v }, l))))),
+      row('Text / Reader backend', s.opencode === 'on' ? 'Page reading & JSON verdicts (text only)' : 'Turn on OpenCode above to use it', el('div.sel', { style: 'width:210px' },
+        el('select', { f: 'reader-backend', 'aria-label': 'Text / Reader backend', value: s.reader_backend || 'gemini', onchange: e => set({ reader_backend: e.target.value }) },
+          [['gemini', 'Gemini (default)'], ['opencode', 'OpenCode'], ['auto', 'Auto (Gemini ↔ OpenCode)']].map(([v, l]) => el('option', { value: v, selected: (s.reader_backend || 'gemini') === v }, l))))),
+      el('div.line', null, el('small.muted', null, 'Gemini 4 Live remains the audio/voice WebSocket backend. OpenCode is used only for text and JSON calls (never --auto).'))),
     group('Access', row('Microphone and Accessibility', access, action('Open System Settings', 'second', () => post({ do: st.ax && st.mic !== 'yes' ? 'mic' : 'ax' })))),
     group('This app',
       row('Clear history', 'Removes all jobs and answers from this Mac', action('Clear history', 'danger', askClear, { disabled: !list.length })),
@@ -872,7 +901,7 @@ function body() {
     can: [[], canView],
     memory: [[phVersion, S(), st.learned], memoryView],
     logs: [[logRuns.length, logRuns[0]?.id, logRuns[0]?.result, logRuns[0]?.ok, logRuns[0]?.secs, logSel, logEvents.length, logQ, logKind, logRes, logShowFetches, logShowRaw, st.version], logsView],
-    settings: [[S(), st.login, st.agyState, st.key, st.ax, st.mic, !list.length, nameEdit], settingsView],
+    settings: [[S(), st.login, st.agyState, st.opencodeState, st.opencodeAvailable, (st.opencodeModels || []).length, st.key, st.ax, st.mic, !list.length, nameEdit], settingsView],
     job: [[now().state, now().words, now().text], jobView],
     item: [[i, i && canUndo(i), undone], itemView],
     home: [[S().name], emptyHome],
@@ -978,6 +1007,7 @@ window.show = function (m) {
     if (m.key === 'ok') { st.key = true; const i = $('pane').querySelector('[data-f="key"]'); if (i) i.value = ''; }
   }
   if ('agy' in m && typeof m.agy === 'string') st.agyState = m.agy;
+  if ('opencode' in m && typeof m.opencode === 'string') st.opencodeState = m.opencode;
   if ('saved' in m) note(m.saved ? 'Saved' : 'Could not save');
   if (m.note) note(m.note);
   if (m.undone) { const key = undoFor || (view.v === 'item' ? view.key : ''); undone = { key, text: m.undone }; if (!key) note(m.undone); ask(); }

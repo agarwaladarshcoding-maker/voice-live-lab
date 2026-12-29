@@ -20,6 +20,17 @@ pub fn ready() -> bool { crate::key::get().is_some() && set_up(&load()) }
 pub fn set_up(v: &Value) -> bool { v["setup"] == "done" || v["agy"] == true }
 /// agy gets the words and the screen only when the user has connected it, not just because it is on the Mac.
 pub fn helper() -> bool { load()["agy"] == true }
+/// Optional OpenCode backend toggle (`"on"` to enable; Gemini 4 Live always handles voice/audio).
+pub fn opencode_in(v: &Value) -> bool { v["opencode"] == "on" }
+pub fn opencode_model_in(v: &Value) -> Option<String> { v["opencode_model"].as_str().map(str::trim).filter(|m| crate::opencode::valid_model(m)).map(String::from) }
+pub fn helper_backend_in(v: &Value) -> &'static str { match v["helper_backend"].as_str() { Some("opencode") => "opencode", Some("auto") => "auto", _ => "agy" } }
+pub fn reader_backend_in(v: &Value) -> &'static str { match v["reader_backend"].as_str() { Some("opencode") => "opencode", Some("auto") => "auto", _ => "gemini" } }
+/// Effective helper/reader backends: falls back to default when OpenCode is switched off.
+pub fn active_helper_backend_in(v: &Value) -> &'static str { if opencode_in(v) { helper_backend_in(v) } else { "agy" } }
+pub fn active_reader_backend_in(v: &Value) -> &'static str { if opencode_in(v) { reader_backend_in(v) } else { "gemini" } }
+pub fn opencode_model() -> Option<String> { opencode_model_in(&load()) }
+pub fn active_helper_backend() -> &'static str { active_helper_backend_in(&load()) }
+pub fn active_reader_backend() -> &'static str { active_reader_backend_in(&load()) }
 /// "Pause music while I talk" is on unless the user has switched it off.
 pub fn quiet() -> bool { load()["quiet"] != "off" }
 /// The rows for the window: key, label, hint.
@@ -57,5 +68,24 @@ mod tests { use super::*;
         assert_eq!(prompt(&Value::Null), ""); let p = prompt(&json!({"browser": "Safari", "mail": " ", "phrases": "morning = open mail\n\n"}));
         assert!(p.contains("any website: Safari") && !p.contains("for mail") && p.contains("morning = open mail")); assert!(!p.contains("own name")); assert!(prompt(&json!({"name": " Asha\nRao "})).contains("own name is Asha Rao:"));
         assert!(set_up(&json!({"agy": true})) && set_up(&json!({"setup": "done"})) && !set_up(&json!({"agy": false})) && !set_up(&Value::Null));
+    }
+    #[test] fn opencode_settings_default_and_gate_on_toggle() {
+        let off = json!({"helper_backend": "opencode", "reader_backend": "auto", "opencode_model": "opencode/big-pickle"});
+        assert!(!opencode_in(&off));
+        assert_eq!(helper_backend_in(&off), "opencode");
+        assert_eq!(reader_backend_in(&off), "auto");
+        assert_eq!(active_helper_backend_in(&off), "agy");
+        assert_eq!(active_reader_backend_in(&off), "gemini");
+
+        let on = json!({"opencode": "on", "helper_backend": "auto", "reader_backend": "opencode", "opencode_model": "opencode/deepseek-v4.1-flash-free"});
+        assert!(opencode_in(&on));
+        assert_eq!(active_helper_backend_in(&on), "auto");
+        assert_eq!(active_reader_backend_in(&on), "opencode");
+        assert_eq!(opencode_model_in(&on).as_deref(), Some("opencode/deepseek-v4.1-flash-free"));
+
+        let bad = json!({"opencode": "on", "helper_backend": "evil", "reader_backend": "shell", "opencode_model": "--auto"});
+        assert_eq!(active_helper_backend_in(&bad), "agy");
+        assert_eq!(active_reader_backend_in(&bad), "gemini");
+        assert_eq!(opencode_model_in(&bad), None);
     }
 }

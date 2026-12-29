@@ -22,8 +22,62 @@ fn ask(body: Value, secs: u32) -> Result<String, String> { ask_from(0, body, sec
 fn ask_from(hint: usize, body: Value, secs: u32) -> (Result<String, String>, WorkerMeta) {
     ask_from_cancel(hint, body, secs, None)
 }
-fn ask_from_cancel(hint: usize, body: Value, secs: u32, cancel: Option<&std::sync::atomic::AtomicBool>) -> (Result<String, String>, WorkerMeta) {
-    let t = std::time::Instant::now(); let mut last = Err("the free limit is reached".to_string());
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route { GeminiOnly, OpenCodeThenGemini, GeminiThenOpenCode }
+
+/// Extracts a plain text prompt (plus JSON schema instructions when requested) for text-only backends like OpenCode.
+/// Returns `None` for Gemini-specific tools (`url_context`), video (`file_data`), or image (`inline_data`) requests.
+fn text_prompt(body: &Value) -> Option<String> {
+    if body["tools"].as_array().is_some_and(|a| !a.is_empty()) { return None }
+    let mut parts = Vec::new();
+    for c in body["contents"].as_array()? {
+        for p in c["parts"].as_array()? {
+            if !p["file_data"].is_null() || !p["inline_data"].is_null() { return None }
+            if let Some(t) = p["text"].as_str() { parts.push(t) }
+        }
+    }
+    let mut out = parts.join("\n\n").trim().to_string();
+    if out.is_empty() { return None }
+    if body["generationConfig"]["responseMimeType"].as_str() == Some("application/json") {
+        if let Some(schema) = body["generationConfig"].get("responseSchema").filter(|v| !v.is_null()) {
+            out.push_str("\n\nRespond with ONLY valid JSON matching this schema (no markdown fences, no prose):\n");
+            out.push_str(&schema.to_string());
+        } else {
+            out.push_str("\n\nRespond with ONLY valid JSON (no markdown fences, no prose).");
+        }
+    }
+    Some(out)
+}
+
+fn route_order(backend: &str, text_only: bool, primary_gemini_cooldown: bool) -> Route {
+    if !text_only { return Route::GeminiOnly }
+    match backend {
+        "opencode" => Route::OpenCodeThenGemini,
+        "auto" if primary_gemini_cooldown => Route::OpenCodeThenGemini,
+        "auto" => Route::GeminiThenOpenCode,
+        _ => Route::GeminiOnly,
+    }
+}
+
+fn primary_gemini_cooldown(now: std::time::Instant) -> bool {
+    let spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
+    spent[..MODELS.len() - 1].iter().all(|u| u.is_some_and(|end| end > now))
+}
+
+fn ask_with(
+    hint: usize,
+    body: &Value,
+    secs: u32,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    backend: &str,
+    oc_model: Option<&str>,
+    cooldown_now: bool,
+    mut try_gemini: impl FnMut(&str, &Value, u32) -> Result<Value, String>,
+    mut try_opencode: impl FnMut(&str, Option<&str>, u64, Option<&std::sync::atomic::AtomicBool>) -> Result<String, String>,
+    mut notify: impl FnMut(String),
+) -> (Result<String, String>, WorkerMeta) {
+    let t = std::time::Instant::now();
+    let mut last = Err("the free limit is reached".to_string());
     let mut meta = WorkerMeta::default();
     if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
         meta.model = "cancelled".into();
@@ -31,7 +85,33 @@ fn ask_from_cancel(hint: usize, body: Value, secs: u32, cancel: Option<&std::syn
         meta.latency_ms = t.elapsed().as_millis();
         return (Err("cancelled".into()), meta);
     }
-    if crate::hidden::on() && std::env::var_os("ADA_NO_READER").is_some() { meta.model = "disabled".into(); meta.latency_ms = t.elapsed().as_millis(); return (last, meta) }
+    let prompt = text_prompt(body);
+    let route = route_order(backend, prompt.is_some(), cooldown_now);
+    let oc_label = match oc_model { Some(m) if !m.is_empty() => format!("opencode:{m}"), _ => "opencode".into() };
+
+    let run_oc = |prompt: &str, meta: &mut WorkerMeta, notify: &mut dyn FnMut(String), fallback_note: Option<&str>, limit_secs: u64, try_oc: &mut dyn FnMut(&str, Option<&str>, u64, Option<&std::sync::atomic::AtomicBool>) -> Result<String, String>| -> Result<String, String> {
+        if let Some(msg) = fallback_note { notify(msg.into()); }
+        meta.trail.push(oc_label.clone());
+        meta.model = oc_label.clone();
+        try_oc(prompt, oc_model, limit_secs, cancel)
+    };
+
+    if route == Route::OpenCodeThenGemini {
+        let left = secs.saturating_sub(t.elapsed().as_secs() as u32);
+        if left >= 2 {
+            let note = (backend == "auto" && cooldown_now).then_some("OpenCode reader");
+            let oc_secs = left.min((secs / 2).max(6)) as u64;
+            match run_oc(prompt.as_deref().unwrap_or(""), &mut meta, &mut notify, note, oc_secs, &mut try_opencode) {
+                Ok(ans) => { meta.latency_ms = t.elapsed().as_millis(); return (Ok(ans), meta); }
+                Err(e) => {
+                    if e == "cancelled" { meta.latency_ms = t.elapsed().as_millis(); return (Err(e), meta); }
+                    last = Err(e);
+                    notify("Gemini backup".into());
+                }
+            }
+        }
+    }
+
     for offset in 0..MODELS.len() {
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
             meta.trail.push("cancelled".into());
@@ -45,12 +125,53 @@ fn ask_from_cancel(hint: usize, body: Value, secs: u32, cancel: Option<&std::syn
         if SPENT.lock().unwrap_or_else(|e| e.into_inner())[i].is_some_and(|u| u > t) { meta.trail.push(format!("{m}:cooldown")); continue }
         let left = secs.saturating_sub(t.elapsed().as_secs() as u32); if left < 2 { break }
         meta.trail.push(m.into()); meta.model = m.into();
-        if offset > 0 && !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback(format!("Backup {m}"))); }
-        let v = match one(m, &body, if offset + 1 < MODELS.len() { left.min((secs / 2).max(4)) } else { left }) { Ok(v) => v, Err(e) => { last = Err(e); continue } }; last = text(&v);
-        match spent(&v) { Some(s) => { eprintln!("  {m} is used up or busy for {s} s; asking the next one"); SPENT.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(std::time::Instant::now() + std::time::Duration::from_secs(s)) } None => { meta.latency_ms = t.elapsed().as_millis(); return (last, meta) } }
+        if offset > 0 { notify(format!("Backup {m}")); }
+        let v = match try_gemini(m, body, if offset + 1 < MODELS.len() { left.min((secs / 2).max(4)) } else { left }) { Ok(v) => v, Err(e) => { last = Err(e); continue } };
+        last = text(&v);
+        match spent(&v) {
+            Some(s) => {
+                eprintln!("  {m} is used up or busy for {s} s; asking the next one");
+                SPENT.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(std::time::Instant::now() + std::time::Duration::from_secs(s));
+            }
+            None => { meta.latency_ms = t.elapsed().as_millis(); return (last, meta) }
+        }
     }
+
+    if route == Route::GeminiThenOpenCode && !cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
+        let left = secs.saturating_sub(t.elapsed().as_secs() as u32);
+        if left >= 2 {
+            if let Some(p) = prompt.as_deref() {
+                match run_oc(p, &mut meta, &mut notify, Some("OpenCode reader"), left as u64, &mut try_opencode) {
+                    Ok(ans) => { meta.latency_ms = t.elapsed().as_millis(); return (Ok(ans), meta); }
+                    Err(e) => { last = Err(e); }
+                }
+            }
+        }
+    }
+
     meta.latency_ms = t.elapsed().as_millis();
     (last, meta)
+}
+
+fn ask_from_cancel(hint: usize, body: Value, secs: u32, cancel: Option<&std::sync::atomic::AtomicBool>) -> (Result<String, String>, WorkerMeta) {
+    if crate::hidden::on() && std::env::var_os("ADA_NO_READER").is_some() {
+        return (Err("the free limit is reached".into()), WorkerMeta { model: "disabled".into(), trail: vec![], latency_ms: 0 });
+    }
+    let backend = crate::settings::active_reader_backend();
+    let oc_model = crate::settings::opencode_model();
+    let cd = primary_gemini_cooldown(std::time::Instant::now());
+    ask_with(
+        hint,
+        &body,
+        secs,
+        cancel,
+        backend,
+        oc_model.as_deref(),
+        cd,
+        one,
+        crate::opencode::ask,
+        |msg| { if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback(msg)); } },
+    )
 }
 fn reader_url(model: &str) -> String {
     if crate::hidden::on() {
@@ -397,5 +518,58 @@ mod tests { use super::*;
         assert_eq!(unknown.confidence, Confidence::Low);
         assert_eq!(unknown.source_index, 0);
         assert!(parse_box_verdict(r#"{"status":"solved""#, 1).is_err());
+    }
+    #[test] fn opencode_reader_routing_and_fallbacks() {
+        let plain_body = json!({"contents": [{"parts": [{"text": "Summarize this."}]}]});
+        let json_body = json!({
+            "contents": [{"parts": [{"text": "Return verdict"}]}],
+            "generationConfig": {"responseMimeType": "application/json", "responseSchema": {"type": "OBJECT"}}
+        });
+        assert_eq!(text_prompt(&plain_body).as_deref(), Some("Summarize this."));
+        assert!(text_prompt(&json_body).unwrap().contains("ONLY valid JSON"));
+        assert!(text_prompt(&json!({"contents": [{"parts": [{"text": "x"}]}], "tools": [{"url_context": {}}]})).is_none());
+        assert!(text_prompt(&json!({"contents": [{"parts": [{"file_data": {"file_uri": "https://youtu.be/x"}}]}]})).is_none());
+        assert!(text_prompt(&json!({"contents": [{"parts": [{"inline_data": {"mime_type": "image/jpeg", "data": "AA"}}]}]})).is_none());
+
+        assert_eq!(route_order("gemini", true, true), Route::GeminiOnly);
+        assert_eq!(route_order("opencode", true, false), Route::OpenCodeThenGemini);
+        assert_eq!(route_order("opencode", false, false), Route::GeminiOnly);
+        assert_eq!(route_order("auto", true, false), Route::GeminiThenOpenCode);
+        assert_eq!(route_order("auto", true, true), Route::OpenCodeThenGemini);
+
+        let ok_gemini = |_: &str, _: &Value, _: u32| Ok(json!({"candidates": [{"content": {"parts": [{"text": "from-gemini"}]}}]}));
+        let err_gemini = |_: &str, _: &Value, _: u32| Err("timeout".to_string());
+
+        // opencode primary succeeds without touching Gemini.
+        let mut g_calls = 0;
+        let mut notes = vec![];
+        let (r, m) = ask_with(0, &plain_body, 12, None, "opencode", Some("opencode/big-pickle"), false, |_, _, _| { g_calls += 1; ok_gemini("", &plain_body, 1) }, |_, _, _, _| Ok("from-oc".into()), |n| notes.push(n));
+        assert_eq!(r.unwrap(), "from-oc");
+        assert_eq!(g_calls, 0);
+        assert_eq!(m.model, "opencode:opencode/big-pickle");
+        assert!(notes.is_empty());
+
+        // opencode primary fails -> falls back to Gemini and emits Fallback notice.
+        let mut notes = vec![];
+        let (r, m) = ask_with(0, &plain_body, 12, None, "opencode", None, false, ok_gemini, |_, _, _, _| Err("boom".into()), |n| notes.push(n));
+        assert_eq!(r.unwrap(), "from-gemini");
+        assert_eq!(notes, vec!["Gemini backup"]);
+        assert_eq!(m.trail[0], "opencode");
+
+        // auto mode with cooldown routes straight to OpenCode and emits Fallback notice.
+        let mut g_calls = 0;
+        let mut notes = vec![];
+        let (r, m) = ask_with(0, &plain_body, 12, None, "auto", None, true, |_, _, _| { g_calls += 1; ok_gemini("", &plain_body, 1) }, |_, _, _, _| Ok("from-oc-cd".into()), |n| notes.push(n));
+        assert_eq!(r.unwrap(), "from-oc-cd");
+        assert_eq!(g_calls, 0);
+        assert_eq!(notes, vec!["OpenCode reader"]);
+        assert_eq!(m.model, "opencode");
+
+        // auto mode without cooldown tries Gemini first; if Gemini fails all pools, falls back to OpenCode.
+        let mut notes = vec![];
+        let (r, m) = ask_with(0, &plain_body, 12, None, "auto", None, false, err_gemini, |_, _, _, _| Ok("from-oc-fb".into()), |n| notes.push(n));
+        assert_eq!(r.unwrap(), "from-oc-fb");
+        assert!(notes.contains(&"OpenCode reader".to_string()));
+        assert_eq!(m.model, "opencode");
     }
 }
