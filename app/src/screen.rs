@@ -2,7 +2,10 @@
 use crate::ffi::*;
 use std::{ptr, sync::atomic::{AtomicI32, Ordering::SeqCst}, time::Instant};
 
-pub struct Item { pub role: String, pub label: String, pub value: String, pub frame: CGRect, pub el: Ax, /** Chosen (a size, a box); greyed out (sold out). */ pub on: bool, pub off: bool }
+pub struct Item { pub role: String, pub label: String, pub value: String, pub frame: CGRect, pub el: Ax, /** Chosen (a size, a box); greyed out (sold out). */ pub on: bool, pub off: bool,
+    /** Where it stands and beside what: only when it has no name, or shares its name with another one. Never part of the name, so that the safety rules see only real names. */ pub near: String }
+impl Item { /// The same element once more, for a second look at it later.
+    pub fn again(&self) -> Item { Item { role: self.role.clone(), label: self.label.clone(), value: self.value.clone(), frame: self.frame, el: Ax(unsafe { CFRetain(self.el.0) }), on: self.on, off: self.off, near: self.near.clone() } } }
 pub struct Ax(pub CFTypeRef);
 impl Drop for Ax { fn drop(&mut self) { unsafe { CFRelease(self.0) } } }
 pub struct Screen { pub pid: i32, pub app: String, pub title: String, pub focused: String, pub items: Vec<Item>, pub cut: bool, pub gap: Option<(usize, usize)>,
@@ -16,6 +19,8 @@ pub struct Screen { pub pid: i32, pub app: String, pub title: String, pub focuse
     pub base: usize }
 
 const MAX_ITEMS: usize = 90;
+/// At most so many things without a name are listed: some pages have hundreds.
+const NAMELESS: usize = 16;
 /// How many are read, so that the end of a long window is known too: the newest message stands there.
 const READ_ITEMS: usize = 300;
 const ATTRS: [&str; 10] = ["AXRole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXSubrole", "AXPlaceholderValue", "AXChildren", "AXEnabled"];
@@ -166,6 +171,34 @@ pub fn options(pid: i32, control: CFTypeRef) -> Vec<(String, Ax, bool)> { unsafe
     out
 }}
 
+/// Says of everything without a name, or with a name that others have too, where it is and what stands beside it.
+fn surroundings(items: &mut [Item], win: CGRect) {
+    let facts: Vec<(String, String, CGRect)> = items.iter().map(|i| (i.role.clone(), i.label.clone(), i.frame)).collect(); let same = |l: &str| facts.iter().filter(|f| f.1 == l && f.0 != "text").count();
+    for i in items.iter_mut() { if i.role == "text" || i.role == "heading" || i.role == "sign" || i.frame.size.width < 1.0 || !i.label.is_empty() && same(&i.label) < 2 || i.role == "field" && !i.label.is_empty() { continue }
+        let beside = facts.iter().filter(|f| f.1.chars().filter(|c| c.is_alphanumeric()).count() > 2 && f.1 != i.label && same(&f.1) < 2).map(|f| (far(&i.frame, &f.2), &f.1)).filter(|x| x.0 < 260.0).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1.chars().take(40).collect::<String>());
+        i.near = format!("{}{}", spot(&i.frame, &win), beside.map_or(String::new(), |b| format!(", beside '{b}'"))) }
+}
+/// How far `b` is from `a`. What stands on the same line or above belongs to a button more than what stands below it.
+fn far(a: &CGRect, b: &CGRect) -> f64 {
+    let gap = |a0: f64, a1: f64, b0: f64, b1: f64| (b0 - a1).max(a0 - b1).max(0.0); let (x, y) = (gap(a.origin.x, a.origin.x + a.size.width, b.origin.x, b.origin.x + b.size.width), gap(a.origin.y, a.origin.y + a.size.height, b.origin.y, b.origin.y + b.size.height));
+    x + y * if b.origin.y > a.origin.y + a.size.height / 2.0 { 3.0 } else { 1.5 }
+}
+fn spot(f: &CGRect, w: &CGRect) -> String {
+    if w.size.width < 1.0 || w.size.height < 1.0 { return "somewhere".into() } let third = |v: f64| if v < 0.34 { 0 } else if v < 0.67 { 1 } else { 2 };
+    let (x, y) = (third((f.origin.x + f.size.width / 2.0 - w.origin.x) / w.size.width), third((f.origin.y + f.size.height / 2.0 - w.origin.y) / w.size.height));
+    if (x, y) == (1, 1) { "middle".into() } else { format!("{} {}", ["top", "middle", "bottom"][y], ["left", "middle", "right"][x]) }
+}
+/// The smallest thing inside a wide row that stands for it: its own link, else the first words in it. A click in the middle of a row often lands on nothing, or on another button.
+pub fn inner(row: &Item) -> Option<CGRect> {
+    fn deep(e: CFTypeRef, n: usize, row: &str, links: bool) -> Option<CGRect> { if n > 6 { return None }
+        for k in elements(e, "AXChildren").iter().take(30) { let role = string_of(k.0, "AXRole").unwrap_or_default();
+            if matches!(role.as_str(), "AXButton" | "AXCheckBox" | "AXMenuButton" | "AXPopUpButton" | "AXSwitch" | "AXTextField" | "AXTextArea" | "AXDisclosureTriangle") || role == "AXLink" && !links { continue } // these do something of their own
+            if role == if links { "AXLink" } else { "AXStaticText" } { let l = if links { name(k.0) } else { string_of(k.0, "AXValue").unwrap_or_default() }; let l = clean(&l, 90); if l.chars().count() > 1 && row.contains(l.trim_end_matches('…')) { if let Some(f) = frame(k.0) { return Some(f) } } }
+            if let Some(f) = deep(k.0, n + 1, row, links) { return Some(f) } }
+        None }
+    let r = frame(row.el.0)?; let f = deep(row.el.0, 0, &row.label, true).or_else(|| deep(row.el.0, 0, &row.label, false))?; overlaps(&f, &r).then_some(f)
+}
+
 /// Would a real event at `p` land in the app `pid`: in its front window, or in a menu or pop-up of it?
 pub fn reachable(pid: i32, p: CGPoint) -> bool { unsafe {
     let info = CGWindowListCopyWindowInfo(1 | 16, 0); if info.is_null() { return false }
@@ -237,14 +270,17 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
             let value = if secret { "(hidden)".into() } else if matches!(kind, "field") { clean(&raw, 200) } else if role == "AXPopUpButton" { clean(&raw, 60) } else { String::new() };
             let v = at(3); let on = matches!(kind, "tab" | "checkbox") && !v.is_null() && (CFEqual(v, kCFBooleanTrue) != 0 || CFGetTypeID(v) == CFNumberGetTypeID() && { let mut n = 0i64; CFNumberGetValue(v, 4, &mut n as *mut _ as _); n == 1 });
             let off = matches!(kind, "button" | "tab" | "checkbox" | "menu item"); let off = off && { let v = at(9); !v.is_null() && CFGetTypeID(v) == CFGetTypeID(kCFBooleanTrue) && CFEqual(v, kCFBooleanTrue) == 0 };
+            if label.is_empty() && matches!(kind, "button" | "link" | "checkbox" | "tab") { label = string_of(e.0, "AXHelp").unwrap_or_default() } // the words that come up under the pointer
+            // A button that is only a picture is listed too, unless a named thing around it already stands for it.
+            let bare = !covered && matches!(kind, "button" | "link" | "checkbox" | "tab") && f.size.width >= 10.0 && f.size.height >= 10.0 && f.size.width <= 400.0 && f.size.height <= 200.0 && items.iter().filter(|i| i.label.is_empty() && i.role != "field").count() < NAMELESS;
             let label = clean(&label, 90);
             let is_focus = focused_el.as_ref().is_some_and(|x| CFEqual(x.0, e.0) != 0);
             let twin = kind == "link" && items.last().is_some_and(|p: &Item| p.role == "link" && p.label == label);
-            if twin { child_covered = true } else if !label.is_empty() || kind == "field" {
+            if twin { child_covered = true } else if !label.is_empty() || kind == "field" || bare {
                 child_covered = matches!(kind, "row" | "menu item" | "link" | "button" | "heading") || covered;
                 if web.is_some() && (busy.is_none()) && matches!(kind, "text" | "heading" | "button") && crate::shop::loading(&label) { busy = Some((format!("“{label}” to go away"), 20000)) }
                 if !url.is_empty() && web.is_none() && kind == "button" && matches!(label.as_str(), "Stop" | "Stop loading this page" | "Stop loading") { busy = Some(("the page to load".into(), 20000)) } // the reload button of the browser while it loads
-                items.push(Item { role: kind.into(), label, value, frame: f, el: Ax(CFRetain(e.0)), on, off });
+                items.push(Item { role: kind.into(), label, value, frame: f, el: Ax(CFRetain(e.0)), on, off, near: String::new() });
                 if is_focus { focused = format!("{} \"{}\"", kind, items.last().map_or("", |i| i.label.as_str())) }
             }
         }
@@ -255,6 +291,7 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
     }
     for n in names { CFRelease(n) } CFRelease(attrs);
     let (o, p) = shares(items.len(), page_items.len()); cut |= o < items.len() || p < page_items.len(); items.truncate(o); let n = page_items.len(); let (head, tail) = ends(n, p); let mid = controls(page_items.iter().map(|i| (i.role.as_str(), i.label.as_str())), head, n - tail); let gap = (n > head + tail + mid.len()).then(|| (items.len() + head, n - head - tail - mid.len())); items.extend(page_items.into_iter().enumerate().filter(|(i, _)| *i < head || *i >= n - tail || mid.contains(i)).map(|x| x.1));
+    surroundings(&mut items, bounds.unwrap_or_default());
     let within = |w: &CGRect, i: &Item| { let (x, y) = (i.frame.origin.x + i.frame.size.width / 2.0, i.frame.origin.y + i.frame.size.height / 2.0); x > w.origin.x && x < w.origin.x + w.size.width && y > w.origin.y && y < w.origin.y + w.size.height }; let inside = |w: &CGRect| items.iter().filter(|i| within(w, i)).count();
     let thin = !cut && !url.is_empty() && web.as_ref().is_some_and(|w| { let p: Vec<&Item> = items.iter().filter(|i| within(w, i)).collect(); p.len() < 15 && !p.iter().any(|i| i.role == "heading" || i.role == "text" && i.label.chars().count() > 24) });
     let blank = items.is_empty() || !cut && !url.is_empty() && web.as_ref().is_none_or(|w| inside(w) == 0);
@@ -352,7 +389,7 @@ impl Screen {
         if self.blank && !self.url.is_empty() { s += " THE PAGE IS BLANK." }
         for (i, x) in self.items.iter().enumerate() {
             if let Some((_, n)) = self.gap.filter(|g| g.0 == i) { s += &format!("\n(… {n} more texts stand between here and the last part, not shown, only the buttons among them; look_up with where = this window reads all the text …)") }
-            s += &format!("\n{} {} \"{}\"", base + i + 1, x.role, x.label);
+            s += &format!("\n{} {} \"{}\"", base + i + 1, x.role, x.label); if !x.near.is_empty() { s += &format!(" ({}{})", if x.label.is_empty() { "no name; " } else { "" }, x.near) }
             if x.on { s += " (selected)" } if x.off { s += " (not available)" }
             if x.role == "field" || !x.value.is_empty() { s += &format!(" value=\"{}\"", x.value) }
             if x.role == "button" && !x.value.is_empty() { s += " (a drop-down: do = select, text = the option you want)" }
@@ -367,6 +404,13 @@ impl Screen {
 mod tests { use super::*;
     #[test] fn addresses_lose_their_private_part() { assert_eq!(page("https://a.com/x?token=1#y"), "https://a.com/x"); assert_eq!(page("file:///Users/me"), "") }
     #[test] fn an_old_page_under_a_new_address() { assert!(elsewhere("https://a.com/list?x=1", "https://a.com/p/7")); assert!(!elsewhere("https://www.a.com/p/", "https://a.com/p")); assert!(!elsewhere("", "https://a.com")) }
+    #[test] fn things_with_the_same_name_or_none_say_where_they_are() {
+        let at = |role: &str, label: &str, x: f64, y: f64| Item { role: role.into(), label: label.into(), value: String::new(), frame: CGRect { origin: CGPoint { x, y }, size: CGSize { width: 80.0, height: 20.0 } }, el: Ax(cfstr("x")), on: false, off: false, near: String::new() };
+        let mut l = vec![at("heading", "Red shoe", 0.0, 100.0), at("button", "Details", 0.0, 130.0), at("heading", "Blue shoe", 0.0, 160.0), at("button", "Details", 0.0, 190.0), at("button", "", 900.0, 10.0), at("text", "Settings", 780.0, 10.0), at("button", "Help", 0.0, 700.0)];
+        surroundings(&mut l, CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 1000.0, height: 800.0 } });
+        assert_eq!(l[1].near, "top left, beside 'Red shoe'"); assert_eq!(l[3].near, "top left, beside 'Blue shoe'"); assert_eq!(l[4].near, "top right, beside 'Settings'"); assert_eq!(l[6].near, "");
+        let s = Screen { items: l, ..Screen::none() }; let r = s.render(); assert!(r.contains("5 button \"\" (no name; top right, beside 'Settings')"), "{r}"); assert!(r.contains("7 button \"Help\"\n") || r.ends_with("7 button \"Help\""), "{r}"); assert_eq!(s.items[4].label, "", "the place is never the name");
+    }
     #[test] fn tabs_are_found_by_window_title() { assert!(same_title("Inbox (2) - me - Google Chrome", "Inbox (2) - me")); assert!(!same_title("Inbox - Google Chrome", "YouTube")); assert!(!same_title("Inbox", "")) }
     #[test] fn menu_commands_by_name() { let n = ["File > Export…", "File > Share > Mail", "Edit > Copy", "View > Copy"]; assert_eq!(pick(&n, "file > export"), Ok(0)); assert_eq!(pick(&n, "Mail"), Ok(1)); assert!(pick(&n, "Copy").is_err()); assert!(pick(&n, "Nope").is_err()) }
     #[test] fn a_button_is_never_in_the_gap() {

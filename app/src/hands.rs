@@ -49,6 +49,20 @@ fn place(scr: &Screen, n: &str, slack: f64) -> Result<CGRect, String> {
 }
 /// A real event lands on whatever is there, so another app's window must not cover the spot.
 fn clear(scr: &Screen, p: CGPoint) -> Result<(), String> { if crate::screen::reachable(scr.pid, p) { Ok(()) } else { Err("that spot is not in the front window or one of its menus".into()) } }
+/// May this be pressed a second time by the app itself, when the first press showed nothing? Never what can send, pay, delete, call, sign in or be switched back, and nothing without a name.
+pub fn once(role: &str, label: &str, scr: &Screen) -> bool {
+    !matches!(role, "button" | "link" | "menu item" | "row" | "heading" | "text") || label.trim().is_empty() || send_button(label) || call_button(label) || names_delete(label) || pressing(role, label, scr).is_some() || shop::adds(label) || (shop::vague(label) || shop::signs_in(label)) && (!label.to_lowercase().contains("next") || scr.items.iter().any(|i| i.role == "field")) || shop::one_click_sign_in(label)
+        || words_of(label).iter().any(|w| ["like", "unlike", "follow", "unfollow", "mute", "unmute", "star", "unstar", "pin", "unpin", "pause", "save", "share", "post", "reply", "forward", "submit", "join", "leave", "accept", "decline", "block", "report", "on", "off", "toggle", "increase", "decrease", "undo", "redo", "vote", "upvote", "downvote", "archive", "unarchive", "subscribe", "unsubscribe", "call", "send", "clear", "reset", "turn", "enable", "disable", "book", "reserve"].contains(&w.as_str()))
+}
+/// A page where a button without a name could send, pay, sign in or delete: there it is never pressed on a guess.
+pub fn blind(scr: &Screen) -> bool {
+    shop::checkout(&scr.url, scr.items.iter().map(|i| i.label.as_str())) || scr.items.iter().any(|i| i.role == "field" && (message_box(&i.label) || shop::secret_field(&i.label, &i.value)) || matches!(i.role.as_str(), "button" | "link" | "menu item") && (send_button(&i.label) || call_button(&i.label) || pressing(&i.role, &i.label, scr).is_some() || names_delete(&i.label) && i.label.split_whitespace().count() <= 3))
+}
+/// The app's own second try: a real click of the mouse on the exact spot, only when the thing has not moved since.
+pub fn real(it: &crate::screen::Item, scr: &Screen) -> Result<CGPoint, String> {
+    let f = crate::screen::frame(it.el.0).ok_or(GONE)?; if (f.origin.x - it.frame.origin.x).abs() > 3.0 || (f.origin.y - it.frame.origin.y).abs() > 3.0 { return Err("it has moved".into()) }
+    let p = centre(f); click_at(p, scr)?; Ok(p)
+}
 /// A real click on a point (words found in a picture), only inside the app that was looked at.
 pub fn click_at(p: CGPoint, scr: &Screen) -> Result<(), String> {
     if stopped() { return Err("stopped by the user".into()) } same_app(scr)?; if !crate::hidden::on() { clear(scr, p)? } mouse_click(p); Ok(())
@@ -140,12 +154,12 @@ pub fn run(what: &str, target: &str, text: &str, scr: &Screen) -> Result<(), Str
             }
             // A real click lands on whatever is there now, so only click if the element has not moved or gone.
             let f = crate::screen::frame(it.el.0).ok_or(gone)?; if (f.origin.y - before.origin.y).abs() > 2.0 || (f.origin.y - it.frame.origin.y).abs() > 400.0 { return Err(gone.into()) }
-            mouse_click(CGPoint { x: f.origin.x + f.size.width / 2.0, y: f.origin.y + f.size.height / 2.0 }); Ok(())
+            click_at(centre(if it.role == "row" { crate::screen::inner(it).unwrap_or(f) } else { f }), scr)
         }
         "double click" | "right click" => {
             let it = scr.at(target).ok_or("that number is not on the newest screen; use the newest list")?; same_app(scr)?;
             let f = crate::screen::frame(it.el.0).ok_or("that element is gone; look at the new screen")?; if (f.origin.y - it.frame.origin.y).abs() > 400.0 { return Err("the screen changed; look at the new screen".into()) }
-            other_click(CGPoint { x: f.origin.x + f.size.width / 2.0, y: f.origin.y + f.size.height / 2.0 }, what == "right click"); Ok(())
+            let p = centre(if it.role == "row" { crate::screen::inner(it).unwrap_or(f) } else { f }); if !crate::hidden::on() { clear(scr, p)? } other_click(p, what == "right click"); Ok(())
         }
         "hover" => {
             same_app(scr)?; let p = centre(place(scr, target, 400.0)?);
@@ -310,11 +324,18 @@ pub fn sends(what: &str, target: &str, _text: &str, scr: &Screen) -> Option<Stri
 
 #[cfg(test)]
 mod tests {
+    #[test] fn only_harmless_things_are_pressed_twice() {
+        let s = page("https://x.in/a", &[("button", "Next")]); for (r, l) in [("button", "Next page"), ("link", "Episode 12"), ("button", "Show more"), ("row", "Notes"), ("button", "Play")] { assert!(!once(r, l, &s), "{l}") }
+        for (r, l) in [("button", "Send"), ("button", "Pay now"), ("button", "Place order"), ("button", "Delete"), ("button", "Voice call"), ("button", "Add to basket"), ("button", "Submit"), ("button", "Like"), ("button", "Mute"), ("button", "Sign in"), ("button", ""), ("checkbox", "Agree"), ("tab", "All"), ("menu item", "Pin chat"), ("button", "Turn on"), ("button", "Save")] { assert!(once(r, l, &s), "{l}") }
+    }
+    #[test] fn a_button_without_a_name_is_not_guessed_where_it_could_do_harm() {
+        assert!(!blind(&page("https://x.in/a", &[("button", ""), ("button", "Menu"), ("field", "Search")]))); for i in [("field", "Type a message to Asha"), ("button", "Send"), ("button", "Pay ₹500"), ("button", "Delete"), ("button", "Voice call")] { assert!(blind(&page("https://x.in/a", &[("button", ""), i])), "{i:?}") }
+    }
     #[test] fn nothing_goes_out_unasked() { for t in ["Send Asha hi", "Tell Ravi I am late", "Let Meera know", "Reply yes", "Message Ravi that I am late", "Write a message to Asha", "mute Kabir and email Ravi", "send the last message again", "Leave a note for Ravi", "Say hi to Kittu", "mute the group and text Ravi", "Thank Asha", "Ravi ko bhejo hello"] { assert!(send_wanted(t), "{t}") } for t in ["schedule a voice call with Ravi for tomorrow", "mute Kabir for 1 hour", "Archive the Cousins chat", "star the last message from Meera", "pin his last message about the spare keys", "Delete the newest reply", "Turn on disappearing messages", "Leave the group chat", "Delete the text message", "Archive the spam email", "What does the last message from Ravi say?", "Read the message Asha sent me", "Remind me to call Ravi tomorrow", "Turn off screen sharing", "Postpone the meeting"] { assert!(!send_wanted(t), "{t}") } }
     #[test] fn a_call_is_never_a_guess() { for l in ["Voice call", "Call", "Call Ravi", "Start video call"] { assert!(call_button(l), "{l}") } for l in ["End call", "Schedule call", "Call history", "Recall the message"] { assert!(!call_button(l), "{l}") } assert!(call_wanted("Call Ravi")); assert!(!call_wanted("schedule a voice call with Ravi for tomorrow")); assert!(!call_wanted("open Ravi's chat")) }
     use super::*; use crate::screen::{Ax, Item};
     fn scr(app: &str, role: &str, label: &str) -> Screen { Screen { app: app.into(), items: vec![item(role, label)], ..Screen::none() } }
-    fn item(role: &str, label: &str) -> Item { Item { role: role.into(), label: label.into(), value: String::new(), frame: CGRect::default(), el: Ax(cfstr("x")), on: false, off: false } }
+    fn item(role: &str, label: &str) -> Item { Item { role: role.into(), label: label.into(), value: String::new(), frame: CGRect::default(), el: Ax(cfstr("x")), on: false, off: false, near: String::new() } }
     fn page(url: &str, items: &[(&str, &str)]) -> Screen { Screen { app: "Safari".into(), url: url.into(), items: items.iter().map(|(r, l)| item(r, l)).collect(), ..Screen::none() } }
     /// Whatever the model says about the risk, these always wait for the user's yes.
     #[test] fn nothing_that_binds_goes_without_a_yes() {

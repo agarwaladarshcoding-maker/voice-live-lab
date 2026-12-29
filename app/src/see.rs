@@ -81,6 +81,20 @@ pub fn shot(what: &str) -> Result<Shot, String> {
     Ok(s)
 }
 
+/// A part of a picture, made bigger, so that small things can be told apart. None when the part lies outside of it.
+pub fn zoom(s: &Shot, part: CGRect) -> Option<Shot> {
+    let part = overlap(part, s.area); if part.size.width < 8.0 || part.size.height < 8.0 { return None }
+    let sips = |a: &[String]| std::process::Command::new("/usr/bin/sips").args(a).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let wide = sips(&["-g".into(), "pixelWidth".into(), s.file.clone()])?.split_whitespace().last()?.parse::<f64>().ok()?; let k = wide / s.area.size.width; let px = |v: f64| format!("{}", (v * k).round().max(1.0));
+    static N: AtomicU32 = AtomicU32::new(0); let file = Path::new(&s.file).with_file_name(format!("part{}.jpg", N.fetch_add(1, SeqCst))).to_string_lossy().into_owned();
+    // An offset of 0,0 means "from the middle" to sips, so it is at least one point.
+    sips(&["-c".into(), px(part.size.height), px(part.size.width), "--cropOffset".into(), px(part.origin.y - s.area.origin.y), px(part.origin.x - s.area.origin.x), s.file.clone(), "--out".into(), file.clone()])?;
+    if part.size.width.max(part.size.height) * k < 900.0 { sips(&["-Z".into(), "900".into(), file.clone()])?; }
+    Path::new(&file).is_file().then_some(Shot { file, area: part })
+}
+/// The surroundings of a thing on the screen.
+pub fn around(f: CGRect, by: f64) -> CGRect { rect(f.origin.x - by, f.origin.y - by, f.size.width + 2.0 * by, f.size.height + 2.0 * by) }
+
 /// The first reading by a newly installed app can take half a minute while macOS prepares it, so one picture is read at the start.
 pub fn warm() { std::thread::spawn(|| if let Some(f) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/AppIcon.icns"))).filter(|f| f.is_file()) { let t = std::time::Instant::now(); let _ = read(&Shot { file: f.to_string_lossy().into_owned(), area: rect(0.0, 0.0, 1.0, 1.0) }); eprintln!("reading pictures is ready after {} ms", t.elapsed().as_millis()) }); }
 pub fn read(s: &Shot) -> Result<Vec<Line>, String> {
@@ -286,6 +300,11 @@ mod tests { use super::*;
             let _: () = msg_send![rep, release];
         });
         file
+    }
+    #[test] fn a_part_is_made_bigger_and_keeps_its_place() {
+        let s = Shot { file: draw("zoom", 800, 600, 14.0, &[("Alpha".into(), 40.0, 30.0), ("Omega".into(), 600.0, 500.0)]), area: rect(100.0, 100.0, 400.0, 300.0) };
+        let z = zoom(&s, around(rect(410.0, 350.0, 20.0, 10.0), 40.0)).unwrap(); assert_eq!(z.area, rect(370.0, 310.0, 100.0, 90.0)); let l = read(&z).unwrap(); assert_eq!(l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Omega"]);
+        let f = l[0].frame; assert!((f.origin.x - 400.0).abs() < 4.0 && (f.origin.y - 350.0).abs() < 5.0, "{f:?}"); assert!(zoom(&s, rect(0.0, 0.0, 20.0, 20.0)).is_none());
     }
     #[test] fn words_in_a_picture_are_read() {
         let file = draw("read", 800, 600, 32.0, &[("Settings".into(), 40.0, 30.0), ("Delete account".into(), 500.0, 520.0), ("Continue".into(), 330.0, 280.0)]);

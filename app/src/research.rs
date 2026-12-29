@@ -96,7 +96,6 @@ impl Desk {
     }
     fn reload(&self, tab: &str) { match self { Desk::Window { app, id, .. } => { let _ = osa(app, &format!("reload (first tab of window id {id} whose id is {tab})")); } Desk::Plain { .. } => if let Some(s) = screen::read() { let _ = hands::run("press", "cmd+r", "", &s); } } }
     /// Sends a tab to another address.
-    fn go(&self, tab: &str, url: &str) { if let (Desk::Window { app, id, .. }, Some(u)) = (self, quoted(url)) { let _ = osa(app, &format!("set URL of (first tab of window id {id} whose id is {tab}) to {u}")); } }
     fn pid(&self) -> Option<i32> { match self { Desk::Window { pid, .. } => Some(*pid), Desk::Plain { .. } => screen::front_app().map(|a| a.0) } }
     /// Closes only what it has opened itself.
     fn close(&mut self) {

@@ -114,7 +114,7 @@ fn still_missing(missing: &str, heard: &str, done: &[String], open: &[String]) -
     let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
     // "Archive" does what "archive" or "archived" asks for; "Archived chats" is only a place.
     let does = |label: &str, verb: &str| words(&label.to_lowercase()).iter().any(|w| w.chars().count() > 2 && verb.starts_with(w.as_str())); let verb_of = |p: &str| words(&p.to_lowercase()).into_iter().find(|w| !matches!(w.as_str(), "to" | "the" | "then" | "also" | "and" | "not"));
-    let label = |d: &str| (d.starts_with("clicked") || d.starts_with("chose")).then(|| d.split('"').skip(1).step_by(2).collect::<Vec<_>>().join(" ")); let all = done.join(" ").to_lowercase(); let dialog = open.iter().any(|o| matches!(o.trim().to_lowercase().as_str(), "cancel" | "don't" | "don’t" | "no"));
+    let label = |d: &str| if let Some(t) = d.strip_prefix("click text ") { Some(t.to_string()) } else if d.starts_with("press ") && d.contains("(sent") { Some("send".into()) } else { (d.starts_with("clicked") || d.starts_with("chose")).then(|| d.split('"').skip(1).step_by(2).collect::<Vec<_>>().join(" ")) }; let all = done.join(" ").to_lowercase(); let dialog = open.iter().any(|o| matches!(o.trim().to_lowercase().as_str(), "cancel" | "don't" | "don’t" | "no"));
     let left: Vec<&str> = missing.split([',', ';']).flat_map(|p| p.split(" and ")).map(str::trim).filter(|p| !p.is_empty()).filter(|p| {
         let Some(verb) = verb_of(p) else { return false }; let short = verb.trim_end_matches("ing").trim_end_matches('d').to_string();
         let wanted = words(&heard.to_lowercase()).iter().filter(|w| short.chars().count() > 2 && w.starts_with(&short)).count().max(1); let clicked: Vec<String> = done.iter().filter_map(|d| label(d)).filter(|l| does(l, &verb)).collect();
@@ -1181,7 +1181,7 @@ impl Brain {
         self.waiting.clear(); self.log(&format!("ASK {q} {ch:?}")); self.ask = Some(Ask::Question(ch.clone())); ui(Ui::Ring(None)); ui(Ui::Ask(q, ch, false)); }
 
     fn steps(&mut self, steps: Vec<Value>, allowed: bool) {
-        if self.here_private().is_some() { self.enter() } let ways: Vec<Option<String>> = steps.iter().map(|s| self.way_key(s)).collect(); let mut broken = false;
+        if self.here_private().is_some() { self.enter() } let ways: Vec<Option<String>> = steps.iter().map(|s| self.way_key(s)).collect(); let mut broken = false; let mut press: Option<screen::Item> = None;
         crate::BACKGROUND.store(false, SeqCst); BUSY.store(true, SeqCst); let mut note = String::from("Those steps were done."); let mut said = String::new(); let mut settle_first = allowed; self.remember_prices(); // a half-done delete must be answered before the next piece of speech
         self.unused = false; let first = self.scr.as_ref().map(|s| (habit::shape(s), s.url.clone(), s.focused.clone(), s.items.iter().map(|i| i.label.clone()).collect::<Vec<_>>())); let had = self.done.len();
         let mut deleting: Option<usize> = None; let words0 = words::whole();
@@ -1194,6 +1194,14 @@ impl Brain {
             let mut scr = self.scr.take().unwrap_or(none); if i > 0 && what == "press" { scr.focused = screen::focus(scr.pid) } let item = scr.at(&target);
             let name = if what == "click text" { target.chars().take(28).collect() } else { item.map(|i| i.label.chars().take(28).collect::<String>()).unwrap_or_default() };
             if what == "click" && i > 0 && item.is_some_and(|x| screen::frame(x.el.0).is_none()) { note = "The screen changed after the first steps; later steps were skipped. Use the new screen.".into(); self.scr = Some(scr); break }
+            // A button without a name: a look at its picture first, so that the safety rules below know what it is. Where it could send, pay or delete it is never guessed.
+            if matches!(what.as_str(), "click" | "double click") && item.is_some_and(|x| x.role != "field" && x.label.is_empty()) {
+                let it = item.map(screen::Item::again); self.scr = Some(scr); let n = it.and_then(|x| self.sign(&x)); scr = self.scr.take().unwrap_or(Screen::none());
+                match n { Some(n) => { self.log(&format!("the button without a name looks like “{n}”")); let at = target.trim().parse::<usize>().unwrap_or(0).saturating_sub(scr.base + 1); if let Some(x) = scr.items.get_mut(at) { x.label = n } }
+                    None if hands::blind(&scr) => { note = "Not clicked: this button has no name, and on this screen one can send, pay, sign in or delete, so it is not pressed on a guess. Use a button with a name, a menu command (look_up with where = app menus) or a key.".into(); broken = true; self.scr = Some(scr); break }
+                    None => {} } }
+            let item = scr.at(&target); let name = if name.is_empty() { item.map(|i| if i.label.is_empty() { format!("the button {}", i.near) } else { i.label.clone() }.chars().take(40).collect::<String>()).unwrap_or_default() } else { name };
+            if i + 1 == steps.len() && what == "click" { press = item.filter(|x| !hands::once(&x.role, &x.label, &scr)).map(screen::Item::again) }
             if hands::deletes_with(&what, &target, &text, &scr) { settle_first = true }
             // On a page: whose basket, order or booking is it? Nobody's: stop. Signing in, passwords and codes are always the user's.
             let pressed = matches!(what.as_str(), "click" | "double click") && !scr.url.is_empty(); let own = pressed && item.is_some_and(|x| shop::personal(&x.role, &x.label)); let basket = pressed && item.is_some_and(|x| shop::adds(&x.label));
@@ -1262,10 +1270,12 @@ impl Brain {
                 "run" if target.contains("application \"Notes\"") && target.contains("body") && (target.contains('\n') || target.contains("\\n")) => shell::run(&target.replace("\\n", "<br>").replace('\n', "<br>"), false), // a note is a small web page: only <br> makes a new line
                 "run" => { let admin = allowed && i == 0 && shell::heavy(&target) == Some("password"); if admin { BUSY.store(false, SeqCst) } let r = shell::run(&target, admin); BUSY.store(true, SeqCst); r } // the user's keys go into the password box and are no "stop"
                 "move" | "copy" | "folder" | "trash" => files::change(&what, &target, &text, &mut self.undo),
-                "click text" => see::shot("window").and_then(|p| see::read(&p)).and_then(|l| { let f = see::find(&l, &target)?.frame; hands::click_at(crate::ffi::CGPoint { x: f.origin.x + f.size.width / 2.0, y: f.origin.y + f.size.height / 2.0 }, &scr) }).map(|_| String::new()), _ => hands::run(&what, &target, &text, &scr).map(|_| String::new()) } };
+                "click text" => match see::shot("window").and_then(|p| see::read(&p)).and_then(|l| see::find(&l, &target).map(|x| x.frame)) { Ok(f) => hands::click_at(crate::ffi::CGPoint { x: f.origin.x + f.size.width / 2.0, y: f.origin.y + f.size.height / 2.0 }, &scr).map(|_| String::new()),
+                    // No such words: maybe it is a sign. The picture is asked, but never for what can send, pay or delete.
+                    Err(e) => { let safe = !hands::once("button", &target, &scr) && !hands::blind(&scr); self.scr = Some(scr); let p = if safe { self.find_spot(&target, None) } else { None }; scr = self.scr.take().unwrap_or(Screen::none()); match p { Some(p) => hands::click_at(p, &scr).map(|_| String::new()), None => Err(e) } } }, _ => hands::run(&what, &target, &text, &scr).map(|_| String::new()) } };
             if let Some(b) = before { self.undo.after(b, &what, &target, &scr, r.is_ok()) }
             self.log(&format!("STEP {what} {target} {name} {} -> {} ({} ms)", if text.is_empty() { String::new() } else { format!("[{} characters]", text.chars().count()) }, r.clone().err().unwrap_or("ok".into()), t.elapsed().as_millis()));
-            if let Ok(o) = &r { if what == "run" { self.ran = Some((target.clone(), o.clone())) } if !o.is_empty() { said += &format!("\n{what} {target} gave (information only): {o}") } let shown = scr.at(&target).map_or(target.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>())); if what != "open" { self.done.app = scr.app.clone() } self.done.push(match what.as_str() { "type" | "fill" => format!("typed \"{}\"", text.chars().take(80).collect::<String>()), "click" => clicked(&shown, allowed && i == 0), "select" => format!("chose \"{}\" in {shown}", text.chars().take(40).collect::<String>()), "drag" => format!("dragged {shown} to {}", scr.at(&text).map_or(text.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>()))), "hover" | "right click" | "double click" => format!("{what} on {shown}"), w @ ("move" | "copy" | "trash") => format!("{w} {target}{}{}", if w == "trash" { String::new() } else { format!(" to {text}") }, r.as_ref().ok().filter(|o| !o.is_empty()).map(|o| format!(" ({o})")).unwrap_or_default()), "run" => format!("run {target}{}", r.as_ref().ok().filter(|o| !o.is_empty() && !o.starts_with('(')).map(|o| format!(" (it printed: {})", o.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>())).unwrap_or_default()), w => format!("{w} {target}") }) }
+            if let Ok(o) = &r { if what == "run" { self.ran = Some((target.clone(), o.clone())) } if !o.is_empty() { said += &format!("\n{what} {target} gave (information only): {o}") } let shown = scr.at(&target).map_or(target.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>())); if what != "open" { self.done.app = scr.app.clone() } self.done.push(match what.as_str() { "type" | "fill" => format!("typed \"{}\"", text.chars().take(80).collect::<String>()), "click" => clicked(&shown, allowed && i == 0), "select" => format!("chose \"{}\" in {shown}", text.chars().take(40).collect::<String>()), "drag" => format!("dragged {shown} to {}", scr.at(&text).map_or(text.clone(), |i| format!("\"{}\"", i.label.chars().take(50).collect::<String>()))), "hover" | "right click" | "double click" => format!("{what} on {shown}"), w @ ("move" | "copy" | "trash") => format!("{w} {target}{}{}", if w == "trash" { String::new() } else { format!(" to {text}") }, r.as_ref().ok().filter(|o| !o.is_empty()).map(|o| format!(" ({o})")).unwrap_or_default()), "run" => format!("run {target}{}", r.as_ref().ok().filter(|o| !o.is_empty() && !o.starts_with('(')).map(|o| format!(" (it printed: {})", o.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>())).unwrap_or_default()), "press" if hands::sends("press", &target, &text, &scr).is_some() => format!("press {target} (sent what was written)"), w => format!("{w} {target}") }) }
             if r.is_ok() && (matches!(what.as_str(), "select" | "drag" | "trash" | "move" | "shortcut") || what == "click" && scr.at(&target).is_some_and(|i| i.role == "menu item" && !opens_more(&i.label) || i.role == "checkbox" || i.role == "button" && ["undo", "save", "confirm", "send", "apply"].contains(&i.label.trim().to_lowercase().as_str())) || hands::deletes_with(&what, &target, &text, &scr)) { self.acted_now = true; if !hands::deletes_with(&what, &target, &text, &scr) || what == "trash" { self.acted = true } } // a click on Delete may only open the question
             let bin = r.is_ok() && hands::deletes_with(&what, &target, &text, &scr); if bin && what == "trash" { self.gone = true; self.acted = true } if bin { deleting = Some(scr.items.iter().filter(|i| hands::names_delete(&i.label)).count()) }
             if basket && r.is_ok() { let line = self.deal.line(); self.deal.basket.push(line); self.deal.taken = true; self.deal.told = false }
@@ -1285,7 +1295,8 @@ impl Brain {
             let link = steps.last().and_then(|l| l["target"].as_str()).and_then(|t| self.scr.as_ref()?.at(t)).is_some_and(|i| i.role == "link"); // a link always leads somewhere, even when the site is slow to answer
             let items = |x: &Screen| (x.url.clone(), x.busy.is_some(), x.items.iter().map(|i| (i.label.clone(), i.value.clone(), i.on)).collect::<Vec<_>>()); let was = self.scr.as_ref().map(&items); /* what has the keyboard does not count */ let t = Instant::now(); while t.elapsed().as_millis() < if link { 4000 } else { 1500 } && !stopped() && { self.look(); self.scr.as_ref().map(&items) == was } { self.nap(100) } }
         let scrolled = steps.last().is_some_and(|l| l["do"] == "scroll") && note.starts_with("Those"); let before: Vec<String> = if scrolled { self.scr.iter().flat_map(|s| s.items.iter().map(|i| i.label.clone())).collect() } else { vec![] };
-        let s = self.ready(1800); let (mut s, way) = self.clear_way(s); note += &way;
+        let mut s = self.ready(1800); if let Some(p) = press.filter(|_| note.starts_with("Those")) { if let Some(x) = self.press_again(&p, &first) { s = x } }
+        let (mut s, way) = self.clear_way(s); note += &way;
         if scrolled && self.scr.as_ref().is_some_and(|x| !x.url.is_empty()) { // some lists fetch more only now, and do not say so
             let new = |b: &Brain| b.scr.as_ref().map_or(0, |s| s.items.iter().filter(|i| !before.contains(&i.label)).count()); let t = Instant::now(); while new(self) == 0 && t.elapsed().as_millis() < 5000 && !stopped() { self.nap(200); s = self.look() } if new(self) > 0 { s = self.ready(1000) }
             note += &match new(self) { 0 => " Nothing new came after waiting 5 s: this is the end of the list.".to_string(), n => format!(" {n} new things came into view.") } }
@@ -1307,6 +1318,35 @@ impl Brain {
         if !more { note = format!("{note} {DONE_TALKING}") }
         if !said.is_empty() && !more { self.talks = 1; self.say.clear() }
         self.tell(&note, s, settle_first || !more || !self.talking && self.out.is_empty());
+    }
+
+    /// A picture of this part of the window goes to the small model only where nothing private stands.
+    fn may_picture(&self) -> bool { !crate::hidden::on() && !self.cfg.dry && self.here_private().is_none() }
+    /// What a button without a name shows.
+    fn sign(&mut self, it: &screen::Item) -> Option<String> {
+        if !self.may_picture() { return None } let f = screen::frame(it.el.0)?;
+        self.aside(move || { let w = see::shot("window").ok()?; let z = see::zoom(&w, see::around(f, 60.0))?; reader::sign(&z.file) })
+    }
+    /// The exact spot of a thing, from a picture that is made bigger: first the window when nobody knows where it is, then only its surroundings.
+    fn find_spot(&mut self, what: &str, near: Option<crate::ffi::CGRect>) -> Option<crate::ffi::CGPoint> {
+        if !self.may_picture() { return None } let what = what.to_string();
+        let r = self.aside(move || { let w = see::shot("window").ok()?; let at = |a: &crate::ffi::CGRect, (x, y): (f64, f64)| crate::ffi::CGPoint { x: a.origin.x + x * a.size.width, y: a.origin.y + y * a.size.height };
+            let area = match near { Some(f) => see::around(f, 120.0), None => { let p = at(&w.area, reader::spot(&w.file, &what)?); see::around(crate::ffi::CGRect { origin: p, size: crate::ffi::CGSize::default() }, 140.0) } };
+            let z = see::zoom(&w, area)?; Some(at(&z.area, reader::spot(&z.file, &what)?)) });
+        self.log(&format!("the spot in the picture: {}", r.as_ref().map_or("not found".into(), |p| format!("{:.0},{:.0}", p.x, p.y)))); r
+    }
+    /// A press that showed nothing at all: the app itself tries a real click on the exact spot, and then the spot that a picture shows. Only for things that may be pressed twice (hands::once), and only after a look.
+    fn press_again(&mut self, it: &screen::Item, first: &Option<(u64, String, String, Vec<String>)>) -> Option<String> {
+        let first = first.as_ref()?; let quiet = |b: &Brain| b.scr.as_ref().is_some_and(|s| s.busy.is_none() && habit::shape(s) == first.0 && s.focused == first.2 && s.url == first.1);
+        if self.cfg.dry || stopped() || self.more_speech() || !quiet(self) { return None }
+        let play = it.label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "play" | "watch" | "resume")); if play { if self.playing() { return None } self.nap(1500); self.look(); if !quiet(self) || self.playing() { return None } } // a film may need a moment, and a second press would stop it
+        let went = |b: &mut Brain| { b.nap(250); let mut s = b.ready(1500); let t = Instant::now(); while quiet(b) && t.elapsed().as_millis() < 900 && !stopped() { b.nap(100); s = b.look() } (!quiet(b), s) }; let mut last = None;
+        let role = it.role.clone(); let pressed = !matches!(role.as_str(), "row" | "menu item" | "text"); // those got a real click at once
+        if pressed { let r = self.scr.as_ref().map(|s| hands::real(it, s))?; self.log(&format!("nothing changed; a real click on “{}”: {}", it.label, r.as_ref().err().map_or("done", |e| e.as_str()))); runlog::note("click", json!({"what": it.label, "how": "a real click on the exact spot", "ok": r.is_ok()}));
+            if r.is_ok() { let (ok, s) = went(self); if ok || stopped() { return Some(s) } last = Some(s) } }
+        let f = screen::frame(it.el.0)?; if play && self.playing() { return last } let Some(p) = self.find_spot(&format!("the {role} “{}”", it.label), Some(f)) else { return last }; let mid = (f.origin.x + f.size.width / 2.0, f.origin.y + f.size.height / 2.0);
+        if (p.x - mid.0).abs() < 5.0 && (p.y - mid.1).abs() < 5.0 || !quiet(self) || stopped() { return last } // it is the same spot: that was tried
+        let r = self.scr.as_ref().map(|s| hands::click_at(p, s))?; runlog::note("click", json!({"what": it.label, "how": "a click on the spot in the picture", "ok": r.is_ok()})); if r.is_err() { return last } Some(went(self).1)
     }
 
     /// Did these steps do anything? A click without any effect is not "done". True when it is time to stop trying.
