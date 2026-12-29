@@ -152,7 +152,7 @@ fn state(seen: u64) -> Value { unsafe {
     let oc_available = opencode::bin().is_some();
     let oc_state = { let c = *OPENCODE.lock().unwrap(); if c.is_empty() && !oc_available { "missing" } else { c } };
     let oc_models = OPENCODE_MODELS.lock().unwrap().clone();
-    let agy_needed = settings::active_helper_backend_in(&s) == "agy" || !oc_available;
+    let agy_needed = settings::active_helper_backend_in(&s) == "agy";
     let login: isize = { let svc: Id = msg_send![class!(SMAppService), mainAppService]; msg_send![svc, status] };
     let (ax, mic, h) = (crate::ffi::AXIsProcessTrusted() != 0, mic_status(), history::version());
     let mut v = json!({"state": {"version": env!("CARGO_PKG_VERSION"), "commit": env!("ADA_COMMIT"), "setup": settings::set_up(&s), "h": h, "undo": undo::Record::new(memory::dir()).can().map_or(0, |x| x.0), "learned": memory::learned(), "now": live(), "problem": problem(ax && mic == 3, helper, agy_needed), "key": key::get().is_some(), "agy": agy, "agyState": helper, "opencodeAvailable": oc_available, "opencodeState": oc_state, "opencodeModels": oc_models, "ax": ax, "mic": match mic { 3 => "yes", 0 => "ask", _ => "no" }, "login": login == 1,
@@ -220,7 +220,7 @@ fn action(a: Value) { unsafe {
                     }
                 };
                 *OPENCODE.lock().unwrap() = st;
-                if !models.is_empty() { *OPENCODE_MODELS.lock().unwrap() = models; }
+                *OPENCODE_MODELS.lock().unwrap() = models;
                 on_main(move || { send(json!({"opencode": st})); send(state(0)) });
             });
         }
@@ -234,7 +234,7 @@ fn action(a: Value) { unsafe {
             3 => {}
             _ => visit(MIC_PANE),
         },
-        "set" => { let old = settings::load(); let new = merge(old.clone(), &a["v"]); let ok = new == old || settings::save(&new); if ok && new != old { changed() } send(json!({"saved": ok})); send(state(0)) }
+        "set" => { let old = settings::load(); let new = merge(old.clone(), &a["v"]); let changed_any = new != old; let ok = changed_any && settings::save(&new); if ok { changed() } send(json!({"saved": ok})); send(state(0)) }
         // Only when nothing else is going on: the job at work writes into the same record.
         "undo" => if BUSY.load(SeqCst) { send(json!({"undone": "Not now: something else is being done. Try again when it is over."})) } else if let Some(tx) = crate::TX.get() { let _ = tx.send(Cmd::Undo); },
         "forget" => { if let (Some(t), Some(i)) = (a["t"].as_u64(), a["i"].as_u64()) { memory::forget(t, i as usize) } send(state(0)) }

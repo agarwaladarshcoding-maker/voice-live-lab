@@ -2,7 +2,7 @@
 //! Every address, also one that a page sends on to, is looked up first and refused when it leads into this Mac or its network; curl then may only go to exactly the address that was checked.
 use std::{io::Read, net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs}, process::{Command, Stdio}};
 const BIG: u64 = 3_000_000;
-pub const VERSION: &str = "10.10.4";
+pub const VERSION: &str = "10.10.5";
 pub const TIER1_TIMEOUT_SECS: &str = "2.5";
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const SKIP_EXTS: &[&str] = &[
@@ -42,7 +42,7 @@ pub fn is_public_url(u: &str) -> bool {
     checked(&host, port).is_ok()
 }
 /// The checked address of a host (with a 2 s DNS timeout). When only one of its addresses is inside, all are refused.
-fn checked(host: &str, port: u16) -> Result<IpAddr, String> {
+pub(crate) fn checked(host: &str, port: u16) -> Result<IpAddr, String> {
     let (h, (tx, rx)) = (host.to_string(), std::sync::mpsc::channel());
     std::thread::spawn(move || { let _ = tx.send((h.as_str(), port).to_socket_addrs().map(|it| it.map(|a| a.ip()).collect::<Vec<_>>())); });
     let all: Vec<IpAddr> = rx.recv_timeout(std::time::Duration::from_secs(2)).map_err(|_| "its address took too long")?.map_err(|_| "its address is not known")?;
@@ -110,7 +110,8 @@ fn run_curl(pin: &str, u: &str, max_time: &str) -> Result<(u16, String, String, 
     // -q: no settings file of the user. No -L: each redirect comes back here and is checked like the first address.
     let args = curl_args(pin, u, max_time);
     let mut p = Command::new("/usr/bin/curl").args(&args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let mut b = vec![]; let _ = p.stdout.take().ok_or("no answer")?.take(BIG).read_to_end(&mut b); let mut e = String::new(); if b.len() as u64 >= BIG { let _ = p.kill(); let _ = p.wait(); return Err("it is too big".into()) } let _ = p.stderr.take().ok_or("no answer")?.read_to_string(&mut e); let _ = p.wait();
+    let mut b = vec![]; let _ = p.stdout.take().ok_or("no answer")?.take(BIG).read_to_end(&mut b); let mut eb = vec![]; if b.len() as u64 >= BIG { let _ = p.kill(); let _ = p.wait(); return Err("it is too big".into()) } let _ = p.stderr.take().ok_or("no answer")?.take(65536).read_to_end(&mut eb); let _ = p.wait();
+    let e = String::from_utf8_lossy(&eb);
     let (code, kind, next) = parse_curl_meta(&e).ok_or("no answer")?;
     Ok((code, kind, next, b))
 }

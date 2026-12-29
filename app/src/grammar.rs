@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "10.10.4";
+pub const VERSION: &str = "10.10.5";
 
 const SCROLL_BIG: i32 = 600;
 const SCROLL_SMALL: i32 = 200;

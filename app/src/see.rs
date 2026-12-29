@@ -4,7 +4,7 @@ use objc2::{class, msg_send, rc::{autoreleasepool, Retained}, runtime::AnyObject
 use objc2_foundation::{NSRect, NSString};
 use std::{path::Path, sync::atomic::{AtomicU32, Ordering::SeqCst}};
 
-pub const VERSION: &str = "10.10.4";
+pub const VERSION: &str = "10.10.5";
 
 // Coordinate mapping and crop-diff primitives inspired by DeskDive (MIT OR Apache-2.0).
 /// Half-open pixel rectangle `[x0, x1) × [y0, y1)` inside an image.

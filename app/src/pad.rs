@@ -70,9 +70,9 @@ pub fn heavy_loop_task(text: &str) -> bool {
     ]);
     let starts_info = [
         "how do i ", "how do you ", "how can i ", "how to ", "what is ", "what are ",
-        "what does ", "which is ", "which ", "where can i ", "where do i ", "where is ",
+        "whats ", "what does ", "which is ", "which ", "where can i ", "where do i ", "where is ",
         "when is ", "when does ", "when did ", "who is ", "why is ", "why does ", "why did ",
-        "explain ", "compare ",
+        "explain ", "compare ", "tell me how to ", "show me how to ", "can you explain ",
     ].iter().any(|p| norm.trim_start().starts_with(p));
     let starts_search = ["search ", "search for ", "google ", "look up ", "find ", "find me "]
         .iter().any(|p| norm.trim_start().starts_with(p));
@@ -126,16 +126,20 @@ pub fn heavy_loop_task(text: &str) -> bool {
         .replace(" edit video description ", " ")
         .replace(" edit the video description ", " ")
         .replace(" edit video settings ", " ")
-        .replace(" edit the video settings ", " ");
+        .replace(" edit the video settings ", " ")
+        .replace(" edit the caption ", " ")
+        .replace(" edit caption ", " ")
+        .replace(" 4k wallpaper ", " ")
+        .replace(" 4k background ", " ");
     let video_nouns = [
         "video", "videos", "footage", "clip", "clips", "timeline", "reel", "reels",
         "ffmpeg", "handbrake", "premiere", "davinci", "imovie", "blender",
         "mp4", "mov", "mkv", "webm", "prores", "avi", "m4v",
-        "4k", "1080p", "2160p", "60fps", "hevc", "h264", "h265", "x264", "x265",
+        "1080p", "2160p", "60fps", "hevc", "h264", "h265", "x264", "x265",
     ];
     let has_video_noun = has_word(&video_nouns) || has_any(&[
         " final cut ", " after effects ", " screen recording ", " screen recordings ",
-        " video project ", " movie project ",
+        " video project ", " movie project ", " 4k video ", " 4k footage ", " 4k clip ", " 4k clips ",
     ]);
     let video_verb_tokens: Vec<&str> = no_meta_edit.split_whitespace().collect();
     let has_video_verb = video_verb_tokens.iter().any(|w| matches!(*w,
@@ -178,10 +182,13 @@ pub fn heavy_loop_task(text: &str) -> bool {
         "pdf", "pdfs", "csv", "csvs", "json", "document", "documents", "docs",
         "frame", "frames", "asset", "assets", "invoice", "invoices", "receipt", "receipts",
         "scan", "scans", "wav", "mp3", "flac", "m4a", "png", "jpg", "jpeg", "webp", "heic", "raw",
+        "website", "websites", "url", "urls",
     ];
     let has_many_count = tokens.iter().enumerate().any(|(i, w)| {
-        w.parse::<usize>().is_ok_and(|n| n >= 10)
-            && tokens[i + 1..].iter().take(3).any(|n| media_or_file_nouns.contains(n))
+        let prev = i.checked_sub(1).and_then(|j| tokens.get(j)).copied().unwrap_or("");
+        !matches!(prev, "page" | "line" | "chapter" | "section" | "step" | "row" | "item" | "invoice" | "receipt" | "slide")
+            && w.parse::<usize>().is_ok_and(|n| n >= 10)
+            && tokens.get(i + 1).is_some_and(|n| media_or_file_nouns.contains(n))
     });
     let has_batch_quant = has_many_count
         || has_word(&["batch", "bulk", "hundreds", "thousands", "dozens"])
@@ -189,6 +196,10 @@ pub fn heavy_loop_task(text: &str) -> bool {
             " entire folder ", " whole folder ", " multiple folders ", " folder of ",
             " directory of ", " across all ",
             " every file ", " each file ", " all files ", " all images ", " all photos ",
+            " every image ", " each image ", " every photo ", " each photo ",
+            " every png ", " each png ", " every jpg ", " each jpg ",
+            " every screenshot ", " each screenshot ", " all websites ", " all urls ",
+            " every url ", " each url ", " every website ", " each website ",
             " all pictures ", " all screenshots ", " all videos ", " all clips ",
             " all audio ", " all recordings ", " all podcasts ", " all tracks ", " all songs ",
             " all wav ", " all mp3 ", " all flac ", " all pdfs ", " all pdf ", " all csv ",
@@ -209,16 +220,13 @@ pub fn heavy_loop_task(text: &str) -> bool {
         "bounce", "bouncing", "strip", "stripping", "filter", "filtering", "scrape", "scraping",
     ]) || has_any(&[" re encode "]);
     if has_batch_quant && has_process_verb { return true }
-    let has_audio_noun = has_word(&[
-        "audio", "podcast", "podcasts", "recording", "recordings", "wav", "flac", "mp3", "m4a",
-        "stems", "mixdown", "multitrack",
-    ]);
+    let has_plural_audio = has_word(&["podcasts", "recordings", "stems", "multitrack"]) || has_any(&[" audio files ", " mp3 files ", " wav files ", " flac files "]);
     let has_audio_verb = has_word(&[
         "transcribe", "transcribing", "denoise", "denoising", "normalize", "normalizing",
         "master", "mastering", "transcode", "transcoding", "encode", "encoding",
         "convert", "converting", "bounce", "bouncing",
     ]);
-    if has_audio_noun && has_audio_verb { return true }
+    if has_plural_audio && has_audio_verb { return true }
 
     // (D) Iterative code / build / test / fix loops.
     if has_any(&[
@@ -467,9 +475,18 @@ mod tests { use super::*;
             "export this note to PDF",
             "check if the build passed",
             "open pipeline settings",
+            "extract text from page 12 of this pdf",
+            "parse line 50 of the json",
+            "convert this mp3 to wav",
+            "transcribe this voice recording",
+            "convert this 4k wallpaper to png",
+            "edit the caption of my reel",
+            "tell me how to transcode video with ffmpeg",
         ] {
             assert!(!heavy_loop_task(simple), "expected non-heavy: {simple}");
         }
+        assert!(heavy_loop_task("resize every image in Downloads"));
+        assert!(heavy_loop_task("scrape all urls in this list"));
     }
     #[test] fn loop_caps_and_heavy_long_timeout() {
         let normal = loop_caps(false);

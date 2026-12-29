@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{fs::{File, OpenOptions}, io::Write, os::unix::fs::{DirBuilderExt, OpenOptionsExt}, path::{Path, PathBuf}, sync::Mutex, time::{Instant, SystemTime, UNIX_EPOCH}};
 
 const PAGE: &str = include_str!("../ui/log.html");
-pub const VERSION: &str = "10.10.4";
+pub const VERSION: &str = "10.10.5";
 /// The newest runs that are kept, and how much one and all of them may take.
 const RUNS: usize = 300; const ONE: usize = 2_000_000; const ALL: u64 = 60_000_000;
 pub const LEFT_OUT: &str = "(left out: from a mail, a chat, a sign-in or a payment)";
@@ -26,7 +26,7 @@ pub fn begin(asked: &str, kind: &str) { if let Some(d) = dir() { let id = std::e
 fn start(d: PathBuf, id: String, asked: &str, kind: &str) -> Option<Run> {
     let make = |p: &Path| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p).is_ok(); if !make(&d.join("runs").join(&id)) { return None }
     let page = d.join("index.html"); if std::fs::read_to_string(&page).ok().as_deref() != Some(PAGE) { let _ = std::fs::write(&page, PAGE); }
-    let parts = json!({"fetch": crate::fetch::VERSION, "reader": crate::reader::VERSION, "research": crate::research::VERSION, "search_api": crate::search_api::VERSION, "grammar": crate::grammar::VERSION, "recipes": crate::recipes::VERSION, "habit": crate::habit::VERSION, "see": crate::see::VERSION, "brain": crate::brain::VERSION, "runlog": VERSION, "log_ui": "10.10.4"});
+    let parts = json!({"fetch": crate::fetch::VERSION, "reader": crate::reader::VERSION, "research": crate::research::VERSION, "search_api": crate::search_api::VERSION, "grammar": crate::grammar::VERSION, "recipes": crate::recipes::VERSION, "habit": crate::habit::VERSION, "see": crate::see::VERSION, "brain": crate::brain::VERSION, "runlog": VERSION, "log_ui": VERSION});
     let v = json!({"id": id, "at": now(), "kind": kind, "asked": asked, "version": env!("CARGO_PKG_VERSION"), "parts": parts, "commit": env!("ADA_COMMIT"), "result": "running"}); alone(&d, || { prune(&d, RUNS, ALL); add(&d.join("index.js"), &line('R', &v)) }); Some(Run { dir: d, id, t: Instant::now(), size: 0, private: false, doing: String::new() })
 }
 /// Old runs go when there are too many or they take too much room.
@@ -39,7 +39,7 @@ fn prune(d: &Path, runs: usize, all: u64) {
 pub fn private() { if let Some(r) = NOW.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { if !r.private { r.private = true; r.write("note", json!({"text": "The job is in a mail, a chat, a sign-in or a payment. Words from there and typed text are not stored."})) } } }
 /// Without what stands in quotes: names of things on a private screen, typed text.
 fn hide(s: &str) -> String { let mut o = String::new(); let mut inside = false; for c in s.chars() { if matches!(c, '"' | '“' | '”') { if !inside { o += "“…”" } inside = !inside } else if !inside { o.push(c) } } o }
-fn hidden(v: Value) -> Value { match v { Value::String(s) => Value::String(hide(&s)), Value::Array(a) => a.into_iter().map(hidden).collect(), Value::Object(m) => m.into_iter().map(|(k, v)| { let v = if ["text", "answer", "proof", "typed", "screen"].contains(&k.as_str()) && v.is_string() { json!(LEFT_OUT) } else { hidden(v) }; (k, v) }).collect(), v => v } }
+fn hidden(v: Value) -> Value { match v { Value::String(s) => Value::String(hide(&s)), Value::Array(a) => a.into_iter().map(hidden).collect(), Value::Object(m) => m.into_iter().map(|(k, v)| { let v = if ["text", "answer", "proof", "typed", "screen", "goal", "reason"].contains(&k.as_str()) && v.is_string() { json!(LEFT_OUT) } else { hidden(v) }; (k, v) }).collect(), v => v } }
 impl Run {
     fn write(&mut self, kind: &str, v: Value) {
         if self.size > ONE { return } let mut v = if self.private && kind != "note" { hidden(v) } else { v }; v["e"] = json!(kind); v["s"] = json!((self.t.elapsed().as_secs_f64() * 10.0).round() / 10.0); let mut l = line('E', &v); self.size += l.len(); if self.size > ONE { l = line('E', &json!({"e": "note", "s": v["s"], "text": "This run got too long; the rest was not stored."})) }

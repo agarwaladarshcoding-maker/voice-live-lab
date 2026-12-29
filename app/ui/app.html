@@ -419,7 +419,7 @@ function sidebar() {
         el('span.mark', null, i < step ? icon('check', 14, 'ok') : dot(i === step ? 'link' : '')), name)),
     ]);
     paint($('sList'), ['none'], () => []);
-    paint($('sFoot'), ['steps', st.version], () => el('small.muted', { style: 'font-size:11.5px;padding:0 4px;display:block' }, `Keys and settings stay on this Mac. · V${st.version || '10.10.4'}`));
+    paint($('sFoot'), ['steps', st.version], () => el('small.muted', { style: 'font-size:11.5px;padding:0 4px;display:block' }, `Keys and settings stay on this Mac. · V${st.version || '10.10.5'}`));
     return;
   }
   paint($('sTop'), ['search'], () => el('label.search', null, icon('search'), el('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search history', f: 'search', value: query, autocomplete: 'off', oninput: e => { query = e.target.value; histList(); } })));
@@ -433,7 +433,7 @@ function sidebar() {
       nav('What it can do', 'grid', 'can'), nav('Memory', 'book', 'memory'), nav('Logs', 'logs', 'logs'), nav('Settings', 'gear', 'settings'),
       el('button.item', { type: 'button', f: 'Usage limits', onclick: openUsage }, icon('usage'), el('span', null, 'Usage limits'), el('span.meter', null, el('i', { style: `width:${used}%` }))),
       el('button.item', { type: 'button', f: 'Quit', onclick: askQuit }, icon('power'), el('span', null, 'Quit')),
-      el('small.muted', { style: 'font-size:11px;padding:4px 10px 0;display:block' }, `Adaskive V${st.version || '10.10.4'}`),
+      el('small.muted', { style: 'font-size:11px;padding:4px 10px 0;display:block' }, `Adaskive V${st.version || '10.10.5'}`),
     ];
   });
 }
@@ -713,7 +713,7 @@ function logsView() {
   const q = logQ.trim().toLowerCase();
   const filtered = logRuns.filter(r => (!logKind || r.kind === logKind) && (!logRes || logMark(r) === logRes) && (!q || JSON.stringify([r.asked, r.name, r.why, r.version, r.commit]).toLowerCase().includes(q)));
   const cur = filtered.find(r => r.id === logSel) || logRuns.find(r => r.id === logSel) || null;
-  const ver = `V${st.version || '10.10.4'}`;
+  const ver = `V${st.version || '10.10.5'}`;
   const runRows = filtered.length ? filtered.map(r => {
     const mk = logMark(r), d = mk === 'pass' ? 'ok' : mk === 'fail' ? 'bad' : 'working';
     const dt = new Date(Number(r.at) || 0).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -722,9 +722,10 @@ function logsView() {
       el('span.dur', null, r.secs !== undefined ? `${r.secs}s` : ''),
       el('small', null, `${dt} · ${r.kind || ''}${r.version ? ` · V${r.version}` : ''}`));
   }) : [el('div.more', null, logRuns.length ? 'No matching runs' : 'No logs yet')];
-  const tlNames = { goals: 'Goals', queries: 'Queries', page: 'Page', next: 'Next', step: 'Step', miss: 'Failed', judge: 'Check', agy: 'agy', answer: 'Answer', line: '', now: 'Now', facts: 'Known', note: 'Note', end: 'End', test: 'Test', grammar_hit: 'Grammar', local_try: 'Try First', crop_diff: 'Crop Diff', fallback: 'Fallback', box_start: 'Box Start', box_fetch: 'Box Fetch', box_worker: 'Box Worker', box_route: 'Box Route', box_tiebreak: 'Tie-break' };
+  const tlNames = { goals: 'Goals', queries: 'Queries', page: 'Page', next: 'Next', step: 'Step', miss: 'Failed', judge: 'Check', agy: 'agy', agy_loop: 'agy loop', answer: 'Answer', line: '', now: 'Now', facts: 'Known', note: 'Note', end: 'End', test: 'Test', grammar_hit: 'Grammar', local_try: 'Try First', crop_diff: 'Crop Diff', fallback: 'Fallback', box_start: 'Box Start', box_fetch: 'Box Fetch', box_worker: 'Box Worker', box_route: 'Box Route', box_tiebreak: 'Tie-break' };
   const evText = e => {
     if (e.e === 'fallback') return `-> ${e.to || e.why || 'fallback'}`;
+    if (e.e === 'agy_loop') return e.event === 'fallback' ? `Fallback: ${e.fallback || ''} (${e.reason || ''})` : `Step ${e.step ?? '?'}/${e.max_turns ?? '?'}${e.goal ? ` — ${e.goal}` : ''}`;
     if (e.e === 'grammar_hit') return `${e.cmd || ''} (${e.ms ?? 0} ms) — ${e.text || ''}`;
     if (e.e === 'local_try') return `${e.reason || 'try locally before search'}${e.app ? ` [${e.app}]` : ''}`;
     if (e.e === 'crop_diff') return `${e.what || ''}: ${e.changed_px ?? 0} px (${((e.ratio ?? 0) * 100).toFixed(2)}%) -> ${e.ok ? 'changed' : 'unchanged'}`;
@@ -812,7 +813,7 @@ function settingsView() {
         el('input', { f: 'opencode-model', list: 'opencode-models', autocomplete: 'off', spellcheck: 'false', placeholder: 'e.g. opencode/deepseek-v4.1-flash-free', value: s.opencode_model || '',
           onchange: e => {
             const v = e.target.value.trim();
-            if (v && (!/^[A-Za-z0-9._:/-]+$/.test(v) || v.startsWith('-') || v.includes('..') || !v.includes('/') || v.startsWith('/') || v.endsWith('/'))) {
+            if (v && (v.length > 120 || !/^[A-Za-z0-9._:/-]+$/.test(v) || v.startsWith('-') || v.includes('..') || !v.includes('/') || v.startsWith('/') || v.endsWith('/'))) {
               note('Use provider/model format'); e.target.value = s.opencode_model || ''; return;
             }
             set({ opencode_model: v });
@@ -901,7 +902,7 @@ function body() {
     can: [[], canView],
     memory: [[phVersion, S(), st.learned], memoryView],
     logs: [[logRuns.length, logRuns[0]?.id, logRuns[0]?.result, logRuns[0]?.ok, logRuns[0]?.secs, logSel, logEvents.length, logQ, logKind, logRes, logShowFetches, logShowRaw, st.version], logsView],
-    settings: [[S(), st.login, st.agyState, st.opencodeState, st.opencodeAvailable, (st.opencodeModels || []).length, st.key, st.ax, st.mic, !list.length, nameEdit], settingsView],
+    settings: [[S(), st.login, st.agyState, st.opencodeState, st.opencodeAvailable, (st.opencodeModels || []).join(','), st.key, st.ax, st.mic, !list.length, nameEdit], settingsView],
     job: [[now().state, now().words, now().text], jobView],
     item: [[i, i && canUndo(i), undone], itemView],
     home: [[S().name], emptyHome],

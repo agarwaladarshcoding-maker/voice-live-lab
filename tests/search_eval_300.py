@@ -1449,14 +1449,16 @@ def select_cases(
     if limit is not None:
         return pool[:limit]
     if online_only and tier == "all" and not category:
-        # Stratified default: evenly spread across the 4 tiers (e.g. 80 -> 20/20/20/20).
-        per_tier = max(1, online_limit // 4)
-        rem = online_limit - per_tier * 4
+        # Stratified default with spillover redistribution so caps like 201 return all 201 cases.
+        buckets = {t: [c for c in pool if c["tier"] == t] for t in VALID_TIERS}
         chosen: list[dict[str, Any]] = []
-        for idx, t in enumerate(VALID_TIERS):
-            cap = per_tier + (1 if idx < rem else 0)
-            chosen.extend([c for c in pool if c["tier"] == t][:cap])
-        return chosen[:online_limit]
+        idx = 0
+        while len(chosen) < online_limit and any(buckets.values()):
+            t = VALID_TIERS[idx % len(VALID_TIERS)]
+            if buckets[t]:
+                chosen.append(buckets[t].pop(0))
+            idx += 1
+        return chosen
     if online_only:
         return pool[:online_limit]
     return pool
@@ -1524,9 +1526,13 @@ def parse_adaskive_search_output(raw: str) -> dict[str, Any]:
     }
 
 
-def grade_online_result(case: dict[str, Any], parsed: dict[str, Any], raw_output: str, elapsed_s: float, timeout_s: float) -> tuple[bool, list[str]]:
+def grade_online_result(case: dict[str, Any], parsed: dict[str, Any], raw_output: str, elapsed_s: float, timeout_s: float, returncode: int = 0) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     exp = case["expected_outcome"]
+    if returncode != 0:
+        reasons.append(f"exit code {returncode}")
+    if parsed["solved"] is None:
+        reasons.append("missing DONE summary")
     if elapsed_s > timeout_s + 5:
         reasons.append(f"elapsed {elapsed_s:.1f}s > cap {timeout_s:.1f}s")
     if parsed["browser_windows"] > case["max_browser_windows"]:
@@ -1581,8 +1587,12 @@ def run_online(args: argparse.Namespace, data: dict[str, Any]) -> int:
         return 2
     print(f"Loaded key availability (values never printed): {loaded}")
 
+    import tempfile, shutil
+    iso_home = tempfile.mkdtemp(prefix="adaskive-eval-home-")
     sub_env = os.environ.copy()
     sub_env.update(env_add)
+    sub_env["HOME"] = iso_home
+    sub_env.pop("ADA_REAL_HOME", None)
     # Never inherit mock loopback overrides in online mode
     sub_env.pop("ADA_SEARCH_API_BASE", None)
     sub_env.pop("ADA_READER_BASE", None)
@@ -1613,6 +1623,7 @@ def run_online(args: argparse.Namespace, data: dict[str, Any]) -> int:
         if case["simple"]:
             cmd.append("--simple")
         t0 = time.monotonic()
+        diag_text = ""
         try:
             proc = subprocess.run(
                 cmd,
@@ -1623,12 +1634,21 @@ def run_online(args: argparse.Namespace, data: dict[str, Any]) -> int:
                 timeout=cap_s,
             )
             elapsed = time.monotonic() - t0
-            raw = redact((proc.stdout or "") + "\n" + (proc.stderr or ""), secrets)
+            out_s = proc.stdout or ""
+            err_s = proc.stderr or ""
+            raw = redact(out_s + "\n" + err_s, secrets)
+            diag_lines = [l for l in out_s.splitlines() if "BOX [" in l or l.lstrip().startswith(("FAILED ", "0."))]
+            diag_text = redact(err_s + "\n" + "\n".join(diag_lines), secrets)
             parsed = parse_adaskive_search_output(raw)
-            ok, reasons = grade_online_result(case, parsed, raw, elapsed, cap_s)
+            ok, reasons = grade_online_result(case, parsed, raw, elapsed, cap_s, proc.returncode)
         except subprocess.TimeoutExpired as exc:
             elapsed = time.monotonic() - t0
-            raw = redact(str(exc.stdout or "") + "\n" + str(exc.stderr or ""), secrets)
+            def _dec(v: Any) -> str:
+                if v is None: return ""
+                return v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
+            out_s, err_s = _dec(exc.stdout), _dec(exc.stderr)
+            raw = redact(out_s + "\n" + err_s, secrets)
+            diag_text = redact(err_s, secrets)
             parsed = parse_adaskive_search_output(raw)
             ok, reasons = False, [f"timeout after {cap_s:.1f}s"]
 
@@ -1657,11 +1677,14 @@ def run_online(args: argparse.Namespace, data: dict[str, Any]) -> int:
         mark = "PASS" if ok else "FAIL"
         print(f"[{idx:03d}/{len(selected):03d}] {mark} {cid} ({case['tier']}/{case['category']}) {elapsed:5.1f}s win={parsed['browser_windows']} routes={parsed['routes']} {' | '.join(reasons)}")
 
-        if args.fail_fast_quota and QUOTA_RE.search(raw):
+        if args.fail_fast_quota and QUOTA_RE.search(diag_text):
             print("Quota/429 detected; stopping early cleanly (resume later with --resume).")
             quota_stopped = True
             break
 
+    shutil.rmtree(iso_home, ignore_errors=True)
+    cum_passed = sum(1 for r in results.values() if r.get("status") == "pass")
+    cum_failed = sum(1 for r in results.values() if r.get("status") == "fail")
     report = {
         "mode": "online",
         "exe": str(exe),
@@ -1670,6 +1693,8 @@ def run_online(args: argparse.Namespace, data: dict[str, Any]) -> int:
         "skipped": skipped,
         "passed": passed,
         "failed": failed,
+        "cumulative_passed": cum_passed,
+        "cumulative_failed": cum_failed,
         "quota_stopped": quota_stopped,
         "checkpoint": str(ckpt_path),
         "key_presence": loaded,

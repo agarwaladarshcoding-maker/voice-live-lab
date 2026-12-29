@@ -20,10 +20,18 @@ use std::{
 const MAX_OUT: usize = 512 * 1024;
 const MAX_TEXT_CHARS: usize = 12_000;
 const MAX_MODELS: usize = 200;
-const STRIPPED_ENV: [&str; 2] = ["GEMINI_API_KEY", "SERPER_API_KEY"];
+const STRIPPED_ENV: [&str; 6] = [
+    "GEMINI_API_KEY",
+    "SERPER_API_KEY",
+    "BRAVE_SEARCH_API_KEY",
+    "ADA_SEARCH_API_BASE",
+    "ADA_READER_BASE",
+    "ADA_GOOGLE",
+];
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
+    fn getuid() -> u32;
 }
 
 /// Safe absolute path check for an executable file (never a directory or non-executable stub).
@@ -69,20 +77,32 @@ pub fn valid_model(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:".contains(&b))
 }
 
-/// Creates and locks down `temp_dir()/adaskive-opencode` (`0o700`), refusing symlinks.
+/// Creates and locks down a user-owned `0o700` sandbox directory, refusing symlinks and foreign owners.
 fn sandbox_dir() -> Result<PathBuf, String> {
-    sandbox_dir_at(&std::env::temp_dir().join("adaskive-opencode"))
+    let base = crate::settings::dir();
+    let dir = if base.components().count() > 1 {
+        base.join("opencode-sandbox")
+    } else {
+        std::env::temp_dir().join(format!("adaskive-opencode-{}", unsafe { getuid() }))
+    };
+    sandbox_dir_at(&dir)
 }
 
 fn sandbox_dir_at(d: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = unsafe { getuid() };
     if let Ok(meta) = fs::symlink_metadata(d) {
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
             return Err("unsafe opencode sandbox path".into());
         }
     } else {
         DirBuilder::new().recursive(true).mode(0o700).create(d).map_err(|e| e.to_string())?;
     }
     fs::set_permissions(d, Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let meta = fs::symlink_metadata(d).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+        return Err("unsafe opencode sandbox path".into());
+    }
     Ok(d.to_path_buf())
 }
 
@@ -147,10 +167,11 @@ fn run_cmd(bin: &Path, args: &[String], input: Option<&str>, dir: &Path, secs: u
         });
     }
 
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::channel::<(Vec<u8>, bool)>();
     if let Some(mut stdout) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut out = Vec::new();
+            let mut truncated = false;
             let mut buf = [0u8; 8192];
             while let Ok(n) = stdout.read(&mut buf) {
                 if n == 0 {
@@ -159,14 +180,19 @@ fn run_cmd(bin: &Path, args: &[String], input: Option<&str>, dir: &Path, secs: u
                 if out.len() < MAX_OUT {
                     let take = n.min(MAX_OUT - out.len());
                     out.extend_from_slice(&buf[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
                 }
             }
-            let _ = tx.send(out);
+            let _ = tx.send((out, truncated));
         });
     }
 
     let deadline = Instant::now() + Duration::from_secs(secs.max(1));
-    let bytes = loop {
+    let (bytes, truncated) = loop {
         if cancel.is_some_and(|c| c.load(SeqCst)) {
             kill_group(&mut child);
             return Err("cancelled".into());
@@ -179,19 +205,25 @@ fn run_cmd(bin: &Path, args: &[String], input: Option<&str>, dir: &Path, secs: u
         let wait = (deadline - now).min(Duration::from_millis(50));
         match rx.recv_timeout(wait) {
             Ok(b) => break b,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break Vec::new(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break (Vec::new(), false),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     };
 
-    // Wait briefly for exit after stdout closes; force-kill the process group if it lingers.
+    // Wait briefly for exit after stdout closes; force-kill the process group if it lingers or leaves grandchildren.
     let status = loop {
         if cancel.is_some_and(|c| c.load(SeqCst)) {
             kill_group(&mut child);
             return Err("cancelled".into());
         }
         match child.try_wait() {
-            Ok(Some(s)) => break s,
+            Ok(Some(s)) => {
+                let pid = child.id() as i32;
+                if pid > 1 {
+                    unsafe { kill(-pid, 9); }
+                }
+                break s;
+            }
             Ok(None) if Instant::now() >= deadline => {
                 kill_group(&mut child);
                 return Err("opencode timed out".into());
@@ -204,6 +236,9 @@ fn run_cmd(bin: &Path, args: &[String], input: Option<&str>, dir: &Path, secs: u
         }
     };
 
+    if truncated {
+        return Err("opencode output too large".into());
+    }
     let stdout = String::from_utf8_lossy(&bytes).into_owned();
     if !status.success() {
         return Err(match parse_events(&stdout) {
@@ -364,9 +399,13 @@ mod tests {
         let mut cmd = Command::new("/usr/bin/true");
         cmd.env("GEMINI_API_KEY", "secret-gemini");
         cmd.env("SERPER_API_KEY", "secret-serper");
+        cmd.env("BRAVE_SEARCH_API_KEY", "secret-brave");
+        cmd.env("ADA_SEARCH_API_BASE", "http://127.0.0.1:9999");
         sanitize_cmd(&mut cmd, Some("/Users/example"));
         assert_eq!(env_override(&cmd, "GEMINI_API_KEY"), Some(None));
         assert_eq!(env_override(&cmd, "SERPER_API_KEY"), Some(None));
+        assert_eq!(env_override(&cmd, "BRAVE_SEARCH_API_KEY"), Some(None));
+        assert_eq!(env_override(&cmd, "ADA_SEARCH_API_BASE"), Some(None));
         assert_eq!(env_override(&cmd, "HOME"), Some(Some("/Users/example".into())));
     }
 

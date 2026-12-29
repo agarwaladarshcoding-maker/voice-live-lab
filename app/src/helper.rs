@@ -10,10 +10,23 @@ pub fn agy() -> Option<PathBuf> {
 /// agy works in an empty folder, so it has nothing of the user's to look at.
 fn empty_dir() -> Option<PathBuf> { let d = std::env::temp_dir().join("adaskive-helper"); std::fs::create_dir_all(&d).ok()?; Some(d) }
 fn run(args: &[&str], secs: u64) -> Option<String> { run_until(args, secs, || false) }
+const STRIPPED_ENV: [&str; 6] = [
+    "GEMINI_API_KEY",
+    "SERPER_API_KEY",
+    "BRAVE_SEARCH_API_KEY",
+    "ADA_SEARCH_API_BASE",
+    "ADA_READER_BASE",
+    "ADA_GOOGLE",
+];
+fn sanitize_helper_env(c: &mut Command) {
+    if let Ok(h) = std::env::var("ADA_REAL_HOME") { c.env("HOME", h); }
+    for k in STRIPPED_ENV { c.env_remove(k); }
+}
 fn run_until(args: &[&str], secs: u64, off: fn() -> bool) -> Option<String> {
     let dir = empty_dir()?;
-    let mut c = Command::new(agy()?); if let Ok(h) = std::env::var("ADA_REAL_HOME") { c.env("HOME", h); }
-    let mut p = c.args(args).current_dir(dir).env_remove("GEMINI_API_KEY").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?; let t = Instant::now();
+    let mut c = Command::new(agy()?);
+    sanitize_helper_env(&mut c);
+    let mut p = c.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?; let t = Instant::now();
     loop { match p.try_wait().ok()? { Some(s) => { let mut o = String::new(); std::io::Read::read_to_string(p.stdout.as_mut()?, &mut o).ok()?; return s.success().then_some(o) } None if t.elapsed() >= Duration::from_secs(secs) || off() => { let _ = p.kill(); let _ = p.wait(); return None } None => std::thread::sleep(Duration::from_millis(50)) } }
 }
 /// "ok", "missing" (not installed) or "signin".
@@ -75,9 +88,14 @@ pub const DO: [&str; 19] = ["open", "click", "double click", "right click", "hov
 // ---- the limit ----
 /// Until when (seconds since 1970) agy has nothing left; 0 = it has.
 static EMPTY: AtomicU64 = AtomicU64::new(0);
+/// Per-backend transient rest timer for `agy` only (so an `agy` crash/exit never blocks OpenCode fallback).
+static AGY_REST: AtomicU64 = AtomicU64::new(0);
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 /// Seconds until agy can be used again, when its limit is used up.
 pub fn empty() -> Option<u64> { EMPTY.load(SeqCst).checked_sub(now()).filter(|&s| s > 0) }
+pub fn agy_resting() -> bool { AGY_REST.load(SeqCst) > now() }
+pub fn rest_agy(secs: u64) { AGY_REST.fetch_max(now().saturating_add(secs), SeqCst); }
+pub fn clear_agy_rest() { AGY_REST.store(0, SeqCst); }
 fn until(t: u64) { EMPTY.fetch_max(t, SeqCst); }
 /// "2026-12-29T19:08:58Z", also with parts of a second or an offset, as seconds since 1970.
 fn stamp(s: &str) -> Option<u64> {
@@ -141,7 +159,7 @@ fn choose_backend(mode: &str, agy_on: bool, agy_has_quota: bool, oc_bin: bool) -
 fn current_choice() -> (HelperChoice, bool) {
     let mode = crate::settings::active_helper_backend();
     let oc_bin = mode != "agy" && crate::opencode::bin().is_some();
-    choose_backend(mode, crate::settings::helper(), empty().is_none(), oc_bin)
+    choose_backend(mode, crate::settings::helper(), empty().is_none() && !agy_resting(), oc_bin)
 }
 
 /// True when the configured helper backend (`agy`, `opencode`, or `auto`) is enabled and available.
@@ -227,13 +245,15 @@ impl Partner {
         }
     }
     fn open_agy(first: &str, model: &str, on: Arc<dyn Fn(Option<String>) + Send + Sync>) -> Option<Partner> {
-        if !crate::settings::helper() || empty().is_some() { return None }
-        let mut c = Command::new(agy()?); if let Ok(h) = std::env::var("ADA_REAL_HOME") { c.env("HOME", h); }
-        let mut child = c.args(["--input-format", "stream-json", "--output-format", "stream-json"]).args(["--model", model]).args(REST).current_dir(empty_dir()?).env_remove("GEMINI_API_KEY").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        if !crate::settings::helper() || empty().is_some() || agy_resting() { return None }
+        let mut c = Command::new(agy()?);
+        sanitize_helper_env(&mut c);
+        let mut child = c.args(["--input-format", "stream-json", "--output-format", "stream-json"]).args(["--model", model]).args(REST).current_dir(empty_dir()?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let (stdin, out) = (child.stdin.take()?, child.stdout.take()?);
         std::thread::spawn(move || { for l in BufReader::new(out).lines().map_while(Result::ok) { if let Some(t) = serde_json::from_str(&l).ok().and_then(|v| quota(&trouble(&v)?, now())) { until(t) } if let Some(a) = answer(&l) { on(Some(a)) } } on(None) });
         let mut p = Partner { backend: Backend::Agy { child, stdin }, turns: 0 }; p.ask(first).then_some(p)
     }
+    pub fn is_opencode(&self) -> bool { matches!(self.backend, Backend::OpenCode { .. }) }
     fn open_opencode(role: &'static str, initial: Option<String>, model: Option<String>, on: Arc<dyn Fn(Option<String>) + Send + Sync>) -> Option<Partner> {
         crate::opencode::bin()?;
         let (tx, rx) = mpsc::channel::<String>();

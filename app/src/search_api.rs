@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const VERSION: &str = "10.10.4";
+pub const VERSION: &str = "10.10.5";
 const MAX_BODY: u64 = 2_000_000;
 const CONNECT_TIMEOUT_SECS: &str = "3";
 const MAX_TIMEOUT_SECS: &str = "8";
@@ -152,10 +152,12 @@ fn filter_hits(
 }
 
 fn valid_mock(v: &Value) -> bool {
-    v.is_object() && v["results"].is_array()
+    let Some(obj) = v.as_object() else { return false };
+    !obj.contains_key("error") && obj.get("results").is_some_and(Value::is_array)
 }
 fn valid_serper(v: &Value) -> bool {
     let Some(obj) = v.as_object() else { return false };
+    if obj.contains_key("error") { return false }
     match obj.get("organic") {
         Some(x) => x.is_array(),
         // Serper omits `organic` on some valid 0-result responses while including `searchParameters`.
@@ -164,16 +166,24 @@ fn valid_serper(v: &Value) -> bool {
 }
 fn valid_brave(v: &Value) -> bool {
     let Some(obj) = v.as_object() else { return false };
-    match obj.get("web").and_then(Value::as_object) {
-        Some(w) => match w.get("results") {
-            Some(r) => r.is_array(),
-            None => true,
-        },
-        None => !obj.contains_key("web") && obj.contains_key("query"),
+    if obj.contains_key("error") { return false }
+    match obj.get("web") {
+        Some(w) => w.as_object().and_then(|o| o.get("results")).is_some_and(Value::is_array),
+        None => false,
     }
 }
 fn valid_gemini(v: &Value) -> bool {
-    v.is_object() && v["candidates"].is_array()
+    let Some(obj) = v.as_object() else { return false };
+    if obj.contains_key("error") { return false }
+    obj.get("candidates").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+fn raw_len_empty(v: &Value, path: &[&str]) -> bool {
+    let mut cur = v;
+    for k in path {
+        let Some(next) = cur.get(*k) else { return true };
+        cur = next;
+    }
+    cur.as_array().is_some_and(|a| a.is_empty())
 }
 
 fn parse_mock(v: &Value, allow_loopback: bool, max_results: usize) -> Vec<Hit> {
@@ -401,6 +411,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
     let enc_q = crate::reader::enc(q);
     let mut trail = Vec::new();
     let mut any_configured = false;
+    let mut prior_failed = false;
     let mut clean_empty_provider: Option<&'static str> = None;
 
     // 1. Loopback test/mock override (strictly hidden/test only).
@@ -413,6 +424,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                     match curl_json(&url, "GET", &[("Accept", "application/json")], None) {
                         Ok((code, val)) if record_status(&mut trail, "mock", code, &val) => {
                             if !valid_mock(&val) {
+                                prior_failed = true;
                                 trail.push("mock:parse".into());
                             } else {
                                 let hits = parse_mock(&val, true, limit);
@@ -420,15 +432,20 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                                     trail.push("mock:ok".into());
                                     return finish_ok("mock", hits, trail, started);
                                 }
-                                clean_empty_provider.get_or_insert("mock");
-                                trail.push("mock:empty".into());
+                                if raw_len_empty(&val, &["results"]) {
+                                    clean_empty_provider.get_or_insert("mock");
+                                    trail.push("mock:empty".into());
+                                } else {
+                                    prior_failed = true;
+                                    trail.push("mock:filtered".into());
+                                }
                             }
                         }
-                        Ok(_) => {}
-                        Err(e) => trail.push(format!("mock:{e}")),
+                        Ok(_) => { prior_failed = true; }
+                        Err(e) => { prior_failed = true; trail.push(format!("mock:{e}")); }
                     }
                 }
-                None => trail.push("mock:invalid".into()),
+                None => { prior_failed = true; trail.push("mock:invalid".into()); }
             }
         }
     }
@@ -438,6 +455,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
         any_configured = true;
         let now = Instant::now();
         if SERPER_SPENT.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|u| u > now) {
+            prior_failed = true;
             trail.push("serper:cooldown".into());
         } else {
             let url = format!("{}/search", cfg.serper_base.trim_end_matches('/'));
@@ -451,6 +469,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                     }
                     if record_status(&mut trail, "serper", code, &val) {
                         if !valid_serper(&val) {
+                            prior_failed = true;
                             trail.push("serper:parse".into());
                         } else {
                             let hits = parse_serper(&val, cfg.allow_loopback, limit);
@@ -458,12 +477,19 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                                 trail.push("serper:ok".into());
                                 return finish_ok("serper", hits, trail, started);
                             }
-                            clean_empty_provider.get_or_insert("serper");
-                            trail.push("serper:empty".into());
+                            if raw_len_empty(&val, &["organic"]) {
+                                clean_empty_provider.get_or_insert("serper");
+                                trail.push("serper:empty".into());
+                            } else {
+                                prior_failed = true;
+                                trail.push("serper:filtered".into());
+                            }
                         }
+                    } else {
+                        prior_failed = true;
                     }
                 }
-                Err(e) => trail.push(format!("serper:{e}")),
+                Err(e) => { prior_failed = true; trail.push(format!("serper:{e}")); }
             }
         }
     } else {
@@ -475,6 +501,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
         any_configured = true;
         let now = Instant::now();
         if BRAVE_SPENT.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|u| u > now) {
+            prior_failed = true;
             trail.push("brave:cooldown".into());
         } else {
             let url = format!(
@@ -490,20 +517,28 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                     }
                     if record_status(&mut trail, "brave", code, &val) {
                         if !valid_brave(&val) {
+                            prior_failed = true;
                             trail.push("brave:parse".into());
                         } else {
                             let hits = parse_brave(&val, cfg.allow_loopback, limit);
                             if !hits.is_empty() {
                                 trail.push("brave:ok".into());
-                                if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Brave Search".into())); }
+                                if prior_failed && !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Brave Search".into())); }
                                 return finish_ok("brave", hits, trail, started);
                             }
-                            clean_empty_provider.get_or_insert("brave");
-                            trail.push("brave:empty".into());
+                            if raw_len_empty(&val, &["web", "results"]) {
+                                clean_empty_provider.get_or_insert("brave");
+                                trail.push("brave:empty".into());
+                            } else {
+                                prior_failed = true;
+                                trail.push("brave:filtered".into());
+                            }
                         }
+                    } else {
+                        prior_failed = true;
                     }
                 }
-                Err(e) => trail.push(format!("brave:{e}")),
+                Err(e) => { prior_failed = true; trail.push(format!("brave:{e}")); }
             }
         }
     } else {
@@ -526,6 +561,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
         for (idx, model) in GEMINI_MODELS.iter().enumerate() {
             let now = Instant::now();
             if SPENT.lock().unwrap_or_else(|e| e.into_inner())[idx].is_some_and(|u| u > now) {
+                prior_failed = true;
                 trail.push(format!("{model}:cooldown"));
                 continue;
             }
@@ -541,20 +577,30 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                     }
                     if record_status(&mut trail, model, code, &val) {
                         if !valid_gemini(&val) {
+                            prior_failed = true;
                             trail.push(format!("{model}:parse"));
                         } else {
                             let hits = parse_gemini(&val, cfg.allow_loopback, limit);
                             if !hits.is_empty() {
                                 trail.push(format!("{model}:ok"));
-                                if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback(format!("Gemini search ({model})"))); }
+                                if prior_failed && !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback(format!("Gemini search ({model})"))); }
                                 return finish_ok(model, hits, trail, started);
                             }
-                            clean_empty_provider.get_or_insert(model);
-                            trail.push(format!("{model}:empty"));
+                            if raw_len_empty(&val, &["candidates", "0", "groundingMetadata", "groundingChunks"])
+                                && val["candidates"][0]["groundingMetadata"]["groundingChunks"].as_array().is_some_and(|a| a.is_empty())
+                            {
+                                clean_empty_provider.get_or_insert(model);
+                                trail.push(format!("{model}:empty"));
+                            } else {
+                                prior_failed = true;
+                                trail.push(format!("{model}:filtered"));
+                            }
                         }
+                    } else {
+                        prior_failed = true;
                     }
                 }
-                Err(e) => trail.push(format!("{model}:{e}")),
+                Err(e) => { prior_failed = true; trail.push(format!("{model}:{e}")); }
             }
         }
     } else {
@@ -755,6 +801,19 @@ mod tests {
         assert_eq!(cooldown_secs(503, &Value::Null), Some(10));
         assert_eq!(cooldown_secs(400, &Value::Null), None);
         assert_eq!(cooldown_secs(200, &json!({"candidates": []})), None);
+    }
+
+    #[test]
+    fn valid_schemas_reject_errors_and_missing_results() {
+        assert!(!valid_brave(&json!({"web": {}})));
+        assert!(!valid_brave(&json!({"query": {"original": "x"}})));
+        assert!(!valid_brave(&json!({"error": "rate", "web": {"results": []}})));
+        assert!(valid_brave(&json!({"web": {"results": []}})));
+        assert!(!valid_serper(&json!({"error": "bad", "searchParameters": {}})));
+        assert!(!valid_gemini(&json!({"candidates": []})));
+        assert!(valid_gemini(&json!({"candidates": [{"groundingMetadata": {}}]})));
+        assert!(raw_len_empty(&json!({"organic": []}), &["organic"]));
+        assert!(!raw_len_empty(&json!({"organic": [{"link": "http://bad"}]}), &["organic"]));
     }
 
     #[test]

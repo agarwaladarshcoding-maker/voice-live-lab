@@ -11,7 +11,7 @@ extern "C" {
 }
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
-pub const VERSION: &str = "10.10.4";
+pub const VERSION: &str = "10.10.5";
 
 const BOX_SIZE: usize = 10;
 const MAX_BOXES: usize = 2;
@@ -133,8 +133,115 @@ fn stop_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+static HL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Minimal loopback forward proxy enforcing `fetch::checked` (public internet IPs only) on every
+/// `CONNECT` tunnel and plain `http://` request so headless Chrome cannot hit internal hosts via
+/// redirects, `<meta refresh>`, DNS rebinding, or JS `fetch()`.
+struct SsrfProxy { port: u16, stop: Arc<AtomicBool> }
+impl Drop for SsrfProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+        let _ = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], self.port)), Duration::from_millis(50));
+    }
+}
+impl SsrfProxy {
+    fn start() -> Result<Self, String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                if stop_bg.load(SeqCst) { break }
+                let Ok(stream) = conn else { continue };
+                std::thread::spawn(move || proxy_handle(stream));
+            }
+        });
+        Ok(SsrfProxy { port, stop })
+    }
+}
+fn parse_proxy_target(req_line: &str) -> Option<(bool, String, u16, String)> {
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?;
+    let target = parts.next()?;
+    let ver = parts.next().unwrap_or("HTTP/1.1");
+    if method.eq_ignore_ascii_case("CONNECT") {
+        let (h, p) = target.rsplit_once(':')?;
+        let host = h.trim_matches(['[', ']']).trim_end_matches('.').to_lowercase();
+        let port: u16 = p.parse().ok()?;
+        if port != 443 && port != 80 { return None }
+        return Some((true, host, port, String::new()));
+    }
+    let rest = target.strip_prefix("http://")?;
+    let (authority, path) = match rest.find('/') { Some(i) => (&rest[..i], &rest[i..]), None => (rest, "/") };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h.trim_matches(['[', ']']).trim_end_matches('.').to_lowercase(), p.parse::<u16>().ok()?),
+        None => (authority.trim_end_matches('.').to_lowercase(), 80),
+    };
+    if port != 80 && port != 443 { return None }
+    Some((false, host, port, format!("{method} {path} {ver}\r\n")))
+}
+fn proxy_handle(mut client: std::net::TcpStream) {
+    use std::io::{Read, Write};
+    let _ = client.set_read_timeout(Some(Duration::from_secs(4)));
+    let _ = client.set_write_timeout(Some(Duration::from_secs(4)));
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 1024];
+    let head_end = loop {
+        match client.read(&mut tmp) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break pos + 4 }
+                if buf.len() > 16_384 { return }
+            }
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]);
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let Some((is_connect, host, port, rewritten_first)) = parse_proxy_target(first) else {
+        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+    };
+    if !host.contains('.') || host.ends_with(".local") || host.ends_with(".localhost") || host.ends_with(".internal") {
+        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    let Ok(ip) = fetch::checked(&host, port) else {
+        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+    };
+    let Ok(mut upstream) = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::new(ip, port), Duration::from_secs(4)) else {
+        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+        return;
+    };
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(8)));
+    let _ = upstream.set_write_timeout(Some(Duration::from_secs(8)));
+    if is_connect {
+        if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_err() { return }
+    } else {
+        let _ = upstream.write_all(rewritten_first.as_bytes());
+        for l in lines {
+            if l.is_empty() { break }
+            if l.to_ascii_lowercase().starts_with("proxy-") { continue }
+            let _ = upstream.write_all(l.as_bytes());
+            let _ = upstream.write_all(b"\r\n");
+        }
+        let _ = upstream.write_all(b"\r\n");
+        if head_end < buf.len() { let _ = upstream.write_all(&buf[head_end..]); }
+    }
+    let (Ok(mut c2), Ok(mut u2)) = (client.try_clone(), upstream.try_clone()) else { return };
+    let t = std::thread::spawn(move || { let _ = std::io::copy(&mut c2, &mut u2); let _ = u2.shutdown(std::net::Shutdown::Write); });
+    let _ = std::io::copy(&mut upstream, &mut client);
+    let _ = client.shutdown(std::net::Shutdown::Write);
+    let _ = t.join();
+}
+
 /// Non-focus-stealing Tier-2 JS renderer using Chrome `--headless=new --dump-dom`
-/// with a throwaway temp profile. Strictly public SSRF-validated URLs only; never bypasses CAPTCHAs.
+/// with a throwaway temp profile and an SSRF-validating local proxy (`fetch::checked`).
+/// Strictly public URLs only; never bypasses CAPTCHAs.
 fn fetch_tier2_headless(url: &str, timeout_ms: u64, off: &dyn Fn() -> bool) -> Result<(String, Vec<(String, String)>), String> {
     use std::io::Read;
     use std::os::unix::fs::DirBuilderExt;
@@ -142,15 +249,18 @@ fn fetch_tier2_headless(url: &str, timeout_ms: u64, off: &dyn Fn() -> bool) -> R
     if !Path::new(CHROME_BIN).is_file() { return Err("chrome_absent".into()) }
     if quoted(url).is_none() { return Err("bad url".into()) }
     if !fetch::is_public_url(url) { return Err("not_public".into()) }
-    let tmp = std::env::temp_dir().join(format!("adaskive-hl-{}-{}", std::process::id(), Instant::now().elapsed().as_nanos() ^ (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u128))));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let proxy = SsrfProxy::start().map_err(|e| format!("proxy: {e}"))?;
+    let seq = HL_SEQ.fetch_add(1, SeqCst);
+    let tmp = std::env::temp_dir().join(format!("adaskive-hl-{}-{seq}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos())));
     std::fs::DirBuilder::new().mode(0o700).create(&tmp).map_err(|e| format!("tmp profile: {e}"))?;
     struct Cleanup(PathBuf);
     impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
     let _cleanup = Cleanup(tmp.clone());
 
-    let mut args = vec![
+    let args = vec![
         format!("--user-data-dir={}", tmp.display()),
+        format!("--proxy-server=http://127.0.0.1:{}", proxy.port),
+        "--proxy-bypass-list=<-loopback>".into(),
         "--headless=new".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
@@ -166,7 +276,6 @@ fn fetch_tier2_headless(url: &str, timeout_ms: u64, off: &dyn Fn() -> bool) -> R
         "--".into(),
         url.into(),
     ];
-    let _ = &mut args;
     let mut cmd = Command::new(CHROME_BIN);
     cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     unsafe { cmd.pre_exec(|| { setpgid(0, 0); Ok(()) }); }
@@ -187,6 +296,7 @@ fn fetch_tier2_headless(url: &str, timeout_ms: u64, off: &dyn Fn() -> bool) -> R
         }
     }
     stop_child(&mut child);
+    drop(proxy);
     let Some(bytes) = html_bytes else {
         return Err(if off() || stopped() { "stopped".into() } else { "headless_timeout".into() });
     };
@@ -198,26 +308,25 @@ fn fetch_tier2_headless(url: &str, timeout_ms: u64, off: &dyn Fn() -> bool) -> R
 }
 
 /// Runs headless Tier-2 `--dump-dom` fetches in parallel (capped at `TIER2_CONCURRENCY`), preserving input order.
-fn fetch_tier2_headless_batch(items: Vec<(usize, Hit, u8)>, timeout_ms: u64, off: &dyn Fn() -> bool) -> Vec<(usize, Hit, u8, u128, Result<(String, Vec<(String, String)>), String>)> {
+fn fetch_tier2_headless_batch(items: Vec<(usize, Hit, u8)>, timeout_ms: u64, off: &(dyn Fn() -> bool + Sync)) -> Vec<(usize, Hit, u8, u128, Result<(String, Vec<(String, String)>), String>)> {
     if items.is_empty() || off() || stopped() { return vec![] }
     let cap = TIER2_CONCURRENCY.min(items.len()).max(1);
-    let queue = Arc::new(Mutex::new(items.into_iter().enumerate().collect::<Vec<_>>()));
-    let out = Arc::new(Mutex::new(Vec::new()));
-    let mut handles = Vec::with_capacity(cap);
-    for _ in 0..cap {
-        let (queue, out) = (queue.clone(), out.clone());
-        handles.push(std::thread::spawn(move || loop {
-            if stopped() { break }
-            let next = queue.lock().unwrap().pop();
-            let Some((orig_idx, (rank, hit, depth))) = next else { break };
-            let t0 = Instant::now();
-            let res = fetch_tier2_headless(&hit.url, timeout_ms, &|| stopped());
-            let ms = t0.elapsed().as_millis();
-            out.lock().unwrap().push((orig_idx, rank, hit, depth, ms, res));
-        }));
-    }
-    for h in handles { let _ = h.join(); }
-    let mut rows = Arc::try_unwrap(out).map(|m| m.into_inner().unwrap()).unwrap_or_default();
+    let queue = Mutex::new(items.into_iter().enumerate().collect::<Vec<_>>());
+    let out = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..cap {
+            s.spawn(|| loop {
+                if off() || stopped() { break }
+                let next = queue.lock().unwrap().pop();
+                let Some((orig_idx, (rank, hit, depth))) = next else { break };
+                let t0 = Instant::now();
+                let res = fetch_tier2_headless(&hit.url, timeout_ms, off);
+                let ms = t0.elapsed().as_millis();
+                out.lock().unwrap().push((orig_idx, rank, hit, depth, ms, res));
+            });
+        }
+    });
+    let mut rows = out.into_inner().unwrap();
     rows.sort_by_key(|r| r.0);
     rows.into_iter().map(|(_, rank, hit, depth, ms, res)| (rank, hit, depth, ms, res)).collect()
 }
@@ -469,8 +578,20 @@ pub fn entity_mismatch(want: &str, answer: &str) -> bool {
         .map(|w| w.trim_matches(|c: char| ",;:?!()[]\"'’“”".contains(c)))
         .filter(|w| !w.is_empty())
         .collect();
-    let skip_prev = ["in", "on", "at", "of", "for", "from", "to", "by", "top", "best", "first", "last", "next", "under", "over", "about", "around", "step", "page", "part", "year", "years", "day", "days", "hour", "hours", "minute", "minutes", "since", "until", "after", "before", "between"];
+    let skip_prev = ["in", "on", "at", "by", "top", "best", "first", "last", "next", "under", "over", "about", "around", "step", "page", "part", "year", "years", "day", "days", "hour", "hours", "minute", "minutes", "since", "until", "after", "before", "between"];
+    let skip_lead = ["find", "compare", "list", "show", "get", "top", "best", "give", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"];
     let skip_next = ["year", "years", "month", "months", "day", "days", "hour", "hours", "minute", "minutes", "second", "seconds", "gb", "mb", "tb", "kb", "kg", "km", "lb", "lbs", "miles", "mile", "px", "hz", "khz", "mhz", "ghz", "percent", "%", "fps", "mm", "cm"];
+    // Check index-0 code/ID tokens such as `CVE-2099-12345` or `iPhone42`.
+    if let Some(tok0) = words.first().map(|w| w.trim_end_matches('.')) {
+        if tok0.len() >= 4
+            && tok0.bytes().any(|b| b.is_ascii_digit())
+            && tok0.bytes().any(|b| b.is_ascii_alphabetic())
+            && tok0.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+            && !has_exact_token(answer, tok0)
+        {
+            return true;
+        }
+    }
     for i in 1..words.len() {
         let prev = words[i - 1].to_lowercase();
         let tok = words[i];
@@ -478,6 +599,8 @@ pub fn entity_mismatch(want: &str, answer: &str) -> bool {
         if skip_prev.contains(&prev.as_str()) { continue }
         if !tok_clean.bytes().any(|b| b.is_ascii_digit()) { continue }
         if !tok_clean.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') { continue }
+        let prev_is_prep = matches!(prev.as_str(), "of" | "for" | "from" | "to");
+        if prev_is_prep && !tok_clean.bytes().any(|b| b.is_ascii_alphabetic()) { continue }
         // Ignore bare 4-digit years (e.g., "2024", "2026") and ordinals ("1st", "2nd").
         if tok_clean.len() == 4 && tok_clean.bytes().all(|b| b.is_ascii_digit()) {
             if let Ok(y) = tok_clean.parse::<u32>() {
@@ -493,9 +616,11 @@ pub fn entity_mismatch(want: &str, answer: &str) -> bool {
             && tok_clean.as_bytes()[1].is_ascii_digit();
         // Must look like a model/version/code token following a product/entity name.
         let prev_orig = words[i - 1];
+        let known_entity = ["iphone", "ipad", "macbook", "macos", "ios", "android", "windows", "python", "rust", "node", "nodejs", "postgres", "postgresql", "sqlite", "rfc", "iso", "cve", "http", "tls", "usb", "hdmi", "django", "react", "pixel", "galaxy", "switch", "redis", "openssl", "rtx"].contains(&prev.as_str());
         let looks_named = is_v_token
-            || prev_orig.chars().next().is_some_and(char::is_uppercase)
-            || ["iphone", "ipad", "macbook", "macos", "ios", "android", "windows", "python", "rust", "node", "nodejs", "postgres", "postgresql", "sqlite", "rfc", "iso", "cve", "http", "tls", "usb", "hdmi"].contains(&prev.as_str());
+            || known_entity
+            || (prev_is_prep && tok_clean.bytes().any(|b| b.is_ascii_alphabetic()))
+            || (prev_orig.chars().next().is_some_and(char::is_uppercase) && !(i == 1 && skip_lead.contains(&prev.as_str())));
         if !looks_named { continue }
         if !has_exact_token(answer, tok_clean) {
             return true;
@@ -568,7 +693,7 @@ fn combine_verdicts_for_goal(shards: &[Vec<BoxPage>], results: &[Result<BoxVerdi
             BoxStatus::Solved => {
                 if crate::habit::gives_up(&item.answer) {
                     denied.push(item);
-                } else if !want.is_empty() && entity_mismatch(want, &item.answer) {
+                } else if !want.is_empty() && entity_mismatch(want, &format!("{} {} {}", item.place, item.url, item.answer)) {
                     // Demote near-match entity substitutions (e.g., Python 3.7.4 for Python 7.4).
                     let note = format!("Skipped near-match substitution for goal (did not match exact entity/version): {}", cut(&item.answer, 140));
                     summary.push(note);
@@ -647,56 +772,55 @@ fn accept_local(box_num: usize, tier: u8, headless: bool, ms: u128, hit: &Hit, r
 }
 
 /// Tier 1: parallel SSRF-safe curl + browser UA scrape for one box of up to 10 pages.
-fn scrape_box_silent(items: Vec<(usize, Hit)>, off: &dyn Fn() -> bool, on: &dyn Fn(Event)) -> Vec<Scraped> {
+fn scrape_box_silent(items: Vec<(usize, Hit)>, off: &(dyn Fn() -> bool + Sync), on: &dyn Fn(Event)) -> Vec<Scraped> {
     if off() || stopped() { return vec![] }
-    let queue = Arc::new(Mutex::new(host_spread(items)));
-    let host_busy = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
-    let out = Arc::new(Mutex::new(Vec::<Scraped>::new()));
-    let mut handles = vec![];
-    let workers = FETCH_WORKERS.min(queue.lock().unwrap().len()).max(1);
-    for _ in 0..workers {
-        let (queue, host_busy, out) = (queue.clone(), host_busy.clone(), out.clone());
-        handles.push(std::thread::spawn(move || loop {
-            if stopped() { break }
-            let picked = {
-                let mut q = queue.lock().unwrap();
-                let mut hb = host_busy.lock().unwrap();
-                let pos = q.iter().position(|(_, h)| *hb.get(&google::place(h)).unwrap_or(&0) < MAX_PER_HOST);
-                match pos {
-                    Some(i) => {
-                        let item = q.remove(i);
-                        *hb.entry(google::place(&item.1)).or_insert(0) += 1;
-                        Some(item)
+    let spread = host_spread(items);
+    let workers = FETCH_WORKERS.min(spread.len()).max(1);
+    let queue = Mutex::new(spread);
+    let host_busy = Mutex::new(HashMap::<String, usize>::new());
+    let out = Mutex::new(Vec::<Scraped>::new());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                if off() || stopped() { break }
+                let picked = {
+                    let mut q = queue.lock().unwrap();
+                    let mut hb = host_busy.lock().unwrap();
+                    let pos = q.iter().position(|(_, h)| *hb.get(&google::place(h)).unwrap_or(&0) < MAX_PER_HOST);
+                    match pos {
+                        Some(i) => {
+                            let item = q.remove(i);
+                            *hb.entry(google::place(&item.1)).or_insert(0) += 1;
+                            Some(item)
+                        }
+                        None if q.is_empty() => None,
+                        None => Some(q.remove(0)),
                     }
-                    None if q.is_empty() => None,
-                    None => Some(q.remove(0)),
+                };
+                let Some((rank, hit)) = picked else { break };
+                let host = google::place(&hit);
+                let t = Instant::now();
+                let res = fetch::page(&hit.url);
+                let ms = t.elapsed().as_millis();
+                {
+                    let mut hb = host_busy.lock().unwrap();
+                    if let Some(c) = hb.get_mut(&host) { *c = c.saturating_sub(1); }
                 }
-            };
-            let Some((rank, hit)) = picked else { break };
-            let host = google::place(&hit);
-            let t = Instant::now();
-            let res = fetch::page(&hit.url);
-            let ms = t.elapsed().as_millis();
-            {
-                let mut hb = host_busy.lock().unwrap();
-                if let Some(c) = hb.get_mut(&host) { *c = c.saturating_sub(1); }
-            }
-            let scraped = match res {
-                Ok(f) => Scraped {
-                    hit: Hit { title: if hit.title.is_empty() { f.title } else { hit.title }, url: f.url },
-                    rank, status: FetchStatus::Ready, text: f.text, links: f.links, ms,
-                },
-                Err(FetchErr::Blocked(c)) => Scraped { hit, rank, status: FetchStatus::Blocked(c), text: String::new(), links: vec![], ms },
-                Err(FetchErr::RateLimited) => Scraped { hit, rank, status: FetchStatus::RateLimited, text: String::new(), links: vec![], ms },
-                Err(FetchErr::Empty) => Scraped { hit, rank, status: FetchStatus::NeedsJs, text: String::new(), links: vec![], ms },
-                Err(FetchErr::Other(e)) => Scraped { hit, rank, status: FetchStatus::Failed(e), text: String::new(), links: vec![], ms },
-            };
-            out.lock().unwrap().push(scraped);
-        }));
-    }
-    for h in handles { let _ = h.join(); }
-    let _ = off;
-    let mut list = Arc::try_unwrap(out).map(|m| m.into_inner().unwrap()).unwrap_or_default();
+                let scraped = match res {
+                    Ok(f) => Scraped {
+                        hit: Hit { title: if hit.title.is_empty() { f.title } else { hit.title }, url: f.url },
+                        rank, status: FetchStatus::Ready, text: f.text, links: f.links, ms,
+                    },
+                    Err(FetchErr::Blocked(c)) => Scraped { hit, rank, status: FetchStatus::Blocked(c), text: String::new(), links: vec![], ms },
+                    Err(FetchErr::RateLimited) => Scraped { hit, rank, status: FetchStatus::RateLimited, text: String::new(), links: vec![], ms },
+                    Err(FetchErr::Empty) => Scraped { hit, rank, status: FetchStatus::NeedsJs, text: String::new(), links: vec![], ms },
+                    Err(FetchErr::Other(e)) => Scraped { hit, rank, status: FetchStatus::Failed(e), text: String::new(), links: vec![], ms },
+                };
+                out.lock().unwrap().push(scraped);
+            });
+        }
+    });
+    let mut list = out.into_inner().unwrap();
     list.sort_by_key(|s| s.rank);
     for s in &list {
         let host = google::place(&s.hit);
@@ -874,7 +998,7 @@ pub fn run(job: Job, off: Arc<AtomicBool>, on: impl Fn(Event)) {
     drop(desk); on(Event::Done(r));
 }
 
-fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option<Desk>) -> Result<Report, String> {
+fn work(job: &Job, off: &(dyn Fn() -> bool + Sync), on: &dyn Fn(Event), keep: &mut Option<Desk>) -> Result<Report, String> {
     let t0 = Instant::now();
     let near = google::url("", 0).starts_with("http://127.");
     let least = if near { 60 } else { 400 };
@@ -1261,7 +1385,9 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 }
             }
             if !tier2_list.is_empty() {
-                if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Headless Chrome".into())); }
+                if Path::new(CHROME_BIN).is_file() && tier2_list.iter().any(|(_, h, _)| fetch::is_public_url(&h.url)) && !cfg!(test) && !crate::hidden::on() {
+                    crate::ui(crate::Ui::Fallback("Headless Chrome".into()));
+                }
                 let mut t2_pages: Vec<BoxPage> = vec![];
                 let mut windowed_retry: Vec<(usize, Hit, u8)> = vec![];
                 let batch = fetch_tier2_headless_batch(tier2_list, 9000, off);
@@ -1337,6 +1463,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                                     let ms = t2_start.elapsed().as_millis();
                                     if shot_tried < TIER3_LIMIT {
                                         shot_tried += 1;
+                                        if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Screen OCR".into())); }
                                         if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
                                             if let Some(bp) = accept_local(box_num, 3, false, ms, &hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
                                                 rep.good += 1; t2_pages.push(bp);
@@ -1531,6 +1658,12 @@ mod tests { use super::*;
         assert!(!entity_mismatch("best restaurants in 2024", "Here are the top restaurants this year."));
         assert!(!entity_mismatch("longest river in the world Nile vs Amazon", "The Nile and Amazon are the two longest rivers."));
         assert!(!entity_mismatch("POSIX signal number for SIGTERM and SIGKILL on Linux x86_64", "SIGTERM is 15 and SIGKILL is 9 on Linux."));
+        assert!(!entity_mismatch("Compare 2 laptops under 1000", "Here are two great laptops."));
+        assert!(entity_mismatch("CVE-2099-12345 exploit details", "CVE-2024-12345 was patched in 2024."));
+        assert!(entity_mismatch("specs for RTX5090", "The RTX4090 has 24 GB VRAM."));
+        assert_eq!(parse_proxy_target("CONNECT example.com:443 HTTP/1.1"), Some((true, "example.com".into(), 443, String::new())));
+        assert_eq!(parse_proxy_target("CONNECT 127.0.0.1:8080 HTTP/1.1"), None);
+        assert_eq!(parse_proxy_target("GET http://example.com/a HTTP/1.1"), Some((false, "example.com".into(), 80, "GET /a HTTP/1.1\r\n".into())));
 
         // Combiner demotes near-match substitution instead of returning Solved:
         let shards = vec![vec![bp(1, "Python 3.7.4", "https://www.python.org/downloads/release/python-374/")]];

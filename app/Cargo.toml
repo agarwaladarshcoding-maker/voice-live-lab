@@ -1,6 +1,6 @@
 [package]
 name = "adaskive"
-version = "10.10.4"
+version = "10.10.5"
 edition = "2021"
 
 [workspace]

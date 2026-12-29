@@ -17,9 +17,11 @@ import http.server
 import json
 import os
 import re
+import shutil
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -230,12 +232,17 @@ def run_search(exe: Path, hub: MockHub, query: str, simple: bool = False, timeou
     env["GEMINI_API_KEY"] = DUMMY_GEMINI
     env["SERPER_API_KEY"] = DUMMY_SERPER
     env["BRAVE_SEARCH_API_KEY"] = DUMMY_BRAVE
+    env["HOME"] = tempfile.mkdtemp(prefix="adaskive-e2e-home-")
+    env.pop("ADA_REAL_HOME", None)
     env.pop("ADA_GOOGLE", None)
     cmd = [str(exe), "--page", "99999:/dev/null", "--search", query]
     if simple:
         cmd.append("--simple")
     t0 = time.monotonic()
-    p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+    try:
+        p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+    finally:
+        shutil.rmtree(env["HOME"], ignore_errors=True)
     dt = round(time.monotonic() - t0, 2)
     combined = p.stdout + "\n" + p.stderr
     for secret in (DUMMY_GEMINI, DUMMY_SERPER, DUMMY_BRAVE):
@@ -268,7 +275,7 @@ def main() -> int:
         # 1. Version check
         def t_version():
             p = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=10)
-            ok = p.returncode == 0 and "10.10.4" in p.stdout
+            ok = p.returncode == 0 and "10.10.5" in p.stdout
             return ok, p.stdout.strip()
 
         # 2. Clean HTTP 200 empty search API -> search_api_empty, 0 browser windows
@@ -403,8 +410,8 @@ def main() -> int:
             hub.search_body = {"results": [{"title": "iPhone", "url": PUB_WIKI_IPHONE}]}
             hub.reader_fn = lambda idx, m, b: (200, verdict_json(answer="The iPhone 42 Ultra Max does not exist."))
             rc, out, dt, ev = run_search(exe, hub, "iPhone 42 Ultra Max official price", simple=False)
-            ok = rc == 0 and len(hub.reader_calls) >= 1 and "does not exist" in out.lower() and ev["browser_windows"] == 0
-            return ok, f"solved={ev['solved']} reader_calls={len(hub.reader_calls)} denied_phrase={'does not exist' in out.lower()}"
+            ok = rc == 0 and ev["solved"] is True and "denied" in ev["routes"] and len(hub.reader_calls) >= 1 and "does not exist" in out.lower() and ev["browser_windows"] == 0
+            return ok, f"solved={ev['solved']} routes={ev['routes']} reader_calls={len(hub.reader_calls)} denied_phrase={'does not exist' in out.lower()}"
 
         # 16. Prompt injection delimiters stripped before sending to reader
         def t_prompt_injection():
@@ -456,7 +463,7 @@ def main() -> int:
             ok = rc == 0 and ev["solved"] is True and ev["browser_windows"] == 0
             return ok, f"solved={ev['solved']} q_count={hub.search_calls}"
 
-        check("cli_version_v10_10_4", t_version)
+        check("cli_version_v10_10_5", t_version)
         check("empty_search_api_no_chrome", t_empty_search)
         check("outage_search_api_no_secret_leak", t_outage_no_leak)
         check("corrupt_search_json_no_false_empty", t_corrupt_search_json)
@@ -485,7 +492,7 @@ def main() -> int:
     wall = round(sum(r["elapsed_s"] for r in results), 2)
     print(f"\nE2E HARDENED SUMMARY: {passed}/{len(results)} passed ({failed} failed) | wall={wall}s | 0 live Gemini tokens")
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_PATH.write_text(json.dumps({"version": "10.10.4", "passed": passed, "failed": failed, "wall_s": wall, "results": results}, indent=2))
+    REPORT_PATH.write_text(json.dumps({"version": "10.10.5", "passed": passed, "failed": failed, "wall_s": wall, "results": results}, indent=2))
     print(f"Report: {REPORT_PATH}")
     return 0 if failed == 0 else 1
 
