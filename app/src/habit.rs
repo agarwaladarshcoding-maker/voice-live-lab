@@ -2,13 +2,37 @@
 use crate::{pad::TRIES, screen::Screen};
 use std::{collections::VecDeque, hash::{Hash, Hasher}};
 
+pub const VERSION: &str = "10.10.2";
+
 #[derive(Default)]
 pub struct Habit { misses: u32, good: u32, seen: VecDeque<u64>, /** The question must be looked up now; steps wait until then. */ pub must: bool, /** How often a step was refused because of that. */ pub refused: u32, /** The steps that were found. */ pub how: String }
 
+fn is_browser_or_chat(app: &str) -> bool {
+    let l = app.trim().to_lowercase();
+    let words: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    ["safari", "chrome", "firefox", "arc", "brave", "edge", "opera", "zen", "mail", "messages", "whatsapp", "slack", "discord", "telegram", "teams", "signal", "outlook"]
+        .iter()
+        .any(|k| words.contains(k))
+}
+fn is_numeric_expr(t: &str) -> bool {
+    let t = t.trim();
+    !t.is_empty() && t.chars().any(|c| c.is_ascii_digit()) && t.chars().all(|c| c.is_ascii_digit() || ".,+-*/=%() ×÷−".contains(c))
+}
 /// What a screen shows, without digits (clocks, counters) and without the keyboard focus.
+/// Keeps digits for Calculator and for standalone numeric/expression labels in non-browser/non-chat apps.
 pub fn shape(s: &Screen) -> u64 {
-    let plain = |t: &str| t.chars().filter(|c| !c.is_ascii_digit()).collect::<String>(); let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&s.app, &s.url, plain(&s.title)).hash(&mut h); for i in &s.items { (&i.role, plain(&i.label), &i.value, i.on, i.off).hash(&mut h) } h.finish()
+    let plain = |t: &str| t.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+    let calc = s.app.eq_ignore_ascii_case("Calculator");
+    let keep_expr = !calc && !is_browser_or_chat(&s.app);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let title = if calc { s.title.clone() } else { plain(&s.title) };
+    (&s.app, &s.url, title).hash(&mut h);
+    for i in &s.items {
+        let label = if calc || (keep_expr && is_numeric_expr(&i.label)) { i.label.clone() } else { plain(&i.label) };
+        let value = if calc || (keep_expr && is_numeric_expr(&i.value)) { i.value.clone() } else { plain(&i.value) };
+        (&i.role, label, value, i.on, i.off).hash(&mut h);
+    }
+    h.finish()
 }
 /// Steps that must show something on the screen. A shortcut or a menu command (save, copy) may work without any sign; typing and files are checked in other ways.
 pub fn shows(what: &str, target: &str) -> bool { matches!(what, "click" | "click text" | "double click" | "right click" | "hover" | "select" | "drag") || what == "press" && matches!(target.trim().to_lowercase().as_str(), "return" | "enter" | "space") }
@@ -53,4 +77,24 @@ mod tests { use super::*;
     #[test] fn work_that_goes_on_is_not_disturbed() { let mut h = Habit::default(); for i in 0..60 { assert!(!h.step(i % 6 == 0, false, false, i)) } }
     #[test] fn some_steps_work_without_a_sign() { assert!(shows("click", "3")); assert!(shows("press", "Return")); for (w, t) in [("press", "cmd+s"), ("menu", "File > Save"), ("run", "ls"), ("type", ""), ("scroll", "down")] { assert!(!shows(w, t), "{w}") } }
     #[test] fn giving_up_is_noticed() { for t in ["I couldn’t find the delete button.", "It is not possible to edit it.", "I can't do that.", "Sorry, I can't.", "I have checked the menus, so I cannot pin it.", "I have starred it. However, the app does not support scheduling calls.", "I have starred it but could not mute Kabir.", "The app does not allow it.", "WhatsApp on Mac does not natively support different sounds.", "There are no official platforms offering the latest One Piece episodes for free."] { assert!(gives_up(t), "{t}") } for t in ["I have blocked Vikram so he cannot message you.", "Vikram is now blocked so he cannot message you.", "Vikram has been blocked and cannot message you anymore.", "I've locked the note so that nobody can't open it.", "The message is deleted.", "Ravi wrote: see you at 5.", "It is on. The support page is open.", "Ravi wrote “there is no milk”."] { assert!(!gives_up(t), "{t}") } }
+    fn scr(app: &str, title: &str, labels: &[&str]) -> Screen {
+        use crate::{ffi::{cfstr, CGRect}, screen::Ax};
+        let items = labels.iter().map(|l| crate::screen::Item { role: "text".into(), label: (*l).into(), value: String::new(), frame: CGRect::default(), el: Ax(cfstr("x")), on: false, off: false, near: String::new() }).collect();
+        Screen { app: app.into(), title: title.into(), items, ..Screen::none() }
+    }
+    #[test] fn calculator_display_states_have_distinct_shapes() {
+        let states = ["0", "2", "2+2", "4", "4+2", "6"];
+        let hashes: Vec<u64> = states.iter().map(|d| shape(&scr("Calculator", "Calculator", &[d]))).collect();
+        for i in 0..hashes.len() {
+            for j in (i + 1)..hashes.len() {
+                assert_ne!(hashes[i], hashes[j], "{} vs {} collided", states[i], states[j]);
+            }
+        }
+        assert_ne!(shape(&scr("Calculator", "Result 4", &[])), shape(&scr("Calculator", "Result 6", &[])));
+    }
+    #[test] fn clocks_and_browser_counters_still_collapse() {
+        assert_eq!(shape(&scr("Safari", "Inbox (3)", &["12:34", "42"])), shape(&scr("Safari", "Inbox (7)", &["12:35", "99"])));
+        assert_eq!(shape(&scr("Finder", "Window", &["12:34:56"])), shape(&scr("Finder", "Window", &["09:05:11"])));
+        assert_ne!(shape(&scr("Finder", "Window", &["2+2"])), shape(&scr("Finder", "Window", &["4+2"])));
+    }
 }

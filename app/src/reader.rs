@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 use std::{io::Write, process::{Command, Stdio}};
 /// Small models, fastest healthy pool first. Each has its own free limit (500/day for 3.5-flash-lite and 2.5-flash, 20/day for 2.5-flash-lite).
-pub const VERSION: &str = "10.10.1";
+pub const VERSION: &str = "10.10.2";
 const MODELS: [&str; 4] = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
 /// Which model answered, the failover trail, and total wall time.
 #[derive(Debug, Clone, Default)]

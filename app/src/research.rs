@@ -1,11 +1,17 @@
-//! The reader: one visible Chrome window (single tab, never 5 tabs) opens 1 query at a time.
+//! The reader: silent Search API first (0 browser windows, 0 focus steal), falling back to an isolated separate-profile Chrome window only when API search fails or returns empty.
 //! Results are processed in two local boxes: Box 1 (pages 1-10), and Box 2 (pages 11-20) only if Box 1 did not solve the goal.
-//! Each URL uses a 4-tier ladder: (1) SSRF-safe curl + browser UA, (2) single reused Chrome tab + scroll, (3) screenshot OCR/vision for visual/thin pages, (4) Google AI Overview / AI context hint.
-//! Each box is sharded across up to 3 parallel fast JSON workers (reader::dig_box), combined in pure code (tie-break via reader::settle only on clash), stopping immediately once solved.
+//! Each URL uses a 4-tier ladder: (1) SSRF-safe curl + browser UA, (2) isolated single-window fallback, (3) screenshot OCR/vision for visual/thin pages, (4) Google AI Overview / AI context hint.
+//! Each box is sharded across up to 3 parallel fast JSON workers (reader::dig_box) raced over mpsc::channel with early-stop on a high-confidence Solved verdict.
 use crate::{fetch::{self, FetchErr}, google::{self, Hit}, hands, pad::Page, privacy, reader::{self, BoxPage, BoxStatus, BoxVerdict, Confidence, WorkerMeta}, screen::{self, Screen}, see, settings, stopped};
 use serde_json::{json, Value};
-use std::{collections::HashMap, process::Command, sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc, Mutex}, time::{Duration, Instant}};
-pub const VERSION: &str = "10.10.1";
+use std::{collections::HashMap, os::unix::process::CommandExt, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
+extern "C" {
+    fn setpgid(pid: i32, pgid: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
+pub const VERSION: &str = "10.10.2";
 
 const BOX_SIZE: usize = 10;
 const MAX_BOXES: usize = 2;
@@ -49,52 +55,161 @@ fn bad(text: &str, q: &str, least: usize) -> Option<&'static str> { if guarded(t
 const WALLED: [(&str, &[&str]); 8] = [("instagram.com", &["instagram"]), ("facebook.com", &["facebook"]), ("tiktok.com", &["tiktok"]), ("pinterest.com", &["pinterest"]), ("threads.net", &["threads"]), ("threads.com", &["threads"]), ("x.com", &["x", "twitter"]), ("twitter.com", &["x", "twitter"])];
 fn walled(site: &str, words: &str) -> bool { WALLED.iter().any(|(w, names)| (site == *w || site.ends_with(&format!(".{w}")) || *w == "pinterest.com" && site.starts_with("pinterest.")) && !words.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| names.contains(&x))) }
 
-// ---- single-window, single-tab browser desk ----
+// ---- isolated separate-profile Chrome fallback (flags inspired by Browser-Use, MIT) ----
+const CHROME_BIN: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const LIKE_CHROME: [&str; 8] = ["Google Chrome", "Brave Browser", "Arc", "Microsoft Edge", "Vivaldi", "Chromium", "Opera", "Comet"];
 fn osa(app: &str, body: &str) -> Result<String, String> {
+    let app = app.replace('\\', "\\\\").replace('"', "\\\"");
     let o = Command::new("/usr/bin/osascript").args(["-e", &format!("tell application \"{app}\"\n{body}\nend tell")]).output().map_err(|e| e.to_string())?;
     if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) }
 }
-fn quoted(u: &str) -> Option<String> { (u.starts_with("http") && !u.chars().any(|c| c.is_control() || c.is_whitespace() || "\"\\".contains(c))).then(|| format!("\"{u}\"")) }
+fn quoted(u: &str) -> Option<String> { ((u.starts_with("http://") || u.starts_with("https://")) && !u.chars().any(|c| c.is_control() || c.is_whitespace() || "\"\\".contains(c))).then(|| format!("\"{u}\"")) }
+
+/// Chromium launch flags for an isolated search profile (never touching the user's personal profile/tabs).
+pub fn isolated_chrome_args(profile: &Path, url: &str, headless: bool) -> Vec<String> {
+    let mut args = vec![
+        format!("--user-data-dir={}", profile.display()),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        "--disable-default-apps".into(),
+        "--disable-sync".into(),
+        "--metrics-recording-only".into(),
+        "--disable-background-networking".into(),
+        "--mute-audio".into(),
+        "--password-store=basic".into(),
+        "--use-mock-keychain".into(),
+        "--disable-background-timer-throttling".into(),
+        "--disable-backgrounding-occluded-windows".into(),
+        "--disable-renderer-backgrounding".into(),
+    ];
+    args.push(if headless { "--headless=new" } else { "--new-window" }.into());
+    args.push("--".into());
+    args.push(url.into());
+    args
+}
+
+fn search_profile_dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = settings::dir();
+    std::fs::create_dir_all(&base).map_err(|e| format!("background_unavailable: profile base: {e}"))?;
+    let dir = base.join("search-profile");
+    if !dir.exists() {
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| format!("background_unavailable: profile dir: {e}"))?;
+    }
+    let lock = dir.join("SingletonLock");
+    if let Ok(target) = std::fs::read_link(&lock) {
+        if let Some(pid_s) = target.to_string_lossy().rsplit_once('-').map(|(_, p)| p.to_string()) {
+            if !pid_s.is_empty() && pid_s.bytes().all(|b| b.is_ascii_digit()) {
+                let alive = Command::new("/bin/kill").args(["-0", &pid_s]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+                if alive { return Err("background_unavailable: search-profile SingletonLock held".into()) }
+            }
+        }
+    }
+    Ok(dir)
+}
+
+fn spawn_isolated(args: &[String]) -> std::io::Result<Child> {
+    let mut cmd = Command::new(CHROME_BIN);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Put Chrome in its own process group so stop_child() cleans up GPU/Renderer/Network helpers too.
+    unsafe { cmd.pre_exec(|| { setpgid(0, 0); Ok(()) }); }
+    cmd.spawn()
+}
+
+fn stop_child(child: &mut Child) {
+    let pid = child.id() as i32;
+    if pid > 1 { unsafe { kill(-pid, SIGTERM); } }
+    let t = Instant::now();
+    while t.elapsed().as_millis() < 600 {
+        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+            if pid > 1 { unsafe { kill(-pid, SIGKILL); } }
+            return
+        }
+        nap(40);
+    }
+    if pid > 1 { unsafe { kill(-pid, SIGKILL); } }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 enum Desk {
-    /// One dedicated window, always reusing its single active tab (never 5 tabs).
-    Window { app: String, id: String, pid: i32 },
+    /// Separate-profile Chrome window launched directly without hijacking the user's personal profile.
+    Isolated { child: Child, pid: i32, profile: PathBuf, url: String },
+    /// Last-resort AppleScript window when `/Applications/Google Chrome.app` binary is absent.
+    Window { app: String, id: String, pid: i32, background_only: bool },
     /// Plain fallback for non-Chrome browsers and tests/hidden.swift.
     Plain { opened: Option<(i32, String, String)> },
 }
 impl Desk {
-    fn open(first: &str) -> Result<(Desk, String), String> {
-        let app = settings::browser().unwrap_or_default();
-        if !crate::hidden::on() && LIKE_CHROME.contains(&app.as_str()) {
-            if let Some(u) = quoted(first) {
-                match osa(&app, &format!("set w to make new window\nset URL of active tab of w to {u}\nactivate\nreturn (id of w as text) & \" \" & (id of active tab of w as text)")) {
-                    Ok(r) => {
-                        let (w, tab) = r.split_once(' ').ok_or("the browser gave no window")?;
-                        let mut d = Desk::Window { app: app.clone(), id: w.into(), pid: 0 };
-                        let t = Instant::now();
-                        while t.elapsed().as_millis() < 2500 && !stopped() {
-                            if let Some(f) = screen::front_app().filter(|f| f.1 == app) {
-                                if let Desk::Window { pid, .. } = &mut d { *pid = f.0 }
-                                let _ = screen::read(); /* asks the browser to describe its pages */
-                                return Ok((d, tab.into()))
-                            }
-                            nap(80);
-                        }
-                        return Err("the browser did not come to the front".into())
-                    }
-                    Err(e) => eprintln!("  no window of its own: {e}"),
+    fn open_isolated(first: &str, background_only: bool) -> Result<(Desk, String), String> {
+        if crate::hidden::on() { return Ok((Desk::Plain { opened: None }, first.into())) }
+        let u = quoted(first).ok_or("bad url")?;
+        if Path::new(CHROME_BIN).is_file() {
+            let profile = search_profile_dir()?;
+            // AX screen::read/whole needs a real window surface, so headless=false here; never activate when background_only.
+            let args = isolated_chrome_args(&profile, first, false);
+            let mut child = spawn_isolated(&args)
+                .map_err(|e| format!("background_unavailable: failed to spawn isolated Chrome: {e}"))?;
+            let pid = child.id() as i32;
+            let t = Instant::now();
+            while t.elapsed().as_millis() < 4000 && !stopped() {
+                if let Ok(Some(st)) = child.try_wait() {
+                    return Err(format!("background_unavailable: isolated Chrome exited ({st})"))
                 }
+                if screen::page_url(pid).is_some() {
+                    return Ok((Desk::Isolated { child, pid, profile, url: first.into() }, first.into()))
+                }
+                if !background_only { screen::activate(pid); }
+                nap(120);
+            }
+            stop_child(&mut child);
+            return Err("background_unavailable: isolated Chrome window was not readable".into())
+        }
+        // Last resort only when Chrome binary is not installed at CHROME_BIN.
+        let app = settings::browser().unwrap_or_default();
+        if LIKE_CHROME.contains(&app.as_str()) {
+            let act = if background_only { "" } else { "\nactivate" };
+            match osa(&app, &format!("set w to make new window\nset URL of active tab of w to {u}{act}\nreturn (id of w as text) & \" \" & (id of active tab of w as text)")) {
+                Ok(r) => {
+                    let (w, tab) = r.split_once(' ').ok_or("the browser gave no window")?;
+                    let mut d = Desk::Window { app: app.clone(), id: w.into(), pid: 0, background_only };
+                    let t = Instant::now();
+                    while t.elapsed().as_millis() < 2500 && !stopped() {
+                        if let Some(f) = screen::front_app().filter(|f| f.1 == app) {
+                            if let Desk::Window { pid, .. } = &mut d { *pid = f.0 }
+                            let _ = screen::read();
+                            return Ok((d, tab.into()))
+                        }
+                        if background_only { return Err("background_unavailable: browser not in foreground".into()) }
+                        nap(80);
+                    }
+                    return Err("the browser did not come to the front".into())
+                }
+                Err(e) => eprintln!("  no window of its own: {e}"),
             }
         }
         Ok((Desk::Plain { opened: None }, first.into()))
     }
-    fn dedicated(&self) -> bool { matches!(self, Desk::Window { .. }) }
-    /// Navigates the single reused tab to `url` (never opens additional tabs).
+    fn dedicated(&self) -> bool { matches!(self, Desk::Isolated { .. } | Desk::Window { .. }) }
+    fn is_isolated(&self) -> bool { matches!(self, Desk::Isolated { .. }) }
+    /// Navigates the single reused window/tab to `url` (never opens additional tabs or touches personal Chrome).
     fn navigate(&mut self, url: &str) -> Result<(), String> {
         match self {
-            Desk::Window { app, id, .. } => {
+            Desk::Isolated { child, pid, profile, url: cur } => {
+                let _ = quoted(url).ok_or("bad url")?;
+                stop_child(child);
+                let args = isolated_chrome_args(profile, url, false);
+                let next = spawn_isolated(&args)
+                    .map_err(|e| format!("background_unavailable: {e}"))?;
+                *pid = next.id() as i32;
+                *child = next;
+                *cur = url.into();
+                Ok(())
+            }
+            Desk::Window { app, id, background_only, .. } => {
                 let u = quoted(url).ok_or("bad url")?;
-                osa(app, &format!("set URL of active tab of window id {id} to {u}\nactivate")).map(|_| ())
+                let act = if *background_only { "" } else { "\nactivate" };
+                osa(app, &format!("set URL of active tab of window id {id} to {u}{act}")).map(|_| ())
             }
             Desk::Plain { .. } => {
                 self.close();
@@ -112,20 +227,22 @@ impl Desk {
             }
         }
     }
-    fn reload(&self) {
+    fn reload(&mut self) {
         match self {
+            Desk::Isolated { url, .. } => { let u = url.clone(); let _ = self.navigate(&u); }
             Desk::Window { app, id, .. } => { let _ = osa(app, &format!("reload active tab of window id {id}")); }
             Desk::Plain { .. } => if let Some(s) = screen::read() { let _ = hands::run("press", "cmd+r", "", &s); }
         }
     }
     fn pid(&self) -> Option<i32> {
         match self {
-            Desk::Window { pid, .. } => Some(*pid),
+            Desk::Isolated { pid, .. } | Desk::Window { pid, .. } => Some(*pid),
             Desk::Plain { .. } => screen::front_app().map(|a| a.0),
         }
     }
     fn close(&mut self) {
         match self {
+            Desk::Isolated { child, .. } => stop_child(child),
             Desk::Window { app, id, .. } => { let _ = osa(app, &format!("close window id {id}")); }
             Desk::Plain { opened } => if let Some((pid, title, url)) = opened.take() {
                 if crate::hidden::on() { return }
@@ -313,6 +430,7 @@ fn accept_local(box_num: usize, tier: u8, ms: u128, hit: &Hit, rank: usize, text
 
 /// Tier 1: parallel SSRF-safe curl + browser UA scrape for one box of up to 10 pages.
 fn scrape_box_silent(items: Vec<(usize, Hit)>, off: &dyn Fn() -> bool, on: &dyn Fn(Event)) -> Vec<Scraped> {
+    if off() || stopped() { return vec![] }
     let queue = Arc::new(Mutex::new(host_spread(items)));
     let host_busy = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
     let out = Arc::new(Mutex::new(Vec::<Scraped>::new()));
@@ -375,45 +493,121 @@ fn scrape_box_silent(items: Vec<(usize, Hit)>, off: &dyn Fn() -> bool, on: &dyn 
     list
 }
 
-/// Runs up to 3 parallel sharded JSON workers on `pages`, emitting structured `box_worker` events showing exact model and failover trail.
-fn judge_box(box_num: usize, pages: &[BoxPage], ai_overview: &str, want: &str, on: &dyn Fn(Event)) -> (Vec<Vec<BoxPage>>, Vec<Result<BoxVerdict, String>>) {
-    let shards = shard_pages(pages, SHARD_WORKERS);
-    on(Event::Log(format!("  Running {} parallel JSON worker{} on {} page{}", shards.len(), if shards.len() == 1 { "" } else { "s" }, pages.len(), if pages.len() == 1 { "" } else { "s" })));
-    let mut handles = vec![];
-    for (idx, shard) in shards.iter().cloned().enumerate() {
-        let ov = if idx == 0 { ai_overview.to_string() } else { String::new() };
-        let w = want.to_string();
-        handles.push(std::thread::spawn(move || reader::dig_box_meta(&shard, &ov, &w, idx)));
+/// Outcome of racing parallel worker threads with early-stop on a high-confidence Solved verdict.
+#[derive(Debug)]
+pub struct RaceResult {
+    /// Results aligned by worker index; `None` means the worker was skipped after early stop.
+    pub results: Vec<Option<(Result<BoxVerdict, String>, WorkerMeta)>>,
+    pub winner_worker: Option<usize>,
+    pub early_stop_ms: Option<u128>,
+    pub skipped_workers: usize,
+}
+
+/// Spawns `count` workers over `mpsc::channel`, invokes `on_result` as each finishes,
+/// and when `allow_early_stop` is true returns immediately (detaching remaining threads)
+/// the moment any worker produces `Ok(v)` with `Solved && High && !needs_corroboration && !gives_up`.
+pub fn race_workers<F, C>(count: usize, allow_early_stop: bool, run: F, mut on_result: C) -> RaceResult
+where
+    F: Fn(usize) -> (Result<BoxVerdict, String>, WorkerMeta) + Send + Sync + 'static,
+    C: FnMut(usize, &(Result<BoxVerdict, String>, WorkerMeta)),
+{
+    let t0 = Instant::now();
+    let mut results: Vec<Option<(Result<BoxVerdict, String>, WorkerMeta)>> = (0..count).map(|_| None).collect();
+    if count == 0 {
+        return RaceResult { results, winner_worker: None, early_stop_ms: None, skipped_workers: 0 };
     }
-    let out: Vec<(Result<BoxVerdict, String>, WorkerMeta)> = handles.into_iter().map(|h| h.join().unwrap_or_else(|_| (Err("worker panicked".into()), WorkerMeta::default()))).collect();
-    for (i, (shard, (v, meta))) in shards.iter().zip(out.iter()).enumerate() {
-        let ranks: Vec<String> = shard.iter().map(|p| format!("#{}", p.rank)).collect();
-        let urls: Vec<String> = shard.iter().map(|p| p.url.clone()).collect();
-        let rank_str = ranks.join(",");
-        match v {
-            Ok(v) => {
-                on(Event::Log(format!("  [Worker {} pages {rank_str}] {:?} ({:?}) model={} {}ms key=\"{}\" date=\"{}\" shot={}", i + 1, v.status, v.confidence, meta.model, meta.latency_ms, v.key_value, v.source_date, v.needs_screenshot)));
-                on(Event::Box("box_worker", json!({
-                    "box": box_num, "worker": i + 1, "pages": ranks, "urls": urls,
-                    "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms,
-                    "status": format!("{:?}", v.status).to_lowercase(),
-                    "confidence": format!("{:?}", v.confidence).to_lowercase(),
-                    "key_value": v.key_value, "source_date": v.source_date,
-                    "needs_screenshot": v.needs_screenshot,
-                    "summary": v.other_summary, "suggested_query": v.suggested_next_query,
-                })));
-            }
-            Err(e) => {
-                on(Event::Log(format!("  [Worker {} pages {rank_str}] failed ({}): {e}", i + 1, meta.model)));
-                on(Event::Box("box_worker", json!({
-                    "box": box_num, "worker": i + 1, "pages": ranks, "urls": urls,
-                    "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms,
-                    "status": "failed", "error": e,
-                })));
-            }
+    let (tx, rx) = mpsc::channel();
+    let run = Arc::new(run);
+    for idx in 0..count {
+        let (tx, run) = (tx.clone(), run.clone());
+        std::thread::spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(idx)))
+                .unwrap_or_else(|_| (Err("worker panicked".into()), WorkerMeta::default()));
+            let _ = tx.send((idx, res));
+        });
+    }
+    drop(tx);
+    let mut received = 0usize;
+    while received < count {
+        let Ok((idx, item)) = rx.recv() else { break };
+        received += 1;
+        on_result(idx, &item);
+        let fast_win = allow_early_stop && matches!(
+            &item.0,
+            Ok(v) if v.status == BoxStatus::Solved
+                && v.confidence == Confidence::High
+                && !v.needs_corroboration
+                && !crate::habit::gives_up(&v.answer)
+        );
+        results[idx] = Some(item);
+        if fast_win {
+            return RaceResult {
+                results,
+                winner_worker: Some(idx),
+                early_stop_ms: Some(t0.elapsed().as_millis()),
+                skipped_workers: count.saturating_sub(received),
+            };
         }
     }
-    let verdicts = out.into_iter().map(|(v, _)| v).collect();
+    RaceResult { results, winner_worker: None, early_stop_ms: None, skipped_workers: 0 }
+}
+
+/// Runs up to 3 parallel sharded JSON workers on `pages`, emitting each `box_worker` event immediately.
+/// Early-stops on a high-confidence Solved verdict ONLY when `allow_early_stop` is true (simple static facts),
+/// so recency/watch/comparison jobs always check every shard for conflicts before picking a winner.
+fn judge_box(box_num: usize, pages: &[BoxPage], ai_overview: &str, want: &str, allow_early_stop: bool, on: &dyn Fn(Event)) -> (Vec<Vec<BoxPage>>, Vec<Result<BoxVerdict, String>>) {
+    let shards = shard_pages(pages, SHARD_WORKERS);
+    on(Event::Log(format!("  Running {} parallel JSON worker{} on {} page{}", shards.len(), if shards.len() == 1 { "" } else { "s" }, pages.len(), if pages.len() == 1 { "" } else { "s" })));
+    let shards_run = shards.clone();
+    let overview = ai_overview.to_string();
+    let goal = want.to_string();
+    let race = race_workers(
+        shards.len(),
+        allow_early_stop,
+        move |idx| {
+            let ov = if idx == 0 { overview.as_str() } else { "" };
+            reader::dig_box_meta(&shards_run[idx], ov, &goal, idx)
+        },
+        |i, (v, meta)| {
+            let shard = &shards[i];
+            let ranks: Vec<String> = shard.iter().map(|p| format!("#{}", p.rank)).collect();
+            let urls: Vec<String> = shard.iter().map(|p| p.url.clone()).collect();
+            let rank_str = ranks.join(",");
+            match v {
+                Ok(v) => {
+                    on(Event::Log(format!("  [Worker {} pages {rank_str}] {:?} ({:?}) model={} {}ms key=\"{}\" date=\"{}\" shot={}", i + 1, v.status, v.confidence, meta.model, meta.latency_ms, v.key_value, v.source_date, v.needs_screenshot)));
+                    on(Event::Box("box_worker", json!({
+                        "box": box_num, "worker": i + 1, "pages": ranks, "urls": urls,
+                        "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms,
+                        "status": format!("{:?}", v.status).to_lowercase(),
+                        "confidence": format!("{:?}", v.confidence).to_lowercase(),
+                        "key_value": v.key_value, "source_date": v.source_date,
+                        "needs_screenshot": v.needs_screenshot,
+                        "summary": v.other_summary, "suggested_query": v.suggested_next_query,
+                    })));
+                }
+                Err(e) => {
+                    on(Event::Log(format!("  [Worker {} pages {rank_str}] failed ({}): {e}", i + 1, meta.model)));
+                    on(Event::Box("box_worker", json!({
+                        "box": box_num, "worker": i + 1, "pages": ranks, "urls": urls,
+                        "model": meta.model, "trail": meta.trail, "ms": meta.latency_ms,
+                        "status": "failed", "error": e,
+                    })));
+                }
+            }
+        },
+    );
+    if let (Some(winner), Some(ms)) = (race.winner_worker, race.early_stop_ms) {
+        on(Event::Log(format!("  [Early stop] worker {} solved with high confidence in {ms} ms (skipped {})", winner + 1, race.skipped_workers)));
+        on(Event::Box("box_route", json!({
+            "box": box_num,
+            "decision": "early_stop",
+            "winner_worker": winner + 1,
+            "early_stop_ms": ms,
+            "skipped_workers": race.skipped_workers,
+        })));
+    }
+    let verdicts = race.results.into_iter().map(|slot| slot.map(|(v, _)| v).unwrap_or_else(|| Err("skipped_early_stop".into()))).collect();
     (shards, verdicts)
 }
 
@@ -461,7 +655,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
             BoxPage { rank: i + 1, title: p.title.clone(), url: p.url.clone(), text: passages(&p.text, &job.want, PASSAGE_ROOM), links: vec![], depth: 9 }
         }).collect();
         on(Event::Log(format!("Checks {} pages read before", old_pages.len())));
-        let (shards, verdicts) = judge_box(0, &old_pages, "", &job.want, on);
+        let (shards, verdicts) = judge_box(0, &old_pages, "", &job.want, job.simple && !job.watch, on);
         if let Combined::Solved { items, proof, settled } = combine_verdicts(&shards, &verdicts, job.simple, false) {
             rep.solved = true; rep.proof = proof; rep.good = old_pages.len(); rep.secs = t0.elapsed().as_secs_f64();
             let _ = settled;
@@ -475,6 +669,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         let mut n = 0;
         for h in list {
             let place = google::place(&h);
+            if fetch::skip_ext(&h.url) { on(Event::Log(format!("  {place} left out: skipped file type"))); continue }
             if walled(&place, &job.words) { on(Event::Log(format!("  {place} left out: needs account"))); continue }
             let key = same(&h.url);
             if seen_ref.contains(&key) || dst.iter().any(|(x, _)| same(&x.url) == key) { continue }
@@ -490,35 +685,97 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         _ => { rep.secs = t0.elapsed().as_secs_f64(); return Ok(rep) }
     };
 
-    // Open 1 Chrome window (always reusing its single tab — never 5 tabs!).
+    // Search silently via Search API first (0 browser windows, 0 focus steal); only fall back to isolated Chrome if unavailable/empty.
     let mut lists_fetched = 0usize;
+    let api_override = std::env::var_os("ADA_SEARCH_API_BASE").is_some();
     if let Some(q) = &job.q {
-        let (d, _) = Desk::open(&first)?;
-        let desk = keep.insert(d);
-        if !desk.dedicated() { desk.navigate(&first)?; }
-        on(Event::Shows(format!("Reading Google: {q}")));
-        let mut n = 0; let mut said = None;
-        while n < 12 && !off() && t0.elapsed().as_secs() < 12 {
-            n += 1;
-            match take(desk, "", 900, false, off) {
-                Got::Guarded => return Err("Google asks whether a person is there".into()),
-                Got::Away => {}
-                Got::Blank => { if n % 4 == 0 { desk.reload() } nap(150) }
-                Got::Text(t, l) => {
-                    let (h, s) = results(&t, &l, job.watch);
-                    if h.len() > 4 || n > 5 || near { said = Some((h, s)); break }
-                    nap(150)
+        let mut api_ok = false;
+        if !near || api_override {
+            let (res, meta) = crate::search_api::search(q, 20);
+            match res {
+                Ok(hits) if !hits.is_empty() => {
+                    let count = hits.len();
+                    on(Event::Shows(format!("Searched: {q}")));
+                    on(Event::Box("box_route", json!({
+                        "box": 0,
+                        "decision": "search_api_ok",
+                        "provider": meta.provider,
+                        "trail": meta.trail,
+                        "ms": meta.latency_ms,
+                        "count": count,
+                    })));
+                    add_hits(hits, 0, &mut candidates, &mut seen);
+                    candidates.sort_by_key(|(h, _)| !good_site(h, q, &job.site));
+                    on(Event::Log(format!("“{q}”: {count} results via {} in {} ms (0 browser windows): {}", meta.provider, meta.latency_ms, candidates.iter().take(8).map(|(h, _)| google::place(h)).collect::<Vec<_>>().join(", "))));
+                    lists_fetched = LISTS;
+                    api_ok = true;
+                }
+                Ok(_) => {
+                    on(Event::Box("box_route", json!({
+                        "box": 0,
+                        "decision": "browser_fallback",
+                        "reason": "empty results",
+                        "trail": meta.trail,
+                        "ms": meta.latency_ms,
+                    })));
+                    on(Event::Log(format!("  Search API returned 0 results ({} ms); falling back to isolated browser", meta.latency_ms)));
+                }
+                Err(e) => {
+                    on(Event::Box("box_route", json!({
+                        "box": 0,
+                        "decision": "browser_fallback",
+                        "reason": e,
+                        "trail": meta.trail,
+                        "ms": meta.latency_ms,
+                    })));
+                    on(Event::Log(format!("  Search API failed ({e}, {} ms); falling back to isolated browser", meta.latency_ms)));
                 }
             }
         }
-        if off() { return Err("stopped".into()) }
-        let (h, s) = said.ok_or("the page of Google stayed empty")?;
-        rep.shows = s;
-        lists_fetched = 1;
-        add_hits(h, 0, &mut candidates, &mut seen);
-        // Sort official/relevant sites first while preserving Google's diversity order.
-        candidates.sort_by_key(|(h, _)| !good_site(h, q, &job.site));
-        on(Event::Log(format!("“{q}”: {} results in 1 tab after {:.1} s: {}", candidates.len(), t0.elapsed().as_secs_f64(), candidates.iter().take(8).map(|(h, _)| google::place(h)).collect::<Vec<_>>().join(", "))));
+        if !api_ok {
+            let (d, _) = match Desk::open_isolated(&first, true) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    if e.starts_with("background_unavailable") {
+                        on(Event::Box("box_route", json!({"box": 0, "decision": "background_unavailable", "reason": e})));
+                    }
+                    return Err(e);
+                }
+            };
+            let desk = keep.insert(d);
+            if !desk.dedicated() { desk.navigate(&first)?; }
+            on(Event::Shows(format!("Reading Google: {q}")));
+            let mut n = 0; let mut said = None;
+            while n < 12 && !off() && t0.elapsed().as_secs() < 12 {
+                n += 1;
+                match take(desk, "", 900, false, off) {
+                    Got::Guarded => return Err("Google asks whether a person is there".into()),
+                    Got::Away => {}
+                    Got::Blank => { if n % 4 == 0 { desk.reload() } nap(150) }
+                    Got::Text(t, l) => {
+                        let (h, s) = results(&t, &l, job.watch);
+                        if h.len() > 4 || n > 5 || near { said = Some((h, s)); break }
+                        nap(150)
+                    }
+                }
+            }
+            if off() { return Err("stopped".into()) }
+            let (h, s) = said.ok_or_else(|| {
+                if desk.is_isolated() {
+                    let msg = "background_unavailable: isolated browser page stayed empty".to_string();
+                    on(Event::Box("box_route", json!({"box": 0, "decision": "background_unavailable", "reason": msg})));
+                    msg
+                } else {
+                    "the page of Google stayed empty".to_string()
+                }
+            })?;
+            rep.shows = s;
+            lists_fetched = 1;
+            add_hits(h, 0, &mut candidates, &mut seen);
+            // Sort official/relevant sites first while preserving Google's diversity order.
+            candidates.sort_by_key(|(h, _)| !good_site(h, q, &job.site));
+            on(Event::Log(format!("“{q}”: {} results in 1 tab after {:.1} s: {}", candidates.len(), t0.elapsed().as_secs_f64(), candidates.iter().take(8).map(|(h, _)| google::place(h)).collect::<Vec<_>>().join(", "))));
+        }
     }
 
     // Box 1 (pages 1-10), Box 2 (pages 11-20), plus follow-link waves (only when links were discovered on promising pages!).
@@ -564,7 +821,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         let mut fallback_queue: Vec<(usize, Hit, u8)> = vec![];
 
         if near {
-            if keep.is_none() { let (d, _) = Desk::open(&box_items[0].1.url)?; *keep = Some(d); }
+            if keep.is_none() { let (d, _) = Desk::open_isolated(&box_items[0].1.url, true)?; *keep = Some(d); }
             let desk = keep.as_mut().unwrap();
             for (rank, hit, depth) in box_items {
                 if off() { return Err("stopped".into()) }
@@ -741,7 +998,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         let mut need_shot_url: Option<String> = None;
         if !ready.is_empty() {
             let overview = if box_num == 1 { rep.shows.as_str() } else { "" };
-            let (shards, verdicts) = judge_box(box_num, &ready, overview, &job.want, on);
+            let (shards, verdicts) = judge_box(box_num, &ready, overview, &job.want, job.simple && !job.watch, on);
             let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
             if let Combined::NeedScreenshot { url } = &combined { need_shot_url = Some(url.clone()) }
             if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &mut candidates, &mut seen, &mut depths_followed, &ready) {
@@ -758,8 +1015,18 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 }
             }
             if !tier2_list.is_empty() {
-                if keep.is_none() { let (d, _) = Desk::open(&tier2_list[0].1.url)?; *keep = Some(d); }
-                let desk = keep.as_mut().unwrap();
+                if keep.is_none() {
+                    match Desk::open_isolated(&tier2_list[0].1.url, true) {
+                        Ok((d, _)) => *keep = Some(d),
+                        Err(e) => {
+                            on(Event::Log(format!("  [Tier 2] skipped: {e}")));
+                            on(Event::Box("box_route", json!({"box": box_num, "decision": "background_unavailable", "reason": e})));
+                            tier2_list.clear();
+                        }
+                    }
+                }
+                if !tier2_list.is_empty() {
+                    let desk = keep.as_mut().unwrap();
                 let mut t2_pages: Vec<BoxPage> = vec![];
                 for (rank, hit, depth) in tier2_list {
                     if off() { return Err("stopped".into()) }
@@ -802,11 +1069,12 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                     }
                 }
                 if !t2_pages.is_empty() {
-                    let (shards, verdicts) = judge_box(box_num, &t2_pages, "", &job.want, on);
+                    let (shards, verdicts) = judge_box(box_num, &t2_pages, "", &job.want, job.simple && !job.watch, on);
                     let combined = combine_verdicts(&shards, &verdicts, job.simple, has_more_box);
                     if let Some(done) = resolve_combined(combined, &mut rep, &mut denied_all, &mut carried_partials, &mut candidates, &mut seen, &mut depths_followed, &t2_pages) {
                         return done
                     }
+                }
                 }
             }
         }
@@ -839,6 +1107,14 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         rep.solved = true;
         rep.proof = denied_all[0].url.clone();
         rep.answers = denied_all.into_iter().take(4).map(|s| format!("From {}:\n{}", s.place, s.answer)).collect();
+    } else if !rep.solved {
+        // Box 1 may have found a strong single-source answer and waited for Box 2 corroboration;
+        // if Box 2 had nothing better and there was no clash, surface that carried answer instead of dropping it.
+        if let Some(best) = carried_partials.iter().filter(|s| s.conf >= Confidence::Medium && !s.answer.is_empty()).max_by_key(|s| s.conf) {
+            rep.solved = true;
+            rep.proof = best.url.clone();
+            rep.answers = carried_partials.iter().filter(|s| !s.answer.is_empty()).take(4).map(|s| format!("From {}{}:\n{}", s.place, if s.date.is_empty() { String::new() } else { format!(", dated {}", s.date) }, s.answer)).collect();
+        }
     }
 
     rep.secs = t0.elapsed().as_secs_f64();
@@ -881,6 +1157,64 @@ mod tests { use super::*;
 
         let failed = combine_verdicts(&shards, &[Err("429".into()), Err("429".into())], false, true);
         assert_eq!(failed, Combined::AllFailed);
+    }
+    #[test] fn isolated_chrome_args_include_required_flags() {
+        let profile = Path::new("/tmp/adaskive-test-profile");
+        let fg = isolated_chrome_args(profile, "https://example.com/", false);
+        for flag in ["--user-data-dir=/tmp/adaskive-test-profile", "--no-first-run", "--use-mock-keychain", "--disable-background-timer-throttling", "--new-window", "--"] {
+            assert!(fg.iter().any(|a| a == flag), "missing {flag} in {fg:?}");
+        }
+        assert_eq!(fg.last().map(String::as_str), Some("https://example.com/"));
+        assert_eq!(fg.get(fg.len() - 2).map(String::as_str), Some("--"));
+        assert!(!fg.iter().any(|a| a == "--headless=new"), "unexpected --headless=new in {fg:?}");
+        let hl = isolated_chrome_args(profile, "https://example.com/", true);
+        assert!(hl.iter().any(|a| a == "--headless=new"), "missing --headless=new in {hl:?}");
+        assert!(!hl.iter().any(|a| a == "--new-window"), "unexpected --new-window in {hl:?}");
+    }
+    #[test] fn race_workers_early_stops_on_fast_high_confidence_solve() {
+        let t0 = Instant::now();
+        let seen_idxs = std::sync::Mutex::new(Vec::<usize>::new());
+        let race = race_workers(
+            3,
+            true,
+            |idx| {
+                if idx == 0 {
+                    nap(50);
+                    (verdict(BoxStatus::Solved, Confidence::High, 1, "ok", false), WorkerMeta { model: "fast".into(), trail: vec![], latency_ms: 50 })
+                } else {
+                    nap(4000);
+                    (verdict(BoxStatus::NoAnswer, Confidence::Low, 0, "", false), WorkerMeta { model: "slow".into(), trail: vec![], latency_ms: 4000 })
+                }
+            },
+            |idx, _| seen_idxs.lock().unwrap().push(idx),
+        );
+        let elapsed = t0.elapsed();
+        assert!(elapsed < Duration::from_millis(800), "expected early stop < 800ms, got {elapsed:?}");
+        assert_eq!(race.winner_worker, Some(0));
+        assert_eq!(race.skipped_workers, 2);
+        assert!(race.early_stop_ms.is_some());
+        assert_eq!(*seen_idxs.lock().unwrap(), vec![0]);
+    }
+    #[test] fn race_workers_waits_for_all_when_early_stop_disabled() {
+        let seen_idxs = std::sync::Mutex::new(Vec::<usize>::new());
+        let race = race_workers(
+            2,
+            false,
+            |idx| {
+                if idx == 0 {
+                    nap(20);
+                    (verdict(BoxStatus::Solved, Confidence::High, 1, "41", false), WorkerMeta { model: "fast".into(), trail: vec![], latency_ms: 20 })
+                } else {
+                    nap(120);
+                    (verdict(BoxStatus::Solved, Confidence::High, 1, "42", false), WorkerMeta { model: "slow".into(), trail: vec![], latency_ms: 120 })
+                }
+            },
+            |idx, _| seen_idxs.lock().unwrap().push(idx),
+        );
+        assert_eq!(race.winner_worker, None);
+        assert_eq!(race.skipped_workers, 0);
+        assert_eq!(race.results.iter().filter(|r| r.is_some()).count(), 2);
+        assert_eq!(seen_idxs.lock().unwrap().len(), 2);
     }
     #[test] fn bad_pages_and_clashes() {
         let long = "One Piece episode list with dates and titles for every season of the show so far. ".repeat(12);

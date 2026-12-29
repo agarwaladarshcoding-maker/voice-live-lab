@@ -45,14 +45,14 @@ fn real(links: &[(String, String)], hidden: bool) -> Vec<Hit> {
         if advert(link) { continue }
         if sealed(link) {
             let t = title.split_whitespace().collect::<Vec<_>>().join(" "); let low = t.to_lowercase();
-            if named(&t).is_none_or(|h| h == "lumendatabase.org" || google_host(&h) && h != "support.google.com") || [".dmg", ".pkg", ".zip", ".exe", ".app"].iter().any(|e| low.ends_with(e)) || !seen.insert(low) { continue }
+            if named(&t).is_none_or(|h| h == "lumendatabase.org" || google_host(&h) && h != "support.google.com") || crate::fetch::skip_ext(&low) || !seen.insert(low) { continue }
             out.push(Hit { title: t.chars().take(160).collect(), url: link.clone() }); if out.len() == 20 { break } continue
         }
         let u = unwrap(link, hidden); if advert(&u) || shop::paying_address(&u) { continue }
         let Some((scheme, host, path, _)) = parts(&u) else { continue };
         if !(scheme == "https" || hidden && scheme == "http" && host == "127.0.0.1") { continue }
         if host == "support.google.com" && path.starts_with("/websearch") || host != "support.google.com" && (google_host(&host) || ["gstatic.com", "googleusercontent.com"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}")))) { continue }
-        let file = decode(path).trim_end_matches('/').to_lowercase(); if [".dmg", ".pkg", ".zip", ".exe", ".app"].iter().any(|e| file.ends_with(e)) { continue }
+        if crate::fetch::skip_ext(&u) { continue }
         if !seen.insert(format!("{host}{}", path.trim_end_matches('/'))) { continue }
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
         out.push(Hit { title: if title.is_empty() { host } else { title }, url: u }); if out.len() == 20 { break }
@@ -86,7 +86,7 @@ pub fn order(hits: &[Hit], watch: bool) -> Vec<Hit> {
 pub fn further_in(links: &[(String, String)], page: &str, seen: &[String], far: Option<&str>) -> Vec<(String, String)> {
     let wanted: Vec<String> = far.unwrap_or("").to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3 && !["play", "watch", "stream", "latest", "newest", "episode", "open", "with", "from", "that", "this"].contains(w)).map(String::from).collect(); let names = |t: &str| { let t = t.to_lowercase(); wanted.iter().any(|w| t.contains(w.as_str())) };
     let home = site(&host(page)); let bare = |u: &str| u.split('#').next().unwrap_or("").trim_end_matches('/').to_string(); let seen: Vec<String> = seen.iter().map(|u| bare(u)).collect(); let mut had = std::collections::HashSet::new();
-    links.iter().filter(|(t, u)| { let b = bare(u); let file = b.split('?').next().unwrap_or("").to_lowercase(); parts(u).is_some_and(|p| p.0 == "https" || crate::hidden::on() && p.1 == "127.0.0.1") && !home.is_empty() && (site(&host(u)) == home || names(t)) && !google_host(&host(u)) && !seen.contains(&b) && !advert(u) && !shop::paying_address(u) && !["logout", "signout", "sign-out", "log-out", "delete", "remove", "unsubscribe", "subscribe", "add-to-cart", "addtocart", "/cart", "/basket", "/vote", "/report", "/share", "/login", "/signin", "/sign-in", "/signup", "/register", "action="].iter().any(|k| b.to_lowercase().contains(k)) && ![".dmg", ".pkg", ".zip", ".exe", ".app", ".pdf"].iter().any(|e| file.ends_with(e)) && had.insert(b) }).take(40).cloned().collect()
+    links.iter().filter(|(t, u)| { let b = bare(u); parts(u).is_some_and(|p| p.0 == "https" || crate::hidden::on() && p.1 == "127.0.0.1") && !home.is_empty() && (site(&host(u)) == home || names(t)) && !google_host(&host(u)) && !seen.contains(&b) && !advert(u) && !shop::paying_address(u) && !["logout", "signout", "sign-out", "log-out", "delete", "remove", "unsubscribe", "subscribe", "add-to-cart", "addtocart", "/cart", "/basket", "/vote", "/report", "/share", "/login", "/signin", "/sign-in", "/signup", "/register", "action="].iter().any(|k| b.to_lowercase().contains(k)) && !crate::fetch::skip_ext(u) && had.insert(b) }).take(40).cloned().collect()
 }
 /// The site of a page, for the user to see what is being read.
 pub fn place(h: &Hit) -> String { host_of(h) }
@@ -167,6 +167,21 @@ mod tests { use super::*;
         assert_eq!(urls(&["http://127.0.0.1:8/a", "http://127.0.0.1:8/url?q=http://127.0.0.1:8/b", "http://localhost/c"], true), ["http://127.0.0.1:8/a", "http://127.0.0.1:8/b"]); assert!(urls(&["http://127.0.0.1:8/a"], false).is_empty());
         let many: Vec<String> = (0..30).map(|i| format!("https://a.com/{i}")).collect(); assert_eq!(urls(&many.iter().map(String::as_str).collect::<Vec<_>>(), false).len(), 20);
         assert_eq!(real(&[(" \n ".into(), "https://a.com".into())], false)[0].title, "a.com");
+    }
+    #[test] fn pdf_results_are_skipped() {
+        assert!(urls(&[
+            "https://a.com/report.pdf",
+            "https://a.com/MANUAL.PDF?dl=1",
+            "https://a.com/guide.pdf#page=2",
+            "https://a.com/doc%2Epdf",
+            "/url?q=https%3A%2F%2Fa.com%2Fspec.PDF%3Fdownload%3D1&sa=U",
+        ], false).is_empty());
+        assert_eq!(urls(&[
+            "https://a.com/report.pdf",
+            "https://a.com/pdf-guide",
+        ], false), ["https://a.com/pdf-guide"]);
+        let sealed_pdf = [("www.example.com › report.pdf".into(), "https://www.google.com/url?q=CAESpdf&sa=U".into())];
+        assert!(real(&sealed_pdf, false).is_empty());
     }
     fn h(u: &str) -> Hit { Hit { title: "T".into(), url: u.into() } }
     #[test] fn the_best_two() {

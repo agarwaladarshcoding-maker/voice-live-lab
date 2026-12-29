@@ -1,14 +1,14 @@
 //! Voice in, steps out. One thread owns the socket, the microphone and the work loop.
 //! It never sleeps with closed ears: every pause in the work (nap) goes on taking in sound, and the reader (research.rs) searches on its own thread.
 //! Speech is cut at short pauses; the next piece waits until the last answer arrived, because new speech cancels it.
-use crate::{files, google, habit::{self, Habit}, hands, helper::{self, Partner, Say}, history, memory, mic, pad::{self, Can, Mark, Next, Pad, Proof, State, Who}, pauses::{Now, Pauses}, privacy, quiet, reader, research, runlog, screen::{self, Screen}, see, settings, shell, shop::{self, Account, Deal}, stopped, talk, ui, undo, words, Cmd, Fix, Ui, BUSY};
+use crate::{files, google, grammar, habit::{self, Habit}, hands, helper::{self, Partner, Say}, history, memory, mic, pad::{self, Can, Mark, Next, Pad, Proof, State, Who}, pauses::{Now, Pauses}, privacy, quiet, reader, recipes, research, runlog, screen::{self, Screen}, see, settings, shell, shop::{self, Account, Deal}, stopped, talk, ui, undo, words, Cmd, Fix, Ui, BUSY};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc::{Receiver, Sender}}, time::{Duration, Instant}};
 use tungstenite::{client::IntoClientRequest, stream::MaybeTlsStream, Message, WebSocket};
 
 const HOST: &str = "generativelanguage.googleapis.com";
-pub const VERSION: &str = "10.10.1";
+pub const VERSION: &str = "10.10.2";
 const FRAME: usize = 320; // 20 ms
 const KEEP: Duration = Duration::from_secs(600); // stay connected this long after the last use
 const NOT_SET_UP: &str = "Not set up. Set it up first";
@@ -46,8 +46,8 @@ const LIMIT: &str = "Free limit reached\nSay it again in 20 seconds";
 /// Which button helps with this problem?
 fn helps(why: &str) -> Fix { if why.contains("Free limit") { Fix::Wait(20) } else if why.contains("accept this key") || why.contains("key looks wrong") { Fix::Key } else if why == NOT_SET_UP { Fix::Access } else { Fix::No } }
 pub fn clock() -> String { std::process::Command::new("/bin/date").arg("+%A %-d %B %Y, %H:%M").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() }
-/// An address that starts a download.
-fn download(u: &str) -> bool { let u = u.split(['?', '#']).next().unwrap_or("").to_lowercase(); [".dmg", ".pkg", ".zip", ".exe", ".app", ".iso", ".command"].iter().any(|e| u.ends_with(e)) }
+/// An address that starts a download (including PDFs).
+fn download(u: &str) -> bool { crate::fetch::skip_ext(u) || u.split(['?', '#']).next().unwrap_or("").to_lowercase().ends_with(".command") }
 /// Names of people in the user's words: written with a capital in the middle of a sentence. Names of well-known apps stay, the search needs them.
 fn names(words: &str) -> Vec<String> { names_but(words, apps()) }
 /// What kind of thing it is (a film, a podcast) is not guessed: only when the user or a page that was read says so.
@@ -56,13 +56,16 @@ fn unguessed(q: &str, heard: &str, read: impl Fn(&str) -> bool) -> String {
     let has = |s: &str, k: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == k); if !heard.is_ascii() || KINDS.iter().any(|k| has(heard, k)) { return q.into() }
     let l: Vec<&str> = q.split_whitespace().filter(|w| { let w = w.to_lowercase(); !KINDS.contains(&w.as_str()) || read(&w) }).collect(); if l.len() < 2 { q.into() } else { l.join(" ") }
 }
-/// A search with only a name in it finds everything about it and nothing that was asked: what the user said about it is added.
+/// A search with only a name in it finds everything about it and nothing that was asked: what the user said about it is added (except for personal mail/chat jobs).
 fn fuller(what: &str, heard: &str) -> String {
+    if privacy::personal(heard) { return what.into() }
     let have = what.to_lowercase(); if have.split_whitespace().count() > 3 { return what.into() } let mut q = what.to_string();
     for w in heard.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()) { if ["latest", "newest", "new", "episode", "season", "free", "watch", "stream", "cheapest", "best", "price", "today", "tomorrow", "official", "download", "near", "score", "news", "review", "reviews", "how"].contains(&w.as_str()) && !q.to_lowercase().split_whitespace().any(|x| x == w) { q += " "; q += &w } } q
 }
 /// The words in the names of the apps on this Mac, small letters: "Obsidian" is no person.
 fn apps() -> &'static [String] { static A: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new(); A.get_or_init(|| { let home = std::env::var("HOME").unwrap_or_default(); ["/Applications", "/System/Applications", "/System/Applications/Utilities", &format!("{home}/Applications")].iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().filter_map(|f| f.file_name().to_string_lossy().strip_suffix(".app").map(str::to_lowercase)).flat_map(|n| n.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect() }) }
+/// Full installed app names (cached), for `grammar::parse` so multi-word apps match accurately.
+fn full_apps() -> &'static [String] { static A: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new(); A.get_or_init(settings::apps) }
 fn names_but(words: &str, apps: &[String]) -> Vec<String> {
     const APPS: [&str; 40] = ["whatsapp", "web", "google", "gmail", "chrome", "safari", "mail", "notes", "finder", "slack", "teams", "zoom", "youtube", "instagram", "facebook", "linkedin", "twitter", "telegram", "discord", "spotify", "music", "photos", "calendar", "reminders", "messages", "word", "excel", "powerpoint", "docs", "sheets", "drive", "notion", "figma", "mac", "apple", "amazon", "github", "bluetooth", "wi-fi", "ai"];
     let mut start = true; let mut out: Vec<String> = vec![]; let mut before = String::new(); let title = words.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["watch", "stream", "streaming", "episode", "season", "movie", "film", "series", "song", "album", "lyrics", "price", "stock", "buy"].contains(&w)); let all: Vec<&str> = words.split_whitespace().collect();
@@ -244,7 +247,7 @@ struct Brain { big: Big, rx: Receiver<Cmd>, /** What came during a pause and is 
     /// Steps were found on the web and not one was tried yet; and the parts of the job were compared with the log.
     unused: bool, compared: u8, compared_at: Option<usize>, /** The text of the window as it was last read whole. */ read_whole: Option<u64>, /** What came up on the screen after a step: the proof that it worked. */ proof: Vec<String>, /** Menu commands that were held back once, because they had been done already. */ held: Vec<String>, /** The page where the work is, and how often it was sent back to steps that were found. */ site: String, sent_back: u8, guided: u8, /** A command was carried out (not only something opened), in this round and in this job; and something was deleted. */ acted_now: bool, acted: bool, gone: bool,
     /// The steps in habit.how come from a page that answered; whether they were held up to it once more.
-    sure_how: bool, reminded: bool, local_nudged: Option<usize>,
+    sure_how: bool, reminded: bool, local_nudged: Option<usize>, local_tried: bool, work_lost: bool, grammar_state: grammar::State,
     /// It wanted to send something that nobody asked for.
     warned: bool,
     /// It asked aloud once already; and a spoken answer that stopped in the middle, kept until the writer is ready.
@@ -351,10 +354,10 @@ impl Brain {
     fn end_job(&mut self) {
         self.over("ended", false); self.hang_up(); self.dig = None;
         self.pad = Pad::default(); self.pad_at = 0; self.since = None; self.drive = None; self.advice = None; self.blocked = false; self.inside = false; self.simple = false; self.gated = false; self.unsure = false; self.asked_end = false; self.chosen = false; self.limit_asked = false; self.source.clear(); self.other.clear(); self.rewritten = None; self.dead.clear(); self.shut = 0; self.agy_turns = 0; self.loud = None;
-        self.half = None; self.nudged = false; self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.torn = false; self.known.clear(); self.writing = None; self.denied = 0; self.unused = false; self.compared = 0; self.compared_at = None; self.read_whole = None; self.proof.clear(); self.held.clear(); self.site.clear(); self.sent_back = 0; self.guided = 0; self.acted_now = false; self.acted = false; self.gone = false; self.sure_how = false; self.reminded = false; self.local_nudged = None; self.warned = false; self.asked_back = false; self.stub.clear(); self.resume_at = None; self.revived = 0; self.tore = false; self.told_whole = false; self.no.clear(); self.habit = Habit::default(); self.sent.clear(); self.needless = 0; self.silent = 0; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.late_end = false; self.waiting.clear(); self.idle_done = false; self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; self.undid.clear(); self.shown.clear(); self.undo_waits = false; self.undo.job(self.id); self.deal = Deal::default(); BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None));
+        self.half = None; self.nudged = false; self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.torn = false; self.known.clear(); self.writing = None; self.denied = 0; self.unused = false; self.compared = 0; self.compared_at = None; self.read_whole = None; self.proof.clear(); self.held.clear(); self.site.clear(); self.sent_back = 0; self.guided = 0; self.acted_now = false; self.acted = false; self.gone = false; self.sure_how = false; self.reminded = false; self.local_nudged = None; self.local_tried = false; self.work_lost = false; self.warned = false; self.asked_back = false; self.stub.clear(); self.resume_at = None; self.revived = 0; self.tore = false; self.told_whole = false; self.no.clear(); self.habit = Habit::default(); self.sent.clear(); self.needless = 0; self.silent = 0; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.late_end = false; self.waiting.clear(); self.idle_done = false; self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; self.undid.clear(); self.shown.clear(); self.undo_waits = false; self.undo.job(self.id); self.deal = Deal::default(); BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None));
     }
     /// A job begins: also in the test log, with what kind of run it is.
-    fn begin(&mut self, asked: &str) { self.asked0 = reader::ASKED.load(SeqCst); let real = std::env::var("ADA_GOOGLE").is_ok_and(|g| g == "real"); runlog::begin(asked, if self.cfg.dry || crate::hidden::on() && !real { "pretend" } else { "real" }) }
+    fn begin(&mut self, asked: &str) { self.asked0 = reader::ASKED.load(SeqCst); self.local_tried = false; self.work_lost = false; let real = std::env::var("ADA_GOOGLE").is_ok_and(|g| g == "real"); runlog::begin(asked, if self.cfg.dry || crate::hidden::on() && !real { "pretend" } else { "real" }) }
     /// The end of the run for the test log. Nothing when it was written already.
     fn over(&mut self, result: &str, ok: bool) { runlog::end(result, ok, json!({"asked": self.heard.trim(), "answer": self.shown, "tokens": self.tokens, "asked_models": reader::ASKED.load(SeqCst) - self.asked0, "agy": self.agy_turns, "goals": self.goals_now()})) }
     fn finish(&mut self, how: &str) {
@@ -363,6 +366,12 @@ impl Brain {
         let h: String = self.heard.trim().chars().take(300).collect(); if !h.is_empty() { self.before = format!("the user asked \"{h}\" and it was {how}.") } self.heard.clear(); self.tokens = 0; self.end_job(); let _ = self.fresh();
     }
     fn record(&self, how: &str) { let words = self.heard.trim();
+        if how == "done" && !self.cfg.dry && self.here_private().is_none() && !self.done.is_empty() && !words.is_empty() {
+            if let Some(s) = self.scr.as_ref().filter(|s| !s.app.is_empty()) {
+                let host = (!s.url.is_empty()).then_some(s.site()).filter(|h| !h.is_empty());
+                let _ = recipes::record_ok(&recipes::make_key(&s.app, host, words));
+            }
+        }
         if !words.is_empty() { history::add(&history::Job { words, how, answer: &self.shown, title: self.pad.goals.first().map_or("", |g| &g.text), secs: self.done.began.elapsed().as_secs_f64(), steps: self.done.list(), undo: self.undo.can_now().map_or(0, |x| x.0) }); memory::add(&self.note(how)); memory::notepad(&self.note(how), &self.looked) } }
     fn note<'a>(&'a self, how: &'a str) -> memory::Job<'a> { memory::Job { words: self.heard.trim(), how, did: &self.done, failed: self.pad.ways.iter().map(|w| format!("{}: {}", w.what, w.why)).collect(), learned: self.pad.facts.iter().map(|f| f.text.clone()).collect(), place: self.scr.as_ref().map(|s| format!("{} {}", s.app, s.url).trim().to_string()).unwrap_or_default() } }
     /// What the model writes along with its steps: its goals, which of them it works on, a fact, the thing chosen.
@@ -424,7 +433,7 @@ impl Brain {
     /// Waits until a page is really there: as long as it says that it is loading, is empty, or still changes. Other apps settle as before.
     fn ready(&mut self, max: u64) -> String {
         let t = Instant::now(); let mut a = self.look(); if self.scr.as_ref().is_none_or(|s| s.url.is_empty()) { return self.settle(max) }
-        // Digits do not count: a clock or a countdown on the page never stands still.
+        // Digits do not count on web pages (clocks/countdowns never stand still).
         let shape = |s: &str| s.lines().map(|l| l.trim_start_matches(|c: char| c.is_ascii_digit()).chars().filter(|c| !c.is_ascii_digit()).collect::<String>()).collect::<Vec<_>>(); let (mut still, mut said) = (Instant::now(), false); self.deal.slow.clear(); let had = self.sent_screen.lines().count();
         loop {
             self.nap(100); if stopped() || self.said_more() && t.elapsed().as_millis() > 500 { return a } let b = self.look(); if shape(&a) != shape(&b) { still = Instant::now() } a = b;
@@ -782,6 +791,7 @@ impl Brain {
         if local_app_guard(self.scr.as_ref(), &self.heard, self.pad.goal()) && self.local_nudged != self.pad.now() {
             self.local_nudged = self.pad.now();
             self.log("local app guard: trying direct keys/menus/screen text before Google");
+            runlog::note("local_try", json!({"app": self.scr.as_ref().map(|s| s.app.clone()).unwrap_or_default(), "reason": "local app guard before Google"}));
             let s = self.look(); let f = self.facts();
             return self.tell(&format!("STOP: do not search Google yet for a local Mac app. Try a direct way first: type the keys directly (for Calculator, type e.g. '2+2+2=' instead of clicking buttons), check app menus (look_up where='app menus'), or read screen text (look_up where='screen text').{f}"), s, true)
         }
@@ -833,8 +843,28 @@ impl Brain {
     fn ask_google(&mut self, a: &Value) {
         if !self.can_look() { let s = self.look(); let f = self.facts(); return self.tell(&format!("Nothing can be looked up in this test. Try a quite different way.{f}"), s, true) }
         self.ensure(); if self.pad.goal().is_none() { let s = self.look(); let f = self.facts(); return self.tell(&format!("Every goal is reached or closed, so nothing more is searched. Call finish.{f}"), s, true) }
-        let what = a["what"].as_str().unwrap_or("").trim().to_string(); let mut l: Vec<String> = a["queries"].as_array().into_iter().flatten().filter_map(|q| q.as_str()).map(String::from).collect(); if l.is_empty() { l.push(what) }
-        let l: Vec<String> = l.iter().filter_map(|q| self.clean(&fuller(q, &self.heard))).collect(); self.simple = a["simple"] == true && !must_search(&self.heard); self.habit.must = false; self.pad.add_queries(&l);
+        // Systematic escalation: try on its own first before jumping into web research (no blocking Confirm card).
+        let only_opened = self.done.iter().all(|d| d.starts_with("open "));
+        let try_local = !self.local_tried && only_opened && self.pad.goal().is_some_and(|g| g.tries == 0)
+            && !explicit_web_search(&self.heard)
+            && (local_app_guard(self.scr.as_ref(), &self.heard, self.pad.goal()) || personal_web_try_first(self.scr.as_ref(), &self.heard));
+        if try_local {
+            self.local_tried = true;
+            let app = self.scr.as_ref().map(|s| s.app.clone()).unwrap_or_default();
+            self.log(&format!("try-first before search [{app}]"));
+            runlog::note("local_try", json!({"app": app, "reason": "trying app/screen/tab before research"}));
+            let s = self.look(); let f = self.facts();
+            return self.tell(&format!("Try on your own first before searching Google: use the screen, app menus, keyboard shortcuts, files, or open the app/site tab directly (for Gmail use https://mail.google.com, for Calculator type keys directly). Search Google only if trying fails.{f}"), s, true)
+        }
+        let what = a["what"].as_str().unwrap_or("").trim().to_string();
+        let mut l: Vec<String> = a["queries"].as_array().into_iter().flatten().filter_map(|q| q.as_str()).map(String::from).collect();
+        if l.is_empty() && !what.is_empty() { l.push(what) }
+        // Drop degenerate queries like "google", "search", "web".
+        l.retain(|q| !matches!(q.trim().to_lowercase().as_str(), "" | "google" | "search" | "web" | "internet"));
+        if l.is_empty() { let own = self.own_question(); if !own.trim().is_empty() { l.push(own) } }
+        let l: Vec<String> = l.iter().filter_map(|q| self.clean(&fuller(q, &self.heard))).collect();
+        if l.is_empty() { let s = self.look(); let f = self.facts(); return self.tell(&format!("No usable search query was provided. Try acting directly on the app or give specific search words.{f}"), s, true) }
+        self.simple = a["simple"] == true && !must_search(&self.heard); self.habit.must = false; self.pad.add_queries(&l);
         self.pad.stuck(); self.next_up()
     }
     /// The model wrote none, or two searches brought nothing: the small model writes the rest, with what was learned from pages.
@@ -1010,7 +1040,11 @@ impl Brain {
     }
     /// The next step of the help page, matched to what is on the screen now.
     fn guide(&mut self) -> String {
-        if self.cfg.dry || self.guided >= 6 { return String::new() } self.guided += 1; let left = self.untried(); let (g, h, d) = (self.pad.goal().map_or(self.heard.trim().to_string(), |g| g.text.clone()), self.habit.how.chars().take(2500).collect::<String>(), self.done.join("; ")); let s: String = self.scr.as_ref().map(|s| s.render()).unwrap_or_default().chars().take(9000).collect(); let t = Instant::now();
+        if self.cfg.dry || self.guided >= 6 { return String::new() } self.guided += 1;
+        // Preview the exact element-number base that `tell()`/`listed()` will assign right after this.
+        let base = if self.scr.as_ref().is_some_and(|s| s.render_from(0) == self.sent_screen) { self.base } else { self.next };
+        if let Some(scr) = self.scr.as_mut() { scr.base = base }
+        let left = self.untried(); let (g, h, d) = (self.pad.goal().map_or(self.heard.trim().to_string(), |g| g.text.clone()), self.habit.how.chars().take(2500).collect::<String>(), self.done.join("; ")); let s: String = self.scr.as_ref().map(|s| s.render()).unwrap_or_default().chars().take(9000).collect(); let t = Instant::now();
         match self.aside(move || reader::guide(&g, &h, &d, &left, &s)) { Some(a) => { self.log(&format!("the guide says in {} ms: {a}", t.elapsed().as_millis())); format!(" Somebody who compared the steps with the screen says: {a} Do that first, if it fits. Not tried yet on this screen: {}.", self.untried()) } None => String::new() }
     }
     /// Buttons with short names that were not clicked yet, without those that ring or write to somebody.
@@ -1059,7 +1093,7 @@ impl Brain {
     fn return_to_work(&mut self, url: &str) {
         let Some((pid, title)) = self.work.take() else { return }; if crate::hidden::on() { let _ = hands::run("open", url, "", &Screen::none()); self.nap(400); return }
         screen::activate(pid); let t = Instant::now(); while screen::front_app().is_none_or(|a| a.0 != pid) && t.elapsed().as_millis() < 1500 && !stopped() { self.nap(50) }
-        self.look(); if self.scr.as_ref().is_some_and(|s| !s.url.is_empty() && s.title != title) { let ok = screen::show_tab(pid, &title); self.log(&format!("back to the tab: {ok}")) }
+        self.look(); if self.scr.as_ref().is_some_and(|s| !s.url.is_empty() && s.title != title) { let ok = screen::show_tab(pid, &title); self.work_lost = !ok; self.log(&format!("back to the tab: {ok}")) } else { self.work_lost = false }
     }
     // ---- big jobs: several questions at the same time ----
     fn new_decider(&mut self) { self.finds += 1; let (tx, n) = (self.tx.clone(), self.finds); self.big.judge = n; self.big.decider = Partner::decider(move |a| { let _ = tx.send(Cmd::Verdict(n, a)); }); }
@@ -1110,6 +1144,15 @@ impl Brain {
         if place == "run" || (!known || place == "web") && ["osascript", "defaults", "pmset", "df", "ls", "mdfind", "system_profiler", "networksetup", "sw_vers", "ps"].contains(&first) && what.contains(' ') { return self.steps(vec![json!({"do": "run", "target": what, "risk": "none"})], false) }
         if place.starts_with("contact") { let w: String = what.chars().filter(|c| c.is_alphanumeric() || " -'".contains(*c)).filter(|c| *c != '\'').collect(); return self.steps(vec![json!({"do": "run", "target": format!("osascript -e 'tell application \"Contacts\" to get {{name, value of phones, value of emails}} of every person whose name contains \"{w}\"'"), "risk": "none"})], false) }
         if place == "apps" { return self.steps(vec![json!({"do": "run", "target": "ls /Applications /System/Applications ~/Applications", "risk": "none"})], false) } let front = screen::front_app().map(|a| a.0);
+        if place == "gmail" || place == "mail" || place == "inbox" {
+            let on_gmail = self.scr.as_ref().is_some_and(|s| s.url.to_lowercase().contains("mail.google.com"));
+            if on_gmail {
+                self.enter();
+                let r = front.map(screen::whole).map(|(l, _)| l.join("\n")).filter(|t| !t.is_empty()).ok_or("no text visible in Gmail right now".to_string());
+                return self.found("gmail inbox window", r);
+            }
+            return self.steps(vec![json!({"do": "open", "target": "https://mail.google.com", "risk": "none"})], false);
+        }
         if matches!(place.as_str(), "google" | "web") { return self.ask_google(a) }
         let name = format!("{place}: {what}"); let live = ["this window", "picture", "screen text", "app menus", "back to work"].contains(&place.as_str()); if live && self.here_private().is_some() { self.enter() }
         if !live && self.looked.contains(&name) { let s = self.look(); let f = self.facts(); return self.tell(&format!("You looked that up already. Use what you found, or ask something different.{f}"), s, true) }
@@ -1151,7 +1194,7 @@ impl Brain {
     fn back(&mut self) {
         let Some((pid, title)) = self.work.take() else { let s = self.look(); return self.tell("You are still where you were working.", s, true) };
         screen::activate(pid); let t = Instant::now(); while screen::front_app().is_none_or(|a| a.0 != pid) && t.elapsed().as_millis() < 1500 && !stopped() { self.nap(50) }
-        self.look(); let there = self.scr.as_ref().is_none_or(|s| s.url.is_empty() || s.title == title); if !there { let ok = screen::show_tab(pid, &title); self.log(&format!("back to the tab: {ok}")) }
+        self.look(); let there = self.scr.as_ref().is_none_or(|s| s.url.is_empty() || s.title == title); if !there { let ok = screen::show_tab(pid, &title); self.work_lost = !ok; self.log(&format!("back to the tab: {ok}")) } else { self.work_lost = false }
         let s = self.settle(800); let f = self.facts(); self.tell(&format!("You are back where you were working (\"{title}\"). Go on with the job.{f}"), s, true)
     }
     fn go_home(&mut self) { if let Some(h) = self.home.filter(|h| screen::front_app().is_some_and(|f| f.0 != *h)) { self.log("back to where the user was"); screen::activate(h) } }
@@ -1259,7 +1302,7 @@ impl Brain {
                 if !self.cfg.dry { self.log(&format!("sending to “{whom}” in 3 s")); ui(Ui::Working(format!("Sending{}{}", if whom.is_empty() { String::new() } else { format!(" to {}", whom.chars().take(24).collect::<String>()) }, if what == "run" || body.is_empty() { String::new() } else { format!(": {}", body.chars().take(24).collect::<String>()) }))); let t = Instant::now(); while t.elapsed().as_millis() < 3000 { if stopped() { self.scr = Some(scr); return } self.nap(50) } }
                 self.sent.push(key);
             }
-            let twice = what == "open" && target.starts_with("http") && self.done.iter().any(|d| *d == format!("open {target}")); let outside = self.cfg.only.as_ref().is_some_and(|o| what == "open" && !target.trim().eq_ignore_ascii_case(o) && !(crate::hidden::on() && target.starts_with("http://127.0.0.1:")) || ["move", "copy", "folder", "trash", "shortcut", "run"].contains(&what.as_str())); // test runs stay inside one app
+            let twice = url_already_open_here(&what, &target, &self.done, &scr.url, self.work_lost); let outside = self.cfg.only.as_ref().is_some_and(|o| what == "open" && !target.trim().eq_ignore_ascii_case(o) && !(crate::hidden::on() && target.starts_with("http://127.0.0.1:")) || ["move", "copy", "folder", "trash", "shortcut", "run"].contains(&what.as_str())); // test runs stay inside one app
             let dry = self.cfg.dry && !(files::practice() && ["move", "copy", "folder", "trash"].contains(&what.as_str())); let again = what == "run" && self.ran.as_ref().is_some_and(|r| r.0 == target) && self.done.last().is_some_and(|d| d.starts_with(&format!("run {target}")));
             // The undo record: only for steps that really happen.
             let real = !dry && !twice && !outside && !again && !(target.trim().is_empty() && what != "type") && !(what == "run" && shell::unwise(&target).is_some()); let before = real.then(|| self.undo.before(&what, &target, &scr));
@@ -1346,7 +1389,22 @@ impl Brain {
             if r.is_ok() { let (ok, s) = went(self); if ok || stopped() { return Some(s) } last = Some(s) } }
         let f = screen::frame(it.el.0)?; if play && self.playing() { return last } let Some(p) = self.find_spot(&format!("the {role} “{}”", it.label), Some(f)) else { return last }; let mid = (f.origin.x + f.size.width / 2.0, f.origin.y + f.size.height / 2.0);
         if (p.x - mid.0).abs() < 5.0 && (p.y - mid.1).abs() < 5.0 || !quiet(self) || stopped() { return last } // it is the same spot: that was tried
-        let r = self.scr.as_ref().map(|s| hands::click_at(p, s))?; runlog::note("click", json!({"what": it.label, "how": "a click on the spot in the picture", "ok": r.is_ok()})); if r.is_err() { return last } Some(went(self).1)
+        // Capture a tight Retina-safe crop before and after clicking, keeping parent Shot alive until diff finishes.
+        let crop_rect = see::around(f, 80.0);
+        let bw = self.may_picture().then(|| see::shot("window").ok()).flatten();
+        let before_crop = bw.as_ref().and_then(|w| see::zoom(w, crop_rect));
+        let r = self.scr.as_ref().map(|s| hands::click_at(p, s))?; runlog::note("click", json!({"what": it.label, "how": "a click on the spot in the picture", "ok": r.is_ok()})); if r.is_err() { return last }
+        let after_s = went(self).1;
+        if let Some(b) = before_crop.as_ref() {
+            let aw = self.may_picture().then(|| see::shot("window").ok()).flatten();
+            if let Some(a) = aw.as_ref().and_then(|w| see::zoom(w, crop_rect)) {
+                if let Ok(d) = see::image_diff(&b.file, &a.file, 16) {
+                    runlog::note("crop_diff", json!({"what": it.label, "changed_px": d.changed_pixels, "ratio": d.changed_ratio, "ok": d.changed_pixels >= 12}));
+                    self.log(&format!("crop diff on “{}”: {} px ({:.2}%)", it.label, d.changed_pixels, d.changed_ratio * 100.0));
+                }
+            }
+        }
+        Some(after_s)
     }
 
     /// Did these steps do anything? A click without any effect is not "done". True when it is time to stop trying.
@@ -1399,7 +1457,16 @@ impl Brain {
             // The new session is opened by the next press, or by the main loop if it was used lately.
             Cmd::Settings => { self.log("settings saved"); if !self.job { self.close(); self.retry_at = None; if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } } }
             Cmd::Audio(a) => if self.talking { self.sound = true; self.hear(a) },
-            Cmd::Text(t) => { crate::clear_stop(); self.home = screen::front_app().map(|a| a.0); self.tried = true; self.used = Some(Instant::now()); if self.ws.is_none() { if let Err(e) = self.fresh() { let f = helps(&e); return ui(Ui::Problem(e, f)) } } self.job = true; self.done.clear(); self.begin(&t); self.heard = t.clone(); BUSY.store(true, SeqCst); let s = self.look(); self.tell(&format!("The user said: \"{t}\". The user has finished talking. It is {} now.", clock()), s, true) }
+            Cmd::Text(t) => {
+                crate::clear_stop(); self.home = screen::front_app().map(|a| a.0); self.tried = true; self.used = Some(Instant::now());
+                // Step 1: 1 ms deterministic local grammar (0 model calls, 0 tokens, 0 Google).
+                let g_t0 = Instant::now();
+                if let Some(cmd) = grammar::parse(&t, &mut self.grammar_state, full_apps()) {
+                    if self.run_local_grammar(cmd, &t, g_t0) { return }
+                }
+                if self.ws.is_none() { if let Err(e) = self.fresh() { let f = helps(&e); return ui(Ui::Problem(e, f)) } }
+                self.job = true; self.done.clear(); self.begin(&t); self.heard = t.clone(); BUSY.store(true, SeqCst); let s = self.look(); self.tell(&format!("The user said: \"{t}\". The user has finished talking. It is {} now.", clock()), s, true)
+            }
             Cmd::Stop => { if !self.job { return }
                 // The answer is on the screen already and only its end is still coming: going on with one's own work is not a "stop", and must not wipe it.
                 if self.showing && !self.talking { if let Some(s) = spoken(&self.say) { self.log("the user goes on; the answer stays"); self.answer(s); return self.finish("done") } }
@@ -1418,7 +1485,7 @@ impl Brain {
 
 pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
     let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
-    let mut b = Brain { big: Big::default(), rx, later: VecDeque::new(), dig: None, half: None, nudged: false, ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, press: 0, sound: false, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: Steps::new(), verified: 0, torn: false, known: String::new(), writing: None, denied: 0, unused: false, compared: 0, compared_at: None, read_whole: None, proof: vec![], held: vec![], site: String::new(), sent_back: 0, guided: 0, acted_now: false, acted: false, gone: false, sure_how: false, reminded: false, local_nudged: None, warned: false, asked_back: false, stub: String::new(), resume_at: None, revived: 0, no: String::new(), tore: false, told_whole: false, recent: VecDeque::new(), piece: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, needless: 0, silent: 0,
+    let mut b = Brain { big: Big::default(), rx, later: VecDeque::new(), dig: None, half: None, nudged: false, ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, press: 0, sound: false, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: Steps::new(), verified: 0, torn: false, known: String::new(), writing: None, denied: 0, unused: false, compared: 0, compared_at: None, read_whole: None, proof: vec![], held: vec![], site: String::new(), sent_back: 0, guided: 0, acted_now: false, acted: false, gone: false, sure_how: false, reminded: false, local_nudged: None, local_tried: false, work_lost: false, grammar_state: grammar::State::default(), warned: false, asked_back: false, stub: String::new(), resume_at: None, revived: 0, no: String::new(), tore: false, told_whole: false, recent: VecDeque::new(), piece: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, needless: 0, silent: 0,
         pad: Pad::default(), pad_at: 0, since: None, drive: None, advice: None, blocked: false, inside: false, simple: false, gated: false, unsure: false, asked_end: false, chosen: false, limit_asked: false, source: String::new(), other: String::new(), rewritten: None, dead: vec![], shut: 0, agy_turns: 0, asked0: 0, loud: None,
         partner: None, epoch: 0, thinking: None, home: None, rest: None, ran: None, empty: 0, talks: 0, say: String::new(), kept: String::new(), owed: false, showing: false, late_end: false, waiting: String::new(), idle_done: false, looked: vec![], recalled: String::new(), finding: None, finds: 0, work: None, undo: undo::Record::new(None), undid: String::new(), shown: String::new(), undo_waits: false, deal: Deal::default(), habit: Habit::default(), sent: vec![] };
     memory::ON.store(b.cfg.text.is_none() && b.cfg.pcm.is_none(), SeqCst); b.undo = undo::Record::new(memory::dir());
@@ -1447,6 +1514,29 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
 
 /// The second half of a step; only what belongs to that kind of step.
 fn step_text(st: &Value) -> String { let g = |k: &str| match &st[k] { Value::String(s) => s.clone(), Value::Null => String::new(), v => v.to_string() }; match g("do").as_str() { "open" => g("browser"), "fill" | "move" | "copy" | "select" | "drag" => g("text"), "type" => words(&g("target"), &g("text")), _ => String::new() } }
+/// True when `target` is already open right now (allows reopening after a lost tab or navigation away).
+fn url_already_open_here(what: &str, target: &str, done: &[String], current_url: &str, work_lost: bool) -> bool {
+    if what != "open" || !target.starts_with("http") || work_lost { return false }
+    if !done.iter().any(|d| d == &format!("open {target}")) { return false }
+    let cur = google::canonical(current_url).to_lowercase();
+    let want = google::canonical(target).to_lowercase();
+    let same_or_sub = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with(['/', '?']));
+    !cur.is_empty() && (same_or_sub(&cur, &want) || same_or_sub(&want, &cur))
+}
+/// True when the user explicitly asked for a web search rather than acting locally.
+fn explicit_web_search(heard: &str) -> bool {
+    let l = heard.to_lowercase();
+    ["google ", "search the web", "search online", "look up online", "how do i ", "how to "].iter().any(|k| l.contains(k))
+}
+/// True when working on or asking about a personal web app (e.g. Gmail, Calendar, Drive, Outlook, WhatsApp Web).
+fn personal_web_try_first(scr: Option<&Screen>, heard: &str) -> bool {
+    let l = heard.to_lowercase();
+    let personal_url = scr.is_some_and(|s| {
+        let u = s.url.to_lowercase();
+        ["mail.google.com", "calendar.google.com", "docs.google.com", "drive.google.com", "outlook.", "web.whatsapp.com", "mail.yahoo.com", "mail.proton.me"].iter().any(|h| u.contains(h))
+    });
+    (personal_url || privacy::personal(&l)) && !explicit_web_search(&l)
+}
 /// True when the user is working in a local Mac utility app (not a browser or web page) and the request doesn't require live web facts.
 fn local_app_guard(scr: Option<&Screen>, heard: &str, goal: Option<&pad::Goal>) -> bool {
     let Some(s) = scr else { return false };
@@ -1455,9 +1545,99 @@ fn local_app_guard(scr: Option<&Screen>, heard: &str, goal: Option<&pad::Goal>) 
     if must_search(heard) || needs_source(heard) || goal.is_some_and(|g| g.find || must_search(&g.text)) { return false }
     !s.app.trim().is_empty()
 }
+impl Brain {
+    /// Executes a deterministic 1 ms local grammar command with zero model calls. Returns false to fall through to Gemini Live.
+    fn run_local_grammar(&mut self, cmd: grammar::LocalCmd, raw: &str, t0: Instant) -> bool {
+        if let Some(only) = &self.cfg.only {
+            match &cmd {
+                grammar::LocalCmd::OpenApp(a) if !a.eq_ignore_ascii_case(only) => return false,
+                grammar::LocalCmd::OpenFolder(_) => return false,
+                _ => {}
+            }
+        }
+        let dry = self.cfg.dry;
+        let (label, action_res): (String, Result<String, String>) = match &cmd {
+            grammar::LocalCmd::Stop => { ui(Ui::Stopped); return true }
+            grammar::LocalCmd::Undo => {
+                self.job = true; self.done.clear(); self.begin(raw); self.heard = raw.into();
+                let s = self.take_back(); self.answer(s.clone());
+                runlog::note("grammar_hit", json!({"cmd": "undo", "ms": t0.elapsed().as_millis(), "text": raw}));
+                self.finish("done"); return true
+            }
+            grammar::LocalCmd::Calc { expr, value } => {
+                let formatted = if value.fract() == 0.0 && value.abs() < 1e15 {
+                    format!("{}", *value as i64)
+                } else if *value != 0.0 && value.abs() < 1e-6 {
+                    format!("{value:.6e}")
+                } else {
+                    format!("{value:.6}").trim_end_matches('0').trim_end_matches('.').to_string()
+                };
+                ("calc".into(), Ok(format!("{expr} = {formatted}")))
+            }
+            grammar::LocalCmd::OpenApp(app) => {
+                let disp = if app == "calculator" { "Calculator" } else { app.as_str() };
+                let r = if dry { Ok(format!("Opened {disp}")) } else { hands::run("open", app, "", &Screen::none()).map(|_| format!("Opened {disp}")) };
+                (format!("open_app:{app}"), r)
+            }
+            grammar::LocalCmd::OpenFolder(path) => {
+                let r = if dry { Ok(format!("Opened {path}")) } else { hands::run("open", path, "", &Screen::none()).map(|_| format!("Opened {path}")) };
+                (format!("open_folder:{path}"), r)
+            }
+            grammar::LocalCmd::Scroll { dy } | grammar::LocalCmd::RepeatScroll { dy } => {
+                let dir = if *dy >= 0 { "up" } else { "down" };
+                let s = screen::read().unwrap_or_else(Screen::none);
+                let r = if dry { Ok(format!("Scrolled {dir}")) } else { hands::run("scroll", dir, "", &s).map(|_| format!("Scrolled {dir}")) };
+                (format!("scroll:{dir}"), r)
+            }
+            grammar::LocalCmd::Key(chord) => {
+                let s = screen::read().unwrap_or_else(Screen::none);
+                let r = if dry { Ok(format!("Pressed {chord}")) } else { hands::run("press", chord, "", &s).map(|_| format!("Pressed {chord}")) };
+                (format!("key:{chord}"), r)
+            }
+        };
+        let Ok(msg) = action_res else { return false };
+        let ms = t0.elapsed().as_millis();
+        self.job = true; self.done.clear(); self.begin(raw); self.heard = raw.into();
+        self.done.push(format!("grammar: {label}"));
+        runlog::note("grammar_hit", json!({"cmd": label, "ms": ms, "text": raw}));
+        self.log(&format!("grammar hit [{label}] in {ms} ms"));
+        self.answer(msg);
+        self.finish("done");
+        true
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn local_app_guard_checks() {
+        for app in ["Calculator", "TextEdit", "Notes", "Finder"] {
+            let mut s = Screen::none(); s.app = app.into();
+            assert!(local_app_guard(Some(&s), "do this task here", None), "{app}");
+        }
+        let mut ch = Screen::none(); ch.app = "Google Chrome".into(); ch.url = "https://example.com".into();
+        assert!(!local_app_guard(Some(&ch), "do this task here", None));
+        let mut calc = Screen::none(); calc.app = "Calculator".into();
+        assert!(!local_app_guard(Some(&calc), "latest price of iPhone", None));
+    }
+    #[test] fn personal_web_try_first_and_lost_tab_reopen() {
+        let mut gm = Screen::none(); gm.app = "Google Chrome".into(); gm.url = "https://mail.google.com/mail/u/0/".into();
+        assert!(personal_web_try_first(Some(&gm), "find my latest email"));
+        assert!(!personal_web_try_first(Some(&gm), "google how to archive mail"));
+        let mut cal = Screen::none(); cal.app = "Google Chrome".into(); cal.url = "https://calendar.google.com/".into();
+        assert!(personal_web_try_first(Some(&cal), "check my meetings today"));
+        let done = vec!["open https://mail.google.com".to_string()];
+        // Still active on Gmail -> duplicate open blocked.
+        assert!(url_already_open_here("open", "https://mail.google.com", &done, "https://mail.google.com/mail/u/0/", false));
+        // Tab was lost or navigated away -> reopen allowed!
+        assert!(!url_already_open_here("open", "https://mail.google.com", &done, "https://www.google.com/search?q=x", false));
+        assert!(!url_already_open_here("open", "https://mail.google.com", &done, "https://mail.google.com", true));
+        // Host/path boundary check prevents prefix collisions.
+        let done_ex = vec!["open https://example.com".to_string()];
+        assert!(!url_already_open_here("open", "https://example.com", &done_ex, "https://example.com.evil.com/", false));
+        let done_a = vec!["open https://example.com/a".to_string()];
+        assert!(!url_already_open_here("open", "https://example.com/a", &done_a, "https://example.com/ab", false));
+        assert!(url_already_open_here("open", "https://example.com/a", &done_a, "https://example.com/a/b", false));
+    }
     #[test] fn calculator_does_not_search_on_first_miss() {
         let mut calc = Screen::none(); calc.app = "Calculator".into();
         let g = pad::Goal { text: "compute 2+2+2".into(), who: Who::Itself, state: State::Open, find: false, tries: 2, lost: false, agy_out: false };

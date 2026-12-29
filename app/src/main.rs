@@ -1,5 +1,5 @@
 //! Hold right Option and talk. The model decides every step; real keys and clicks stop it.
-mod brain; mod fetch; mod ffi; mod files; mod google; mod habit; mod hands; mod helper; mod hidden; mod history; mod key; mod memory; mod mic; mod overlay; mod pad; mod pauses; mod privacy; mod quiet; mod reader; mod research; mod runlog; mod screen; mod see; mod settings; mod shell; mod talk; mod undo; mod shop; mod window; mod words;
+mod brain; mod fetch; mod ffi; mod files; mod google; mod grammar; mod habit; mod hands; mod helper; mod hidden; mod history; mod key; mod memory; mod mic; mod overlay; mod pad; mod pauses; mod privacy; mod quiet; mod reader; mod recipes; mod research; mod runlog; mod screen; mod search_api; mod see; mod settings; mod shell; mod talk; mod undo; mod shop; mod window; mod words;
 use ffi::*;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};

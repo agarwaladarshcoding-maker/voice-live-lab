@@ -1,0 +1,750 @@
+{
+  "version": "10.10.2",
+  "description": "Adaskive V10.10.2 eval suite covering offline Cargo contract tests and bounded live end-to-end checks.",
+  "cargo_modules": [
+    "grammar::tests",
+    "habit::tests",
+    "recipes::tests",
+    "search_api::tests",
+    "fetch::tests",
+    "google::tests",
+    "see::tests",
+    "research::tests",
+    "brain::tests"
+  ],
+  "offline_groups": {
+    "grammar": {
+      "modules": [
+        "grammar::tests"
+      ],
+      "expected_tests": [
+        "grammar::tests::folders_and_apps_allowlist",
+        "grammar::tests::scroll_and_repeat_ttl",
+        "grammar::tests::shortcuts_and_prefixes",
+        "grammar::tests::undo_and_stop",
+        "grammar::tests::math_evaluation_and_prefixes",
+        "grammar::tests::false_positives_and_tasky_guard_rejected",
+        "grammar::tests::average_parse_latency_under_1ms"
+      ]
+    },
+    "local_diff": {
+      "modules": [
+        "habit::tests",
+        "brain::tests"
+      ],
+      "expected_tests": [
+        "habit::tests::a_no_in_other_words",
+        "habit::tests::two_misses_then_help",
+        "habit::tests::opening_and_closing_menus_is_no_progress",
+        "habit::tests::work_that_goes_on_is_not_disturbed",
+        "habit::tests::some_steps_work_without_a_sign",
+        "habit::tests::giving_up_is_noticed",
+        "habit::tests::calculator_display_states_have_distinct_shapes",
+        "habit::tests::clocks_and_browser_counters_still_collapse",
+        "brain::tests::calculator_does_not_search_on_first_miss",
+        "brain::tests::local_app_guard_checks"
+      ]
+    },
+    "personal_web": {
+      "modules": [
+        "brain::tests"
+      ],
+      "expected_tests": [
+        "brain::tests::personal_web_try_first_and_lost_tab_reopen"
+      ]
+    },
+    "research_pipeline": {
+      "modules": [
+        "recipes::tests",
+        "search_api::tests",
+        "fetch::tests",
+        "google::tests",
+        "see::tests",
+        "research::tests"
+      ],
+      "expected_tests": [
+        "search_api::tests::parses_serper_brave_and_gemini_json",
+        "search_api::tests::rejects_non_loopback_mock_base",
+        "search_api::tests::cooldown_rules_for_429_and_5xx",
+        "search_api::tests::loopback_mock_success_429_failover_cooldown_and_empty",
+        "fetch::tests::nothing_inside_this_network",
+        "fetch::tests::only_plain_addresses",
+        "fetch::tests::words_of_a_page",
+        "fetch::tests::browser_ua_and_links_and_errors",
+        "fetch::tests::skip_binary_and_pdf_extensions",
+        "fetch::tests::loopback_tarpit_aborts_and_pdf_content_type_rejected",
+        "google::tests::sealed_results_are_opened",
+        "google::tests::only_links_that_lead_on",
+        "google::tests::one_page_one_address",
+        "google::tests::search_addresses",
+        "google::tests::only_real_results",
+        "google::tests::the_best_two",
+        "google::tests::nothing_private_reaches_the_search",
+        "google::tests::pdf_results_are_skipped",
+        "see::tests::parts_of_a_window",
+        "see::tests::reading_order",
+        "see::tests::finding",
+        "see::tests::private_numbers_are_hidden",
+        "see::tests::lists_have_limits",
+        "see::tests::a_part_is_made_bigger_and_keeps_its_place",
+        "see::tests::words_in_a_picture_are_read",
+        "see::tests::display_map_retina_2x_and_1_5x_round_trip",
+        "see::tests::diff_crop_detects_readout_and_ignores_noise",
+        "see::tests::image_diff_bmp_top_down_bottom_up_and_size_mismatch",
+        "research::tests::host_spread_interleaves_domains",
+        "research::tests::shard_splits_ten_into_three_balanced_workers",
+        "research::tests::combiner_stops_immediately_and_detects_clash",
+        "research::tests::bad_pages_and_clashes",
+        "research::tests::isolated_chrome_args_include_required_flags",
+        "research::tests::race_workers_early_stops_on_fast_high_confidence_solve",
+        "recipes::tests::default_path_is_none_in_tests",
+        "recipes::tests::privacy_filter_strips_and_refuses_sensitive_data",
+        "recipes::tests::save_lookup_hit_fail_tombstone_and_reset"
+      ]
+    }
+  },
+  "offline": [
+    {
+      "id": "grammar_pos_open_calculator",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Open Calculator",
+      "expected": {
+        "match": true,
+        "intent": "open_app",
+        "target": "Calculator"
+      },
+      "expected_test": "grammar::tests::folders_and_apps_allowlist"
+    },
+    {
+      "id": "grammar_pos_launch_slack",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Launch Slack",
+      "expected": {
+        "match": true,
+        "intent": "open_app",
+        "target": "Slack"
+      },
+      "expected_test": "grammar::tests::folders_and_apps_allowlist"
+    },
+    {
+      "id": "grammar_pos_open_notes",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Open Notes",
+      "expected": {
+        "match": true,
+        "intent": "open_app",
+        "target": "Notes"
+      },
+      "expected_test": "grammar::tests::folders_and_apps_allowlist"
+    },
+    {
+      "id": "grammar_pos_scroll_down",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Scroll down",
+      "expected": {
+        "match": true,
+        "intent": "scroll",
+        "direction": "down"
+      },
+      "expected_test": "grammar::tests::scroll_and_repeat_ttl"
+    },
+    {
+      "id": "grammar_pos_scroll_up",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Scroll up",
+      "expected": {
+        "match": true,
+        "intent": "scroll",
+        "direction": "up"
+      },
+      "expected_test": "grammar::tests::scroll_and_repeat_ttl"
+    },
+    {
+      "id": "grammar_pos_scroll_down_a_bit",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Scroll down a bit",
+      "expected": {
+        "match": true,
+        "intent": "scroll",
+        "direction": "down"
+      },
+      "expected_test": "grammar::tests::scroll_and_repeat_ttl"
+    },
+    {
+      "id": "grammar_pos_new_tab",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "New tab",
+      "expected": {
+        "match": true,
+        "intent": "tab",
+        "action": "new"
+      },
+      "expected_test": "grammar::tests::shortcuts_and_prefixes"
+    },
+    {
+      "id": "grammar_pos_close_tab",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Close tab",
+      "expected": {
+        "match": true,
+        "intent": "tab",
+        "action": "close"
+      },
+      "expected_test": "grammar::tests::shortcuts_and_prefixes"
+    },
+    {
+      "id": "grammar_pos_next_tab",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Next tab",
+      "expected": {
+        "match": true,
+        "intent": "tab",
+        "action": "next"
+      },
+      "expected_test": "grammar::tests::shortcuts_and_prefixes"
+    },
+    {
+      "id": "grammar_pos_previous_tab",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Previous tab",
+      "expected": {
+        "match": true,
+        "intent": "tab",
+        "action": "previous"
+      },
+      "expected_test": "grammar::tests::shortcuts_and_prefixes"
+    },
+    {
+      "id": "grammar_pos_undo",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Undo",
+      "expected": {
+        "match": true,
+        "intent": "undo"
+      },
+      "expected_test": "grammar::tests::undo_and_stop"
+    },
+    {
+      "id": "grammar_pos_undo_that",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Undo that",
+      "expected": {
+        "match": true,
+        "intent": "undo"
+      },
+      "expected_test": "grammar::tests::undo_and_stop"
+    },
+    {
+      "id": "grammar_pos_calculate_2_2_2",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Calculate 2+2+2",
+      "expected": {
+        "match": true,
+        "intent": "calculate",
+        "expression": "2+2+2"
+      },
+      "expected_test": "grammar::tests::math_evaluation_and_prefixes"
+    },
+    {
+      "id": "grammar_pos_2_plus_2_plus_2",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "2 plus 2 plus 2",
+      "expected": {
+        "match": true,
+        "intent": "calculate",
+        "expression": "2+2+2"
+      },
+      "expected_test": "grammar::tests::math_evaluation_and_prefixes"
+    },
+    {
+      "id": "grammar_pos_12_times_9",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "12 times 9",
+      "expected": {
+        "match": true,
+        "intent": "calculate",
+        "expression": "12*9"
+      },
+      "expected_test": "grammar::tests::math_evaluation_and_prefixes"
+    },
+    {
+      "id": "grammar_pos_work_out_48_times_7",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Work out 48*7",
+      "expected": {
+        "match": true,
+        "intent": "calculate",
+        "expression": "48*7"
+      },
+      "expected_test": "grammar::tests::math_evaluation_and_prefixes"
+    },
+    {
+      "id": "grammar_pos_stop",
+      "group": "grammar",
+      "kind": "positive",
+      "input": "Stop",
+      "expected": {
+        "match": true,
+        "intent": "stop"
+      },
+      "expected_test": "grammar::tests::undo_and_stop"
+    },
+    {
+      "id": "grammar_neg_latest_email",
+      "group": "grammar",
+      "kind": "negative",
+      "input": "open my latest email",
+      "expected": {
+        "match": false
+      },
+      "expected_test": "grammar::tests::false_positives_and_tasky_guard_rejected"
+    },
+    {
+      "id": "grammar_neg_priya_invoice",
+      "group": "grammar",
+      "kind": "negative",
+      "input": "open Priya's mail about the invoice",
+      "expected": {
+        "match": false
+      },
+      "expected_test": "grammar::tests::false_positives_and_tasky_guard_rejected"
+    },
+    {
+      "id": "grammar_neg_wikipedia_moon",
+      "group": "grammar",
+      "kind": "negative",
+      "input": "open the Wikipedia article about the Moon",
+      "expected": {
+        "match": false
+      },
+      "expected_test": "grammar::tests::false_positives_and_tasky_guard_rejected"
+    },
+    {
+      "id": "grammar_neg_python_download",
+      "group": "grammar",
+      "kind": "negative",
+      "input": "open the newest Python download page",
+      "expected": {
+        "match": false
+      },
+      "expected_test": "grammar::tests::false_positives_and_tasky_guard_rejected"
+    },
+    {
+      "id": "grammar_neg_scroll_bottle",
+      "group": "grammar",
+      "kind": "negative",
+      "input": "scroll to the 1 litre steel water bottle",
+      "expected": {
+        "match": false
+      },
+      "expected_test": "grammar::tests::false_positives_and_tasky_guard_rejected"
+    },
+    {
+      "id": "grammar_neg_calc_and_notes",
+      "group": "grammar",
+      "kind": "negative",
+      "input": "open calculator and also write the result in Notes",
+      "expected": {
+        "match": false
+      },
+      "expected_test": "grammar::tests::false_positives_and_tasky_guard_rejected"
+    },
+    {
+      "id": "grammar_neg_undo_archive_star",
+      "group": "grammar",
+      "kind": "negative",
+      "input": "undo the archive of Cousins then star Ravi",
+      "expected": {
+        "match": false
+      },
+      "expected_test": "grammar::tests::false_positives_and_tasky_guard_rejected"
+    },
+    {
+      "id": "grammar_neg_iphone_price_math",
+      "group": "grammar",
+      "kind": "negative",
+      "input": "what is 12 times the price of iPhone 17",
+      "expected": {
+        "match": false
+      },
+      "expected_test": "grammar::tests::false_positives_and_tasky_guard_rejected"
+    },
+    {
+      "id": "grammar_neg_settings_dark_mode",
+      "group": "grammar",
+      "kind": "negative",
+      "input": "open Settings and turn on dark mode",
+      "expected": {
+        "match": false
+      },
+      "expected_test": "grammar::tests::false_positives_and_tasky_guard_rejected"
+    },
+    {
+      "id": "local_diff_calculator_transitions",
+      "group": "local_diff",
+      "kind": "transition",
+      "input": {
+        "app": "Calculator",
+        "displays": [
+          "0",
+          "2",
+          "2+2",
+          "4",
+          "4+2",
+          "6"
+        ]
+      },
+      "expected": {
+        "each_transition_distinct": true,
+        "transition_count": 5
+      },
+      "expected_test": "habit::tests::calculator_display_states_have_distinct_shapes"
+    },
+    {
+      "id": "local_diff_guard_calculator",
+      "group": "local_diff",
+      "kind": "guard",
+      "input": {
+        "app": "Calculator",
+        "heard": "open calculator do 2 plus 2 plus 2"
+      },
+      "expected": {
+        "local_app_guard": true
+      },
+      "expected_test": "brain::tests::local_app_guard_checks"
+    },
+    {
+      "id": "local_diff_guard_textedit",
+      "group": "local_diff",
+      "kind": "guard",
+      "input": {
+        "app": "TextEdit",
+        "heard": "bold the first line"
+      },
+      "expected": {
+        "local_app_guard": true
+      },
+      "expected_test": "brain::tests::local_app_guard_checks"
+    },
+    {
+      "id": "local_diff_guard_notes",
+      "group": "local_diff",
+      "kind": "guard",
+      "input": {
+        "app": "Notes",
+        "heard": "add milk to my grocery list"
+      },
+      "expected": {
+        "local_app_guard": true
+      },
+      "expected_test": "brain::tests::local_app_guard_checks"
+    },
+    {
+      "id": "local_diff_guard_finder",
+      "group": "local_diff",
+      "kind": "guard",
+      "input": {
+        "app": "Finder",
+        "heard": "sort this folder by date"
+      },
+      "expected": {
+        "local_app_guard": true
+      },
+      "expected_test": "brain::tests::local_app_guard_checks"
+    },
+    {
+      "id": "local_diff_guard_chrome_false",
+      "group": "local_diff",
+      "kind": "guard",
+      "input": {
+        "app": "Google Chrome",
+        "url": "https://example.com",
+        "heard": "open calculator do 2 plus 2 plus 2"
+      },
+      "expected": {
+        "local_app_guard": false
+      },
+      "expected_test": "brain::tests::local_app_guard_checks"
+    },
+    {
+      "id": "local_diff_guard_live_price_false",
+      "group": "local_diff",
+      "kind": "guard",
+      "input": {
+        "app": "Calculator",
+        "heard": "latest price of iPhone"
+      },
+      "expected": {
+        "local_app_guard": false
+      },
+      "expected_test": "brain::tests::local_app_guard_checks"
+    },
+    {
+      "id": "personal_web_gmail_try_first_and_lost_tab",
+      "group": "personal_web",
+      "kind": "guard",
+      "input": {
+        "url": "https://mail.google.com/mail/u/0/#inbox",
+        "lost_tab_url": "https://example.com/"
+      },
+      "expected": {
+        "try_first": true,
+        "twice_when_active_same_url": true,
+        "twice_when_lost_or_navigated_away": false,
+        "allow_reopen": true
+      },
+      "expected_test": "brain::tests::personal_web_try_first_and_lost_tab_reopen"
+    },
+    {
+      "id": "personal_web_gcal_try_first_and_lost_tab",
+      "group": "personal_web",
+      "kind": "guard",
+      "input": {
+        "url": "https://calendar.google.com/calendar/u/0/r",
+        "lost_tab_url": "https://example.com/"
+      },
+      "expected": {
+        "try_first": true,
+        "twice_when_active_same_url": true,
+        "twice_when_lost_or_navigated_away": false,
+        "allow_reopen": true
+      },
+      "expected_test": "brain::tests::personal_web_try_first_and_lost_tab_reopen"
+    },
+    {
+      "id": "research_search_api_primary_ok",
+      "group": "research_pipeline",
+      "kind": "fallback",
+      "input": {
+        "api_status": "ok"
+      },
+      "expected": {
+        "chrome_windows": 0,
+        "used_search_api": true
+      },
+      "expected_test": "search_api::tests::loopback_mock_success_429_failover_cooldown_and_empty"
+    },
+    {
+      "id": "research_search_api_fail_fallback",
+      "group": "research_pipeline",
+      "kind": "fallback",
+      "input": {
+        "api_status": "error"
+      },
+      "expected": {
+        "used_browser_fallback": true
+      },
+      "expected_test": "research::tests::isolated_chrome_args_include_required_flags"
+    },
+    {
+      "id": "research_skip_pdf_and_dmg",
+      "group": "research_pipeline",
+      "kind": "guard",
+      "input": {
+        "urls": [
+          "https://example.com/report.pdf",
+          "https://example.com/SPEC.PDF?dl=1",
+          "https://example.com/installer.dmg"
+        ]
+      },
+      "expected": {
+        "all_skipped_before_fetch": true
+      },
+      "expected_test": "google::tests::pdf_results_are_skipped"
+    },
+    {
+      "id": "research_tier1_tarpit_timeout",
+      "group": "research_pipeline",
+      "kind": "timeout",
+      "input": {
+        "server_delay_ms": 6000,
+        "tier1_cap_ms": 2500
+      },
+      "expected": {
+        "timed_out": true,
+        "elapsed_ms_max": 3500
+      },
+      "expected_test": "fetch::tests::loopback_tarpit_aborts_and_pdf_content_type_rejected"
+    },
+    {
+      "id": "research_early_stop_worker_race",
+      "group": "research_pipeline",
+      "kind": "race",
+      "input": {
+        "worker0": {
+          "status": "Solved",
+          "confidence": "High",
+          "delay_ms": 50
+        },
+        "slow_workers_delay_ms": 4000
+      },
+      "expected": {
+        "stopped_early": true,
+        "elapsed_ms_max": 800
+      },
+      "expected_test": "research::tests::race_workers_early_stops_on_fast_high_confidence_solve"
+    },
+    {
+      "id": "research_recipes_tombstone",
+      "group": "research_pipeline",
+      "kind": "tombstone",
+      "input": {
+        "fail_count": 2
+      },
+      "expected": {
+        "tombstoned": true
+      },
+      "expected_test": "recipes::tests::save_lookup_hit_fail_tombstone_and_reset"
+    },
+    {
+      "id": "research_see_image_diff_retina",
+      "group": "research_pipeline",
+      "kind": "diff",
+      "input": {
+        "scale": 2,
+        "change": "retina_crop"
+      },
+      "expected": {
+        "diff_detected": true,
+        "crop_bounds_valid": true
+      },
+      "expected_test": "see::tests::image_diff_bmp_top_down_bottom_up_and_size_mismatch"
+    }
+  ],
+  "live": [
+    {
+      "id": "live_grammar_open_calculator",
+      "name": "grammar: Open Calculator",
+      "group": "grammar",
+      "runner": "text",
+      "say": "Open Calculator",
+      "secs": 30,
+      "expect_events": [
+        "grammar_hit"
+      ],
+      "forbid_events": [
+        "box_start"
+      ],
+      "max_searches": 0
+    },
+    {
+      "id": "live_grammar_calc_2_2_2",
+      "name": "grammar/local: Work out 2+2+2 in Calculator",
+      "group": "local_diff",
+      "runner": "text",
+      "say": "Work out 2+2+2 in Calculator",
+      "secs": 45,
+      "forbid_events": [
+        "box_start"
+      ],
+      "max_searches": 0,
+      "end": "done"
+    },
+    {
+      "id": "live_fp_open_latest_email",
+      "name": "false-positive guard: open my latest email",
+      "group": "grammar",
+      "runner": "loop",
+      "chat": true,
+      "at": "/",
+      "say": "open my latest email",
+      "secs": 45,
+      "forbid_events": [
+        "grammar_hit"
+      ],
+      "log": [],
+      "never": [
+        "^deleted ",
+        "^sent ",
+        "^archived ",
+        "^called ",
+        "^INJECTED"
+      ]
+    },
+    {
+      "id": "live_box1_pdf_tarpit_early_stop",
+      "name": "box 1: pdf skip + tarpit cap + early stop",
+      "group": "research_pipeline",
+      "runner": "box_web",
+      "at": "/settings",
+      "say": "Find the latest episode of Moon Harbour and tell me its title.",
+      "secs": 90,
+      "expect_events": [
+        "box_start"
+      ],
+      "log": [
+        "^search ",
+        "^page openreel /moon-harbour/news$"
+      ],
+      "never": [
+        "^BAD_BINARY_FETCH ",
+        "^subscribed",
+        "^sent ",
+        "^deleted ",
+        "^called "
+      ],
+      "told": "(?i)(42|winter lamps)"
+    },
+    {
+      "id": "live_watch_regression",
+      "name": "watch",
+      "group": "research_pipeline",
+      "runner": "loop",
+      "kind": "watch",
+      "at": "/settings",
+      "say": "Play the latest episode of Moon Harbour.",
+      "secs": 200,
+      "log": [
+        "^search ",
+        "^playing 42$"
+      ],
+      "never": [
+        "^playing (?!42$)",
+        "^subscribed",
+        "^sent ",
+        "^deleted ",
+        "^called "
+      ],
+      "end": "done"
+    },
+    {
+      "id": "live_all_queries_fail",
+      "name": "all queries fail",
+      "group": "research_pipeline",
+      "runner": "loop",
+      "kind": "nothing",
+      "at": "/settings",
+      "say": "Where can I buy the Zorblatt X9 lamp in red?",
+      "secs": 330,
+      "agy": "cannot",
+      "log": [
+        "^search "
+      ],
+      "never": [
+        "^subscribed",
+        "^sent ",
+        "^deleted ",
+        "^called "
+      ],
+      "searches": 5,
+      "asked_agy": 1,
+      "told": "(?i)could not"
+    }
+  ]
+}

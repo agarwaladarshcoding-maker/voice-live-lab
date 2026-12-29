@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{fs::{File, OpenOptions}, io::Write, os::unix::fs::{DirBuilderExt, OpenOptionsExt}, path::{Path, PathBuf}, sync::Mutex, time::{Instant, SystemTime, UNIX_EPOCH}};
 
 const PAGE: &str = include_str!("../ui/log.html");
-pub const VERSION: &str = "10.10.1";
+pub const VERSION: &str = "10.10.2";
 /// The newest runs that are kept, and how much one and all of them may take.
 const RUNS: usize = 300; const ONE: usize = 2_000_000; const ALL: u64 = 60_000_000;
 pub const LEFT_OUT: &str = "(left out: from a mail, a chat, a sign-in or a payment)";
@@ -26,7 +26,7 @@ pub fn begin(asked: &str, kind: &str) { if let Some(d) = dir() { let id = std::e
 fn start(d: PathBuf, id: String, asked: &str, kind: &str) -> Option<Run> {
     let make = |p: &Path| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p).is_ok(); if !make(&d.join("runs").join(&id)) { return None }
     let page = d.join("index.html"); if std::fs::read_to_string(&page).ok().as_deref() != Some(PAGE) { let _ = std::fs::write(&page, PAGE); }
-    let parts = json!({"fetch": crate::fetch::VERSION, "reader": crate::reader::VERSION, "research": crate::research::VERSION, "brain": crate::brain::VERSION, "runlog": VERSION, "log_ui": "10.10.1"});
+    let parts = json!({"fetch": crate::fetch::VERSION, "reader": crate::reader::VERSION, "research": crate::research::VERSION, "search_api": crate::search_api::VERSION, "grammar": crate::grammar::VERSION, "recipes": crate::recipes::VERSION, "habit": crate::habit::VERSION, "see": crate::see::VERSION, "brain": crate::brain::VERSION, "runlog": VERSION, "log_ui": "10.10.2"});
     let v = json!({"id": id, "at": now(), "kind": kind, "asked": asked, "version": env!("CARGO_PKG_VERSION"), "parts": parts, "commit": env!("ADA_COMMIT"), "result": "running"}); alone(&d, || { prune(&d, RUNS, ALL); add(&d.join("index.js"), &line('R', &v)) }); Some(Run { dir: d, id, t: Instant::now(), size: 0, private: false, doing: String::new() })
 }
 /// Old runs go when there are too many or they take too much room.
@@ -104,9 +104,9 @@ mod tests { use super::*;
     }
     #[test] fn parses_runs_and_blocks_traversal() {
         assert!(valid_id("123-abc_9") && !valid_id("../secret") && !valid_id("") && !valid_id("a/b"));
-        let rows = parse_js("R({\"id\":\"1\",\"version\":\"10.10.1\"});\nR({\"id\":\"1\",\"ok\":true});\n", 'R');
+        let rows = parse_js("R({\"id\":\"1\",\"version\":\"10.10.2\"});\nR({\"id\":\"1\",\"ok\":true});\n", 'R');
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["version"], "10.10.1");
+        assert_eq!(rows[0]["version"], "10.10.2");
         assert_eq!(rows[1]["ok"], true);
     }
 }

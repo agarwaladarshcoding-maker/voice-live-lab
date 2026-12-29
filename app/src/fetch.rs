@@ -2,8 +2,13 @@
 //! Every address, also one that a page sends on to, is looked up first and refused when it leads into this Mac or its network; curl then may only go to exactly the address that was checked.
 use std::{io::Read, net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs}, process::{Command, Stdio}};
 const BIG: u64 = 3_000_000;
-pub const VERSION: &str = "10.10.1";
+pub const VERSION: &str = "10.10.2";
+pub const TIER1_TIMEOUT_SECS: &str = "2.5";
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const SKIP_EXTS: &[&str] = &[
+    ".pdf", ".dmg", ".pkg", ".zip", ".exe", ".app", ".iso", ".tar.gz", ".tgz", ".rar", ".7z",
+    ".mp4", ".mov", ".avi", ".mp3", ".wav", ".docx", ".xlsx", ".pptx",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FetchErr { Blocked(u16), RateLimited, Empty, Other(String) }
@@ -31,14 +36,48 @@ fn target(u: &str) -> Option<(String, u16)> {
     let (host, port) = match host.split_once(':') { Some((h, p)) => (h, p.parse().ok().filter(|p| *p == port)?), None => (host, port) };
     let host = host.trim_end_matches('.').to_lowercase(); (host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)) && ![".local", ".localhost", ".internal", ".lan", ".home", ".arpa"].iter().any(|e| host.ends_with(e))).then_some((host, port))
 }
-/// The checked address of a host. When only one of its addresses is inside, all are refused.
-fn checked(host: &str, port: u16) -> Result<IpAddr, String> { let all: Vec<IpAddr> = (host, port).to_socket_addrs().map_err(|_| "its address is not known")?.map(|a| a.ip()).collect(); if all.is_empty() || !all.iter().all(|a| public(*a)) { return Err("it does not lead to the open internet".into()) } all.iter().find(|a| a.is_ipv4()).or(all.first()).copied().ok_or_else(|| "its address is not known".into()) }
-fn curl_args(pin: &str, url: &str) -> Vec<String> {
+/// The checked address of a host (with a 2 s DNS timeout). When only one of its addresses is inside, all are refused.
+fn checked(host: &str, port: u16) -> Result<IpAddr, String> {
+    let (h, (tx, rx)) = (host.to_string(), std::sync::mpsc::channel());
+    std::thread::spawn(move || { let _ = tx.send((h.as_str(), port).to_socket_addrs().map(|it| it.map(|a| a.ip()).collect::<Vec<_>>())); });
+    let all: Vec<IpAddr> = rx.recv_timeout(std::time::Duration::from_secs(2)).map_err(|_| "its address took too long")?.map_err(|_| "its address is not known")?;
+    if all.is_empty() || !all.iter().all(|a| public(*a)) { return Err("it does not lead to the open internet".into()) }
+    all.iter().find(|a| a.is_ipv4()).or(all.first()).copied().ok_or_else(|| "its address is not known".into())
+}
+fn pct_decode(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            if let Some(hex) = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)) {
+                if let Ok(v) = std::str::from_utf8(hex).map_err(|_| ()).and_then(|h| u8::from_str_radix(h, 16).map_err(|_| ())) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+/// True when a URL path ends with a binary, media, archive, document, or PDF extension we should never fetch in Tier 1.
+pub fn skip_ext(url: &str) -> bool {
+    let no_qf = url.split(['?', '#']).next().unwrap_or("");
+    let path = match no_qf.split_once("://") {
+        Some((_, rest)) => rest.find('/').map_or("", |i| &rest[i..]),
+        None => no_qf,
+    };
+    let low = pct_decode(path).trim_end_matches('/').to_lowercase();
+    SKIP_EXTS.iter().any(|e| low.ends_with(e))
+}
+fn curl_args(pin: &str, url: &str, max_time: &str) -> Vec<String> {
     vec![
         "-q".into(), "-sS".into(), "--compressed".into(),
         "--proto".into(), "=http,https".into(),
         "--noproxy".into(), "*".into(),
-        "--max-time".into(), "9".into(),
+        "--connect-timeout".into(), "2".into(),
+        "--max-time".into(), max_time.into(),
         "--max-filesize".into(), BIG.to_string(),
         "-A".into(), BROWSER_UA.into(),
         "-H".into(), "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".into(),
@@ -48,13 +87,24 @@ fn curl_args(pin: &str, url: &str) -> Vec<String> {
         "--url".into(), url.into(),
     ]
 }
-fn get(u: &str) -> Result<(u16, String, String, Vec<u8>), String> {
-    let (host, port) = target(u).ok_or("it is not a plain public address")?; let ip = checked(&host, port)?; let pin = format!("{host}:{port}:{}", match ip { IpAddr::V6(a) => format!("[{a}]"), a => a.to_string() });
+fn run_curl(pin: &str, u: &str, max_time: &str) -> Result<(u16, String, String, Vec<u8>), String> {
     // -q: no settings file of the user. No -L: each redirect comes back here and is checked like the first address.
-    let args = curl_args(&pin, u);
+    let args = curl_args(pin, u, max_time);
     let mut p = Command::new("/usr/bin/curl").args(&args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let mut b = vec![]; let _ = p.stdout.take().ok_or("no answer")?.take(BIG).read_to_end(&mut b); let mut e = String::new(); if b.len() as u64 >= BIG { let _ = p.kill(); let _ = p.wait(); return Err("it is too big".into()) } let _ = p.stderr.take().ok_or("no answer")?.read_to_string(&mut e); let _ = p.wait();
     let l: Vec<&str> = e.lines().collect(); let from = l.iter().position(|x| x.len() == 3 && x.chars().all(|c| c.is_ascii_digit())).ok_or("no answer")?; Ok((l[from].parse().unwrap_or(0), l.get(from + 1).unwrap_or(&"").to_lowercase(), l.get(from + 2).unwrap_or(&"").to_string(), b))
+}
+fn get(u: &str) -> Result<(u16, String, String, Vec<u8>), String> {
+    let (host, port) = target(u).ok_or("it is not a plain public address")?; let ip = checked(&host, port)?; let pin = format!("{host}:{port}:{}", match ip { IpAddr::V6(a) => format!("[{a}]"), a => a.to_string() });
+    run_curl(&pin, u, TIER1_TIMEOUT_SECS)
+}
+#[cfg(test)]
+fn get_loopback(u: &str, max_time: &str) -> Result<(u16, String, String, Vec<u8>), String> {
+    let rest = u.strip_prefix("http://127.0.0.1:").ok_or("loopback only")?;
+    let port_str = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let port: u16 = port_str.parse().map_err(|_| "bad loopback port")?;
+    if port == 0 { return Err("bad loopback port".into()) }
+    run_curl(&format!("127.0.0.1:{port}:127.0.0.1"), u, max_time)
 }
 fn classify_code(code: u16) -> FetchErr {
     match code {
@@ -64,14 +114,19 @@ fn classify_code(code: u16) -> FetchErr {
         c => FetchErr::Other(format!("the site says {c}")),
     }
 }
-/// Full public page fetch: final URL, title, cleaned text, and extracted outbound links.
-pub fn page(url: &str) -> Result<Fetched, FetchErr> {
+fn page_with<F>(url: &str, mut fetch_fn: F) -> Result<Fetched, FetchErr>
+where
+    F: FnMut(&str) -> Result<(u16, String, String, Vec<u8>), String>,
+{
     let mut u = url.to_string();
+    if skip_ext(&u) { return Err(FetchErr::Other("skipped binary/pdf download".into())) }
     for _ in 0..5 {
-        let (code, kind, next, body) = get(&u).map_err(FetchErr::Other)?;
+        let (code, kind, next, body) = fetch_fn(&u).map_err(FetchErr::Other)?;
         match code {
             300..=399 if !next.is_empty() => {
-                u = resolve_url(&u, &next).unwrap_or(next);
+                let Some(resolved) = resolve_url(&u, &next) else { return Err(FetchErr::Other("bad redirect".into())) };
+                u = resolved;
+                if skip_ext(&u) { return Err(FetchErr::Other("skipped binary/pdf download".into())) }
                 continue
             }
             200..=299 if kind.contains("html") || kind.starts_with("text/plain") => {
@@ -89,6 +144,15 @@ pub fn page(url: &str) -> Result<Fetched, FetchErr> {
         }
     }
     Err(FetchErr::Other("it sends on without end".into()))
+}
+/// Full public page fetch: final URL, title, cleaned text, and extracted outbound links.
+pub fn page(url: &str) -> Result<Fetched, FetchErr> {
+    page_with(url, get)
+}
+/// Test-only loopback entry point exercising the exact `page()` loop, `skip_ext`, and curl timeout without relaxing production SSRF checks.
+#[cfg(test)]
+pub fn page_loopback_for_test(url: &str, max_time: &str) -> Result<Fetched, FetchErr> {
+    page_with(url, |u| get_loopback(u, max_time))
 }
 /// Title and text of a public page.
 #[allow(dead_code)]
@@ -170,13 +234,93 @@ mod tests { use super::*;
     #[test] fn only_plain_addresses() { assert_eq!(target("https://a.com/x?y"), Some(("a.com".into(), 443))); assert_eq!(target("http://a.com:80/x"), Some(("a.com".into(), 80))); for u in ["ftp://a.com", "file:///etc/passwd", "https://u:p@a.com/", "https://a.com:8080/", "https://a.com:22/", "https://a", "https://printer.local/", "https://a.com/x y", "https://[::1]/", "https://a.com/\nx", "javascript:1"] { assert_eq!(target(u), None, "{u}") } }
     #[test] fn words_of_a_page() { let (t, x) = plain("<html><head><title>A &amp; B</title><style>p{}</style><script>if (a<b) steal()</script></head><body><h1>Hello</h1><p>One<br>two&nbsp;&#8377;5 &lt;b&gt;</p><!-- no --><td>x</td><td>y</td> 3 < 4 &bad"); assert_eq!(t, "A & B"); assert_eq!(x, "Hello\nOne\ntwo ₹5 <b>\nx y 3 < 4 &bad"); assert_eq!(plain("<script>x"), (String::new(), String::new())) }
     #[test] fn browser_ua_and_links_and_errors() {
-        let args = curl_args("example.com:443:93.184.216.34", "https://example.com/");
+        let args = curl_args("example.com:443:93.184.216.34", "https://example.com/", TIER1_TIMEOUT_SECS);
         assert!(args.iter().any(|a| a == "-A") && args.iter().any(|a| a.contains("Mozilla/5.0")));
         assert!(args.iter().any(|a| a == "--resolve"));
+        assert!(args.windows(2).any(|w| w == ["--connect-timeout", "2"]));
+        assert!(args.windows(2).any(|w| w == ["--max-time", "2.5"]));
         let (_, x, l) = plain_with_links("<nav><a href='/skip'>Menu</a></nav><main><p>Read <a href='/guide/step-2'>Step Two Guide</a></p></main><footer><a href='/privacy'>Privacy</a></footer>", "https://example.com/guide/step-1");
         assert!(!x.contains("Menu") && !x.contains("Privacy") && x.contains("Step Two Guide"));
         assert_eq!(l, vec![("Step Two Guide".into(), "https://example.com/guide/step-2".into())]);
         assert_eq!(classify_code(403), FetchErr::Blocked(403));
         assert_eq!(classify_code(429), FetchErr::RateLimited);
+    }
+    #[test] fn skip_binary_and_pdf_extensions() {
+        for bad in [
+            "https://example.com/report.pdf",
+            "https://example.com/REPORT.PDF",
+            "https://example.com/report.pdf?download=1",
+            "https://example.com/doc.pdf#page=2",
+            "https://example.com/archive.tar.gz?v=1",
+            "https://example.com/a%2Ezip",
+            "https://example.com/App.app/",
+            "https://example.com/installer.dmg",
+            "https://example.com/setup.pkg",
+            "https://example.com/tool.exe",
+            "https://example.com/disk.iso",
+            "https://example.com/pack.tgz",
+            "https://example.com/pack.rar",
+            "https://example.com/pack.7z",
+            "https://example.com/clip.mp4",
+            "https://example.com/clip.mov",
+            "https://example.com/clip.avi",
+            "https://example.com/song.mp3",
+            "https://example.com/song.wav",
+            "https://example.com/paper.docx",
+            "https://example.com/sheet.xlsx",
+            "https://example.com/deck.pptx",
+        ] {
+            assert!(skip_ext(bad), "expected skip for {bad}");
+        }
+        for ok in [
+            "https://example.com/pdf-guide",
+            "https://example.com/articles/how-to-export-pdf",
+            "https://example.app/",
+            "https://example.com/page.html?file=doc.pdf",
+        ] {
+            assert!(!skip_ext(ok), "did not expect skip for {ok}");
+        }
+        assert_eq!(
+            page("https://example.com/manual.pdf"),
+            Err(FetchErr::Other("skipped binary/pdf download".into()))
+        );
+    }
+    #[test] fn loopback_tarpit_aborts_and_pdf_content_type_rejected() {
+        use std::{io::Write, net::TcpListener, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
+        // 1. Tarpit: server waits 6 s; Tier 1 must abort in < 3.5 s.
+        let tarpit = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tarpit_port = tarpit.local_addr().unwrap().port();
+        let done = Arc::new(AtomicBool::new(false));
+        let done_c = Arc::clone(&done);
+        let th = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = tarpit.accept() {
+                for _ in 0..60 {
+                    if done_c.load(Ordering::SeqCst) { return }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 9\r\n\r\n<p>hi</p>");
+            }
+        });
+        let start = Instant::now();
+        let r = page_loopback_for_test(&format!("http://127.0.0.1:{tarpit_port}/slow"), TIER1_TIMEOUT_SECS);
+        let elapsed = start.elapsed();
+        done.store(true, Ordering::SeqCst);
+        let _ = th.join();
+        assert!(r.is_err(), "expected tarpit timeout error, got {r:?}");
+        assert!(elapsed < Duration::from_millis(3500), "tarpit took {elapsed:?}");
+
+        // 2. Content-Type: application/pdf rejected cleanly.
+        let pdf_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pdf_port = pdf_srv.local_addr().unwrap().port();
+        let th2 = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = pdf_srv.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 4\r\nConnection: close\r\n\r\n%PDF");
+            }
+        });
+        let r2 = page_loopback_for_test(&format!("http://127.0.0.1:{pdf_port}/view"), TIER1_TIMEOUT_SECS);
+        let _ = th2.join();
+        assert_eq!(r2, Err(FetchErr::Other("it is no page of text".into())));
     }
 }

@@ -267,7 +267,7 @@ fn read_once() -> Option<(Screen, bool)> { unsafe {
             let mut label = [text(at(1)), text(at(2)), text(at(7))].into_iter().find(|s| !s.trim().is_empty()).unwrap_or_default();
             if label.is_empty() && matches!(kind, "text" | "heading") { label = raw.clone() }
             if label.is_empty() && kind != "field" && kind != "text" { let mut o = vec![]; child_text(e.0, 0, &mut o); label = o.join(", ") }
-            let value = if secret { "(hidden)".into() } else if matches!(kind, "field") { clean(&raw, 200) } else if role == "AXPopUpButton" { clean(&raw, 60) } else { String::new() };
+            let value = if secret { "(hidden)".into() } else if matches!(kind, "field") || (kind == "text" && !raw.trim().is_empty() && raw.trim() != label.trim()) { clean(&raw, 200) } else if role == "AXPopUpButton" { clean(&raw, 60) } else { String::new() };
             let v = at(3); let on = matches!(kind, "tab" | "checkbox") && !v.is_null() && (CFEqual(v, kCFBooleanTrue) != 0 || CFGetTypeID(v) == CFNumberGetTypeID() && { let mut n = 0i64; CFNumberGetValue(v, 4, &mut n as *mut _ as _); n == 1 });
             let off = matches!(kind, "button" | "tab" | "checkbox" | "menu item"); let off = off && { let v = at(9); !v.is_null() && CFGetTypeID(v) == CFGetTypeID(kCFBooleanTrue) && CFEqual(v, kCFBooleanTrue) == 0 };
             if label.is_empty() && matches!(kind, "button" | "link" | "checkbox" | "tab") { label = string_of(e.0, "AXHelp").unwrap_or_default() } // the words that come up under the pointer
