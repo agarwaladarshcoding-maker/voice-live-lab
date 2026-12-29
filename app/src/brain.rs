@@ -206,8 +206,8 @@ impl Drop for Big { fn drop(&mut self) { self.off.store(true, SeqCst) } }
 /// A search that the reader works on. Dropped: the reader stops and closes what it opened.
 struct Dig { n: u64, /** Its query on the pad; none when it reads links that came from somewhere else. */ q: Option<usize>, /** What it is called in the notes. */ name: String, /** It is about how something is done here, not about a fact. */ how: bool, home: String, off: std::sync::Arc<AtomicBool>, /** How much was heard when it began. */ heard: usize, thread: Option<std::thread::JoinHandle<()>> }
 impl Drop for Dig { fn drop(&mut self) { self.off.store(true, SeqCst) } }
-/// agy does the goal of now: how often it was asked, how often its steps led nowhere, answers that could not be used, told once that it is not proven, it may not see the window, steps in the log when it began.
-struct Drive { turns: u32, lost: u32, odd: u32, told: bool, advice: bool, had: usize }
+/// agy does the goal of now: how often it was asked, how often its steps led nowhere, answers that could not be used, told once that it is not proven, it may not see the window, steps in the log when it began, whether this is a heavy/long loop.
+struct Drive { turns: u32, lost: u32, odd: u32, told: bool, advice: bool, had: usize, heavy: bool }
 
 struct Brain { big: Big, rx: Receiver<Cmd>, /** What came during a pause and is no sound: done afterwards, in its order. */ later: VecDeque<Cmd>, dig: Option<Dig>, /** A search for half a sentence: it waits for the other half. */ half: Option<(Instant, Value)>, /** Told once that something is to be opened. */ nudged: bool, ws: Option<Ws>, cfg: Cfg, tx: Sender<Cmd>, out: VecDeque<Out>, calls: Vec<Value>, awaiting: Option<Instant>, talking: bool, /** The number of this press, and whether it gave any sound. */ press: u64, sound: bool, ask: Option<Ask>, job: bool, rounds: u32, waits: u32, answered: bool,
     scr: Option<Screen>, last_key: String, repeats: u32, heard: String, before: String, in_piece: bool, pauses: Pauses, roll: VecDeque<Vec<i16>>, last_tx: Instant, t0: Instant, tokens: u64, retry_at: Option<Instant>, sent_screen: String, base: usize, next: usize, done: Steps, verified: usize, checked: bool, cut: bool,
@@ -218,8 +218,8 @@ struct Brain { big: Big, rx: Receiver<Cmd>, /** What came during a pause and is 
     since: Option<Instant>,
     /// agy at work on a goal; its question that waits for an answer, with its number.
     drive: Option<Drive>, advice: Option<(u64, String)>,
-    /// Chrome cannot search now (robot check, no window). The job was in a private window. One plain fact is wanted. It was sent to search before the first step. It is not sure that it worked. A choice was offered at the end; the user took one of them. agy's limit was looked at once.
-    blocked: bool, inside: bool, simple: bool, gated: bool, unsure: bool, asked_end: bool, chosen: bool, limit_asked: bool,
+    /// Chrome cannot search now (robot check, no window). The job was in a private window. One plain fact is wanted. It was sent to search before the first step. It is not sure that it worked. A choice was offered at the end; the user took one of them. agy's limit was looked at once. Fallback to Live was shown once.
+    blocked: bool, inside: bool, simple: bool, gated: bool, unsure: bool, asked_end: bool, chosen: bool, limit_asked: bool, agy_fallback_shown: bool,
     /// The page that solved the goal, or who did. What the pages were about that did not. The goal whose queries were written anew.
     source: String, other: String, rewritten: Option<usize>,
     /// Ways that agy may not take again: kind of step, thing, page. How many sites were closed since the last search.
@@ -353,7 +353,7 @@ impl Brain {
     }
     fn end_job(&mut self) {
         self.over("ended", false); self.hang_up(); self.dig = None;
-        self.pad = Pad::default(); self.pad_at = 0; self.since = None; self.drive = None; self.advice = None; self.blocked = false; self.inside = false; self.simple = false; self.gated = false; self.unsure = false; self.asked_end = false; self.chosen = false; self.limit_asked = false; self.source.clear(); self.other.clear(); self.rewritten = None; self.dead.clear(); self.shut = 0; self.agy_turns = 0; self.loud = None;
+        self.pad = Pad::default(); self.pad_at = 0; self.since = None; self.drive = None; self.advice = None; self.blocked = false; self.inside = false; self.simple = false; self.gated = false; self.unsure = false; self.asked_end = false; self.chosen = false; self.limit_asked = false; self.agy_fallback_shown = false; self.source.clear(); self.other.clear(); self.rewritten = None; self.dead.clear(); self.shut = 0; self.agy_turns = 0; self.loud = None;
         self.half = None; self.nudged = false; self.talking = false; self.in_piece = false; self.roll.clear(); self.id += 1; self.torn = false; self.known.clear(); self.writing = None; self.denied = 0; self.unused = false; self.compared = 0; self.compared_at = None; self.read_whole = None; self.proof.clear(); self.held.clear(); self.site.clear(); self.sent_back = 0; self.guided = 0; self.acted_now = false; self.acted = false; self.gone = false; self.sure_how = false; self.reminded = false; self.local_nudged = None; self.local_tried = false; self.work_lost = false; self.warned = false; self.asked_back = false; self.stub.clear(); self.resume_at = None; self.revived = 0; self.tore = false; self.told_whole = false; self.no.clear(); self.habit = Habit::default(); self.sent.clear(); self.needless = 0; self.silent = 0; self.job = false; self.ask = None; self.out.clear(); self.calls.clear(); self.awaiting = None; self.rounds = 0; self.waits = 0; self.repeats = 0; self.last_key.clear(); self.answered = false; self.done.clear(); self.verified = 0; self.checked = false; self.big = Big::default(); self.ran = None; self.empty = 0; self.talks = 0; self.say.clear(); self.kept.clear(); self.owed = false; self.showing = false; self.late_end = false; self.waiting.clear(); self.idle_done = false; self.looked.clear(); self.recalled.clear(); self.finding = None; self.work = None; self.undid.clear(); self.shown.clear(); self.undo_waits = false; self.undo.job(self.id); self.deal = Deal::default(); BUSY.store(false, SeqCst); crate::BACKGROUND.store(false, SeqCst); ui(Ui::Ring(None));
     }
     /// A job begins: also in the test log, with what kind of run it is.
@@ -419,11 +419,13 @@ impl Brain {
             self.pump(true); if left.is_zero() { break } }
         self.pump(true);
     }
-    /// Asks a text model on another thread and waits for it, at most 8 s, and not a moment longer than the user wants.
-    fn aside<T: Send + 'static>(&mut self, f: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    /// Asks a text model on another thread and waits for it, at most `wait`, and not a moment longer than the user wants.
+    fn aside_for<T: Send + 'static>(&mut self, wait: Duration, f: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
         let (tx, rx) = std::sync::mpsc::channel(); std::thread::spawn(move || { let _ = tx.send(f()); }); let t = Instant::now();
-        loop { if stopped() { return None } match rx.try_recv() { Ok(m) => return m, Err(std::sync::mpsc::TryRecvError::Empty) if t.elapsed().as_secs() < 8 => self.nap(25), Err(_) => return None } }
+        loop { if stopped() { return None } match rx.try_recv() { Ok(m) => return m, Err(std::sync::mpsc::TryRecvError::Empty) if t.elapsed() < wait => self.nap(25), Err(_) => return None } }
     }
+    /// Asks a text model on another thread and waits for it, at most 8 s, and not a moment longer than the user wants.
+    fn aside<T: Send + 'static>(&mut self, f: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> { self.aside_for(Duration::from_secs(8), f) }
     /// A whole new piece of speech is waiting to be sent: what the work still waits for matters less now.
     fn said_more(&self) -> bool { self.out.iter().any(|o| matches!(o, Out::End)) }
     /// What was said since then takes something back, as this Mac heard it: the rest of the steps is not done blindly.
@@ -559,7 +561,13 @@ impl Brain {
         let m: Value = serde_json::from_str(&t).unwrap_or_default();
         if std::env::var_os("ADA_EVENTS").is_some() { let c = &m["serverContent"]; let kinds: Vec<&str> = [(!c["modelTurn"].is_null(), "speech"), (c["generationComplete"] == true, "GENERATED"), (c["turnComplete"] == true, "TURN"), (c["interrupted"] == true, "interrupted"), (!m["toolCall"].is_null(), "tool")].iter().filter(|k| k.0).map(|k| k.1).collect(); if !kinds.is_empty() { self.log(&format!("  event {}", kinds.join("+"))) } }
         if let Some(n) = m["usageMetadata"]["promptTokenCount"].as_u64() { self.tokens += n; USED.lock().unwrap().push_back((Instant::now(), n)); if std::env::var_os("ADA_EVENTS").is_some() { self.log(&format!("  {n} tokens {}", m["usageMetadata"]["promptTokensDetails"])) } }
-        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() { words::append_transcript(&mut self.heard, t); self.log(&format!("heard: {t}")); quiet::heard(&self.heard); if !words::live() || !self.in_piece { ui(Ui::Words(words::tail(&self.heard))) } }
+        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() {
+            let active_new_speech = self.talking || self.awaiting.is_some() || !self.out.is_empty();
+            if self.drive.as_ref().is_some_and(|d| d.heavy) && yields_heavy_drive(active_new_speech, t) {
+                self.drive = None; self.advice = None; self.log("the user spoke new words; heavy agy loop yields");
+            }
+            words::append_transcript(&mut self.heard, t); self.log(&format!("heard: {t}")); quiet::heard(&self.heard); if !words::live() || !self.in_piece { ui(Ui::Words(words::tail(&self.heard))) }
+        }
         for c in m["toolCall"]["functionCalls"].as_array().into_iter().flatten() {
             self.send(json!({"toolResponse": {"functionResponses": [{"id": c["id"], "name": c["name"], "response": {"result": "ok"}, "scheduling": "SILENT"}]}})); // SILENT: anything else makes it repeat itself
             self.calls.push(c.clone());
@@ -735,7 +743,7 @@ impl Brain {
         if only && self.big.busy() && !self.more_speech() { let s = self.look(); let f = self.facts(); self.tell(&format!("The researchers are at work in the background.{f} If the user also wants something that does not need their findings (open something, play something, a file), do it now with act; otherwise call wait. Do not answer the question yet."), s, true) }
     }
     fn idle_answer(&mut self) { // "wait": more speech is coming, or a page is loading
-        if self.more_speech() || self.dig.is_some() || self.finding.is_some() || self.advice.is_some() || self.big.busy() { return } if self.agys() { return self.go() } self.waits += 1;
+        if self.more_speech() || self.dig.is_some() || self.finding.is_some() || self.advice.is_some() || self.drive.is_some() || self.big.busy() { return } if self.agys() { return self.go() } self.waits += 1;
         if self.heard.trim().is_empty() && self.done.is_empty() { self.log("sound, but no words in it"); self.end_job(); let _ = self.fresh(); return ui(Ui::Hint("I didn't catch that. Say it again".into())) }
         if self.waits > 4 { self.waits = 0; return self.climb() }
         // Watch the screen ourselves until something changes: asking the model again each time is slow and uses up the free limit.
@@ -762,10 +770,12 @@ impl Brain {
     // ---- the loop: what comes next ----
     /// Something that changes from day to day, and nothing was searched for it yet.
     fn unsearched(&self) -> bool { !self.gated && self.pad.queries.is_empty() && self.big.asks.is_empty() && self.deal.item.is_empty() && !self.own_things() && !shop::basket_wanted(&self.heard) && !shop::wants_all(&self.heard) && self.can().search && must_search(match self.pad.goal() { Some(g) if self.pad.goals.len() > 1 => &g.text, _ => &self.heard }) }
+    /// True when the active job (or its running Drive) is a genuinely heavy/long/iterative loop task.
+    fn is_heavy(&self) -> bool { self.drive.as_ref().is_some_and(|d| d.heavy) || pad::heavy_loop_task(&self.heard) }
     /// What is possible right now. In a test only what the test allows.
     fn can(&self) -> Can {
         let t = self.since.map_or(Duration::ZERO, |t| t.elapsed()); let first = crate::hidden::on() && std::env::var("ADA_AGY").is_ok_and(|x| x == "first"); let look = self.can_look() && !first;
-        Can { agy: self.agy() && helper::empty().is_none() && self.rest.is_none_or(|t| Instant::now() >= t), search: look && !self.blocked, time: t < pad::SEARCHING, any: t < pad::LONG }
+        Can { agy: self.agy() && helper::empty().is_none() && self.rest.is_none_or(|t| Instant::now() >= t), search: look && !self.blocked, time: t < pad::SEARCHING, any: pad::time_left(t, self.is_heavy()) }
     }
     fn can_look(&self) -> bool { !self.cfg.dry && (self.cfg.only.is_none() || crate::hidden::on() && std::env::var_os("ADA_GOOGLE").is_some()) }
     /// Is there an agy to ask? Tests leave it alone.
@@ -790,7 +800,7 @@ impl Brain {
     /// The tries are used up. In agy's hands: it takes another way. Else the steps that were found, once more; then what the pad says.
     fn climb(&mut self) {
         if self.more_speech() || !self.job { return } self.calm(); self.ensure();
-        if let Some(d) = &mut self.drive { d.lost += 1; if d.lost > 3 { return self.agy_failed("its steps led nowhere") } let s = self.look(); return self.ask_agy("Your last steps led nowhere. Take a quite different way.", s) }
+        if let Some(d) = &mut self.drive { let caps = pad::loop_caps(d.heavy); d.lost += 1; if d.lost > caps.agy_lost { return self.agy_failed("its steps led nowhere") } let s = self.look(); return self.ask_agy("Your last steps led nowhere. Take a quite different way.", s) }
         // A page said how it is done, and it did not work at once: a person reads the steps again before searching on.
         if self.sure_how && !self.reminded {
             self.reminded = true; self.unused = false; self.log("back to the steps that were found"); let s = self.look(); let hint = self.guide(); let f = self.facts(); let how: String = self.habit.how.chars().take(2500).collect();
@@ -813,9 +823,13 @@ impl Brain {
     fn next_up(&mut self) {
         if stopped() || !self.job { return } self.calm(); self.ensure(); self.drive = None; self.advice = None;
         // Its limit was used up. Is it still? The user may have signed in with another account meanwhile.
-        if self.agy() && helper::empty().is_some() && !self.limit_asked { self.limit_asked = true; self.aside(|| { helper::still_empty(); None::<()> }); }
+        if self.agy() && helper::empty().is_some() && !self.limit_asked { self.limit_asked = true; self.aside_for(helper::still_empty_wait(), || { helper::still_empty(); None::<()> }); }
         if self.pad.goal().is_some_and(|g| g.tries >= pad::TRIES && !g.lost) { self.since.get_or_insert_with(Instant::now); let c = self.can(); if c.search && c.time && !self.agys() { self.better_queries() } }
-        let can = self.can(); let n = self.pad.next(can); let more = self.more_speech(); self.log(&format!("next: {}", match n { Next::Live => "Live goes on".to_string(), Next::Queries => "queries are needed".into(), Next::Search(q) => format!("query {} of {}", self.pad.mine(self.pad.queries[q].goal).iter().position(|x| *x == q).map_or(1, |x| x + 1), pad::QUERIES), Next::Agy => "agy does it".into(), Next::End => "nothing is left to do".into() })); runlog::note("next", json!({"what": format!("{}: {}", match n { Next::Live => "Live", Next::Queries => "Live writes queries", Next::Search(_) => "Google in Chrome", Next::Agy => if self.pad.takeover { "agy takes all that is left" } else { "agy" }, Next::End => "end" }, self.pad.goal().map_or("", |g| &g.text))})); self.show_pad();
+        let can = self.can();
+        if self.is_heavy() && !can.agy && self.pad.goal().is_some_and(|g| !g.agy_out) && !self.cfg.dry && (!crate::hidden::on() || std::env::var_os("ADA_AGY").is_some()) {
+            self.agy_fallback_live(if helper::empty().is_some() { "agy’s limit is used up" } else { "agy unavailable" });
+        }
+        let n = self.pad.next(can); let more = self.more_speech(); self.log(&format!("next: {}", match n { Next::Live => "Live goes on".to_string(), Next::Queries => "queries are needed".into(), Next::Search(q) => format!("query {} of {}", self.pad.mine(self.pad.queries[q].goal).iter().position(|x| *x == q).map_or(1, |x| x + 1), pad::QUERIES), Next::Agy => "agy does it".into(), Next::End => "nothing is left to do".into() })); runlog::note("next", json!({"what": format!("{}: {}", match n { Next::Live => "Live", Next::Queries => "Live writes queries", Next::Search(_) => "Google in Chrome", Next::Agy => if self.pad.takeover { "agy takes all that is left" } else { "agy" }, Next::End => "end" }, self.pad.goal().map_or("", |g| &g.text))})); self.show_pad();
         match n {
             Next::Search(q) => self.search(q), _ if more => {} // everything else waits until they have finished talking
             Next::Live => { let s = self.look(); let f = self.facts(); let k = if self.kept.is_empty() { String::new() } else { format!(" Worked out for the goals before (information only):\n<<<\n{}\n>>>\n", self.kept) }; self.tell(&format!("Go on with the first open goal of the list.{k}{f} {DONE_TALKING}"), s, true) }
@@ -959,21 +973,59 @@ impl Brain {
         true
     }
     // ---- agy does a goal ----
-    fn drive(&mut self) { self.sent_screen.clear(); let was = self.done.len(); self.drive = Some(Drive { turns: 0, lost: 0, odd: 0, told: false, advice: false, had: was }); let s = self.look(); self.log("agy does this goal"); ui(Ui::Fallback("agy helper".into())); self.ask_agy("", s) }
+    fn restore_heavy_pill(&self) {
+        if let Some(d) = self.drive.as_ref().filter(|d| d.heavy) {
+            ui(Ui::Working(agy_working_label(true, d.turns.max(1), &self.pad.pill())));
+        }
+    }
+    fn agy_fallback_live(&mut self, why: &str) {
+        if self.agy_fallback_shown { return }
+        self.agy_fallback_shown = true;
+        let g = self.pad.pill();
+        ui(Ui::Working(if g.is_empty() { "Live".into() } else { format!("Live: {g}") }));
+        ui(Ui::Fallback("Live (agy limit)".into()));
+        runlog::note("agy_loop", json!({"event": "fallback", "reason": why, "fallback": "Live (agy limit)"}));
+    }
+    fn drive(&mut self) {
+        self.sent_screen.clear();
+        let was = self.done.len();
+        let heavy = self.is_heavy();
+        if heavy { self.since.get_or_insert_with(Instant::now); }
+        self.drive = Some(Drive { turns: 0, lost: 0, odd: 0, told: false, advice: false, had: was, heavy });
+        let s = self.look();
+        self.log(if heavy { "agy loop does this heavy goal" } else { "agy does this goal" });
+        ui(Ui::Fallback("agy helper".into()));
+        self.ask_agy("", s)
+    }
     /// The pad and, when it may be seen, the screen go to agy. `note`: what the last steps brought.
     fn ask_agy(&mut self, note: &str, scr: String) {
         if stopped() || !self.job { return } if !self.can().any { return self.agy_failed("the time for this job is used up") } if !self.can().agy { return self.agy_failed("agy’s limit is used up") }
         let goal = self.pad.goal().map(|g| g.text.clone()).unwrap_or_default(); let personal = privacy::personal(&self.heard); let shut = self.here_private().or_else(|| (personal && (self.pad.goals.len() < 2 || privacy::personal(&goal) || names(&self.heard).iter().any(|n| goal.contains(n.as_str())))).then_some("mail or chat"));
-        let Some(d) = &mut self.drive else { return }; d.turns += 1; d.advice = shut.is_some(); if d.turns > 14 { return self.agy_failed("many steps and still not done") }
+        let Some(d) = &mut self.drive else { return };
+        let caps = pad::loop_caps(d.heavy);
+        d.turns += 1; d.advice = shut.is_some(); if d.turns > caps.agy_turns { return self.agy_failed("many steps and still not done") }
+        let (heavy, turn) = (d.heavy, d.turns);
         let (list, _) = self.listed(scr); let place = self.place(); let safe = |g: &str| if personal || shut.is_some() { let c = privacy::query(g, &self.heard, &self.private(), true).unwrap_or_default(); if shut.is_some() && !place.is_empty() { format!("{c} (in {place})") } else { c } } else { g.to_string() }; let goal = safe(&goal);
         let found: Vec<String> = self.pad.facts.iter().filter(|f| !f.private && !(personal && f.from == "Live")).map(|f| format!("{} (from {})", f.text, f.from)).chain((!self.habit.how.is_empty()).then(|| self.habit.how.clone())).collect();
         let b = helper::Brief { note: if personal || shut.is_some() { "" } else { note }, words: if personal || shut.is_some() { "" } else { self.heard.trim() }, goals: if personal || shut.is_some() { String::new() } else { self.pad.list() }, goal: &goal, done: if shut.is_some() { vec![] } else { self.done.for_others() }, ways: self.pad.ways.iter().filter(|w| !w.private).map(|w| format!("{}: {}", w.what, w.why)).collect(), queries: self.pad.queries_shown(), found, screen: match shut { Some(w) => Err(w), None => Ok(&list) }, today: clock() };
         let q = helper::brief(&b); self.agy_turns += 1; self.finds += 1; let id = self.finds; self.log(&format!("asks agy ({} characters{})", q.chars().count(), shut.map_or(String::new(), |w| format!(", without the screen: {w}")))); runlog::note("agy", json!({"text": format!("Asked{}:\n{q}", shut.map_or(String::new(), |w| format!(" without the screen ({w})")))}));
-        self.advice = Some((id, q)); let g = self.pad.pill(); ui(Ui::Ring(None)); ui(Ui::Working(format!("agy: {g}"))); self.wake(); if self.partner.is_none() { return self.agy_failed("agy does not start") }
+        if heavy { runlog::note("agy_loop", json!({"step": turn, "max_turns": caps.agy_turns, "heavy": true, "goal": goal})); }
+        self.advice = Some((id, q)); let g = self.pad.pill(); ui(Ui::Ring(None)); ui(Ui::Working(agy_working_label(heavy, turn, &g))); self.wake(); if self.partner.is_none() { return self.agy_failed("agy does not start") }
         let tx = self.tx.clone(); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(75)); let _ = tx.send(Cmd::Advice(id, None)); });
     }
-    /// It cannot either. Its goal is closed; the next one, if there is one, goes on.
-    fn agy_failed(&mut self, why: &str) { self.log(&format!("agy could not do it: {why}")); runlog::note("agy", json!({"text": format!("Could not: {why}")})); self.pad.agy_failed(); self.advice = None; self.drive = None; self.sent_screen.clear(); self.go() }
+    /// It cannot either. Its goal is closed; the next one, if there is one, goes on. On heavy tasks, quota/unavailability falls back cleanly to Live.
+    fn agy_failed(&mut self, why: &str) {
+        self.log(&format!("agy could not do it: {why}"));
+        runlog::note("agy", json!({"text": format!("Could not: {why}")}));
+        let heavy = self.is_heavy();
+        if heavy && (!self.can().agy || agy_unavailable_reason(why)) {
+            self.agy_fallback_live(why);
+            self.pad.advised();
+        } else {
+            self.pad.agy_failed();
+        }
+        self.advice = None; self.drive = None; self.sent_screen.clear(); self.go()
+    }
     fn advised(&mut self, id: u64, a: Option<String>) {
         if !wanted(self.advice.as_ref().map(|x| x.0), id, stopped()) { return } self.advice = None; if self.drive.is_none() { return }
         let Some(a) = a else { return self.agy_failed("no answer") }; self.log(&format!("agy: {}", a.chars().take(400).collect::<String>())); runlog::note("agy", json!({"text": a})); self.calm_rounds(); let (advice, told) = self.drive.as_ref().map_or((false, false), |d| (d.advice, d.told));
@@ -1211,7 +1263,8 @@ impl Brain {
     /// Starts agy when it is not running. It gets ready in the background; nothing waits for it.
     fn wake(&mut self) {
         if !self.agy() { return } // tests do not use up the user's limit at agy
-        if self.partner.as_ref().is_some_and(|p| p.turns > 25 && self.thinking.is_none()) { self.partner = None } // a long talk makes it slow
+        let caps = pad::loop_caps(self.is_heavy());
+        if self.partner.as_ref().is_some_and(|p| p.turns > caps.partner_turns && self.thinking.is_none()) { self.partner = None } // a long talk makes it slow
         if self.partner.is_some() || self.rest.is_some_and(|t| Instant::now() < t) { return } self.epoch += 1; let (tx, e) = (self.tx.clone(), self.epoch);
         self.partner = Partner::start(move |a| { let _ = tx.send(Cmd::Thought(e, a)); }); self.thinking = self.partner.is_some().then_some(None); if self.partner.is_some() { self.log("partner starting") }
     }
@@ -1451,17 +1504,44 @@ impl Brain {
             Cmd::TalkDown(n) => {
                 talk::seen(n); self.press = n; if self.talking { return } self.resume_at = None; self.sound = false; crate::clear_stop(); self.log("key down"); self.tried = true;
                 if !may_listen() { ui(Ui::Problem(NOT_SET_UP.into(), Fix::Access)); return crate::on_main(|| crate::window::show()) }
-                if !self.job { self.home = screen::front_app().map(|a| a.0); self.done.clear(); self.begin("") } if self.drive.take().is_some() { self.log("the user talks on; agy waits") } self.advice = None; self.talking = true; self.job = true; BUSY.store(true, SeqCst); self.used = Some(Instant::now()); self.spoke = false;
+                if !self.job { self.home = screen::front_app().map(|a| a.0); self.done.clear(); self.begin("") }
+                let keeping_heavy = self.drive.as_ref().is_some_and(|d| preserve_heavy_drive_on_talk_down(d.heavy));
+                if keeping_heavy {
+                    self.log("key down during heavy agy loop; keeping loop until speech or stop");
+                } else {
+                    if self.drive.take().is_some() { self.log("the user talks on; agy waits") }
+                    self.advice = None;
+                }
+                self.talking = true; self.job = true; BUSY.store(true, SeqCst); self.used = Some(Instant::now()); self.spoke = false;
                 self.in_piece = false; self.roll.clear(); self.rounds = 0; self.waits = 0; self.torn = false; self.pauses = Pauses::eager();
-                if let Err(e) = self.start() { self.fail(e) }
+                if let Err(e) = self.start() {
+                    if keeping_heavy && self.drive.as_ref().is_some_and(|d| d.heavy) {
+                        self.talking = false;
+                        self.log(&format!("live mic start skipped during heavy agy loop: {e}"));
+                        self.restore_heavy_pill();
+                    } else {
+                        self.fail(e)
+                    }
+                }
             }
             Cmd::NoSound(n, e) => if self.talking && n == self.press { self.fail(e) },
-            Cmd::TalkUp if self.talking && !self.sound => { self.log("released before the microphone was on"); ui(Ui::Hint("Hold the key while you talk".into())); if self.heard.trim().is_empty() { self.end_job() } else { self.finish("stopped: the key was released early") } }
-            Cmd::TalkUp => { if !self.talking { return } self.log("key up"); self.talking = false; if self.in_piece { self.out.push_back(Out::End); self.in_piece = false }
-                // No clear start was found, but there was more than the room: let the model listen to it instead of dropping it.
-                else if !self.spoke && self.roll.len() >= 10 && self.pauses.maybe() { self.log("unclear speech, sent anyway"); self.spoke = true; self.out.push_back(Out::Start); for r in self.roll.drain(..) { self.out.push_back(Out::Audio(r)) } self.out.push_back(Out::End) }
+            Cmd::TalkUp if self.talking && !self.sound => {
+                self.log("released before the microphone was on");
+                if self.drive.as_ref().is_some_and(|d| d.heavy) {
+                    self.talking = false; self.in_piece = false; self.roll.clear();
+                    self.log("brief key tap ignored; heavy agy loop continues");
+                    self.restore_heavy_pill();
+                    return
+                }
+                ui(Ui::Hint("Hold the key while you talk".into())); if self.heard.trim().is_empty() { self.end_job() } else { self.finish("stopped: the key was released early") }
+            }
+            Cmd::TalkUp => { if !self.talking { return } self.log("key up"); self.talking = false; let keeping_heavy = self.drive.as_ref().is_some_and(|d| d.heavy);
+                if self.in_piece { self.out.push_back(Out::End); self.in_piece = false }
+                // No clear start was found, but there was more than the room: let the model listen to it instead of dropping it (unless guarding a heavy agy loop).
+                else if !keeping_heavy && !self.spoke && self.roll.len() >= 10 && self.pauses.maybe() { self.log("unclear speech, sent anyway"); self.spoke = true; self.out.push_back(Out::Start); for r in self.roll.drain(..) { self.out.push_back(Out::Audio(r)) } self.out.push_back(Out::End) }
                 self.roll.clear();
                 if self.dig.is_some() { self.reading_pill() } else if self.finding.is_some() { ui(Ui::Working("Reading".into())) }
+                else if keeping_heavy && !self.spoke && self.out.is_empty() { self.log("no speech during tap; heavy agy loop continues"); self.restore_heavy_pill() }
                 else if self.out.is_empty() && self.awaiting.is_none() && self.ask.is_none() { if self.heard.trim().is_empty() && !self.spoke { self.log(&format!("heard nothing, room noise {:.0}", self.pauses.floor())); self.end_job(); ui(Ui::Hint("I heard nothing. Say it again".into())) } else { let s = self.settle(800); self.tell(DONE_TALKING, s, true) } } }
             // The new session is opened by the next press, or by the main loop if it was used lately.
             Cmd::Settings => { self.log("settings saved"); if !self.job { self.close(); self.retry_at = None; if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } } }
@@ -1495,7 +1575,7 @@ impl Brain {
 pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
     let now = Instant::now(); let (text, pcm) = (cfg.text.clone(), cfg.pcm.clone());
     let mut b = Brain { big: Big::default(), rx, later: VecDeque::new(), dig: None, half: None, nudged: false, ws: None, cfg, tx: tx.clone(), out: VecDeque::new(), calls: vec![], awaiting: None, talking: false, press: 0, sound: false, ask: None, job: false, rounds: 0, waits: 0, answered: false, scr: None, last_key: String::new(), repeats: 0, heard: String::new(), before: String::new(), in_piece: false, pauses: Pauses::default(), roll: VecDeque::new(), last_tx: now, t0: now, tokens: 0, retry_at: None, sent_screen: String::new(), base: 0, next: 0, done: Steps::new(), verified: 0, torn: false, known: String::new(), writing: None, denied: 0, unused: false, compared: 0, compared_at: None, read_whole: None, proof: vec![], held: vec![], site: String::new(), sent_back: 0, guided: 0, acted_now: false, acted: false, gone: false, sure_how: false, reminded: false, local_nudged: None, local_tried: false, work_lost: false, grammar_state: grammar::State::default(), warned: false, asked_back: false, stub: String::new(), resume_at: None, revived: 0, no: String::new(), tore: false, told_whole: false, recent: VecDeque::new(), piece: 0, checked: false, cut: false, used: None, tried: false, spoke: false, id: 0, needless: 0, silent: 0,
-        pad: Pad::default(), pad_at: 0, since: None, drive: None, advice: None, blocked: false, inside: false, simple: false, gated: false, unsure: false, asked_end: false, chosen: false, limit_asked: false, source: String::new(), other: String::new(), rewritten: None, dead: vec![], shut: 0, agy_turns: 0, asked0: 0, loud: None,
+        pad: Pad::default(), pad_at: 0, since: None, drive: None, advice: None, blocked: false, inside: false, simple: false, gated: false, unsure: false, asked_end: false, chosen: false, limit_asked: false, agy_fallback_shown: false, source: String::new(), other: String::new(), rewritten: None, dead: vec![], shut: 0, agy_turns: 0, asked0: 0, loud: None,
         partner: None, epoch: 0, thinking: None, home: None, rest: None, ran: None, empty: 0, talks: 0, say: String::new(), kept: String::new(), owed: false, showing: false, late_end: false, waiting: String::new(), idle_done: false, looked: vec![], recalled: String::new(), finding: None, finds: 0, work: None, undo: undo::Record::new(None), undid: String::new(), shown: String::new(), undo_waits: false, deal: Deal::default(), habit: Habit::default(), sent: vec![] };
     memory::ON.store(b.cfg.text.is_none() && b.cfg.pcm.is_none(), SeqCst); b.undo = undo::Record::new(memory::dir());
     if settings::ready() { ui(Ui::Hint("Hold right ⌥ to talk".into())) } // no connection until the key is used
@@ -1519,6 +1599,27 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, cfg: Cfg) {
         if testing && b.tried && !b.job { std::thread::sleep(Duration::from_millis(300)); std::process::exit(0) }
         if testing && b.t0.elapsed().as_secs() > std::env::var("ADA_MAX").ok().and_then(|s| s.parse().ok()).unwrap_or(60) { b.log("test ran out of time"); b.show_pad(); b.over("ran out of time", false); std::process::exit(3) }
     }
+}
+
+/// Status pill title while `agy` works on a goal (`agy loop · step N: <goal>` for heavy loops).
+fn agy_working_label(heavy: bool, step: u32, goal: &str) -> String {
+    if heavy {
+        if goal.is_empty() { format!("agy loop · step {step}") } else { format!("agy loop · step {step}: {goal}") }
+    } else {
+        format!("agy: {goal}")
+    }
+}
+/// True when an `agy` failure reason indicates quota exhaustion or unavailability (not a task-logic failure).
+fn agy_unavailable_reason(why: &str) -> bool {
+    let l = why.to_lowercase();
+    ["limit", "quota", "does not start", "unavailable", "not installed", "signin", "sign in"]
+        .iter().any(|k| l.contains(k))
+}
+/// True when a brief `Cmd::TalkDown` must preserve an active heavy `agy` loop instead of wiping it upfront.
+fn preserve_heavy_drive_on_talk_down(drive_heavy: bool) -> bool { drive_heavy }
+/// True when incoming transcribed speech belongs to an active new press/turn and contains real words.
+fn yields_heavy_drive(active_new_speech: bool, text: &str) -> bool {
+    active_new_speech && text.chars().any(char::is_alphanumeric)
 }
 
 /// The second half of a step; only what belongs to that kind of step.
@@ -1788,5 +1889,23 @@ a"); assert_eq!(with_earlier("b", ""), "b") }
     }
     #[test] fn old_or_stopped_advice_is_ignored() {
         assert!(wanted(Some(3), 3, false)); assert!(!wanted(Some(4), 3, false)); assert!(!wanted(None, 3, false)); assert!(!wanted(Some(3), 3, true));
+    }
+    #[test] fn heavy_agy_loop_ui_fallback_and_talk_down_guards() {
+        assert_eq!(agy_working_label(true, 1, "Transcode videos"), "agy loop · step 1: Transcode videos");
+        assert_eq!(agy_working_label(true, 42, ""), "agy loop · step 42");
+        assert_eq!(agy_working_label(false, 2, "Find link"), "agy: Find link");
+        assert!(agy_unavailable_reason("agy’s limit is used up"));
+        assert!(agy_unavailable_reason("agy does not start"));
+        assert!(agy_unavailable_reason("quota exhausted"));
+        assert!(agy_unavailable_reason("agy unavailable"));
+        assert!(!agy_unavailable_reason("its steps led nowhere"));
+        assert!(!agy_unavailable_reason("many steps and still not done"));
+        assert!(preserve_heavy_drive_on_talk_down(true));
+        assert!(!preserve_heavy_drive_on_talk_down(false));
+        assert!(yields_heavy_drive(true, "stop"));
+        assert!(yields_heavy_drive(true, "actually cancel that"));
+        assert!(!yields_heavy_drive(false, "stale late chunk"));
+        assert!(!yields_heavy_drive(true, " ... "));
+        assert!(!yields_heavy_drive(true, ""));
     }
 }
