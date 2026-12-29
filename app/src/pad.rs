@@ -7,7 +7,7 @@ use std::time::Duration;
 #[derive(Clone, PartialEq, Debug)] pub enum Proof { Log(String), Screen(String), Page(String) }
 impl Proof { pub fn shown(&self) -> String { match self { Proof::Log(s) => format!("log: {s}"), Proof::Screen(s) => format!("screen: {s}"), Proof::Page(s) => format!("page: {s}") } } }
 #[derive(Clone, PartialEq, Debug)] pub enum State { Open, /** The model went on to another goal: it thinks that this one is reached. Not proven yet. */ Claimed, Done(Proof, Who), /** No way is left, and why. */ Closed(String) }
-#[derive(Clone, Debug)] pub struct Goal { pub text: String, pub who: Who, pub state: State, /** Something to find out; else something to do. */ pub find: bool, /** Tries that led nowhere since the last help. */ pub tries: u32, /** Google's own server was asked. */ pub server: bool, /** It was Live's and Live could not do it. */ pub lost: bool, /** agy could not do it either. */ pub agy_out: bool }
+#[derive(Clone, Debug)] pub struct Goal { pub text: String, pub who: Who, pub state: State, /** Something to find out; else something to do. */ pub find: bool, /** Tries that led nowhere since the last help. */ pub tries: u32, /** It was Live's and Live could not do it. */ pub lost: bool, /** agy could not do it either. */ pub agy_out: bool }
 #[derive(Clone, Copy, PartialEq, Debug)] pub enum Mark { Open, Used, NoResult }
 #[derive(Clone, Debug)] pub struct Query { pub words: String, pub mark: Mark, pub goal: usize, pub good: usize, pub opened: usize }
 #[derive(Clone, Debug)] pub struct Page { pub url: String, pub title: String, /** A good page; else why it does not count. */ pub counted: bool, pub why: String, pub text: String }
@@ -18,8 +18,8 @@ impl Proof { pub fn shown(&self) -> String { match self { Proof::Log(s) => forma
 #[derive(Clone, Debug, PartialEq)] pub struct Choice { pub place: String, pub needs: String, pub price: String }
 
 /// What is possible right now.
-#[derive(Clone, Copy, Debug)] pub struct Can { pub agy: bool, pub search: bool, pub server: bool, /** Time left for searching; time left at all. */ pub time: bool, pub any: bool }
-#[derive(Clone, Copy, PartialEq, Debug)] pub enum Next { Live, /** The model has to write its queries first. */ Queries, Search(usize), Server, Agy, /** All goals are proven, claimed or closed. */ End }
+#[derive(Clone, Copy, Debug)] pub struct Can { pub agy: bool, pub search: bool, /** Time left for searching; time left at all. */ pub time: bool, pub any: bool }
+#[derive(Clone, Copy, PartialEq, Debug)] pub enum Next { Live, /** The model has to write its queries first. */ Queries, Search(usize), Agy, /** All goals are proven, claimed or closed. */ End }
 
 /// Tries before it is looked up; queries for one goal; goals that Live may miss, in a row and in all, before agy takes the rest.
 pub const TRIES: u32 = 2; pub const QUERIES: usize = 5; const ROW: u32 = 2; const ALL: u32 = 3;
@@ -33,7 +33,7 @@ fn words(s: &str) -> Vec<String> { let mut w: Vec<String> = s.to_lowercase().spl
 /// Most words of the shorter one are in the other, and both have the same numbers.
 pub fn alike(a: &str, b: &str) -> bool { let (a, b) = (words(a), words(b)); let num = |v: &[String]| v.iter().filter(|w| w.chars().all(|c| c.is_ascii_digit())).cloned().collect::<Vec<_>>(); let n = a.len().min(b.len()); n > 0 && num(&a) == num(&b) && a.iter().filter(|w| b.contains(w)).count() * 3 >= n * 2 }
 
-impl Goal { fn new(text: &str, who: Who, find: bool) -> Goal { Goal { text: text.trim().chars().take(200).collect(), who, state: State::Open, find, tries: 0, server: false, lost: false, agy_out: false } } pub fn open(&self) -> bool { self.state == State::Open } }
+impl Goal { fn new(text: &str, who: Who, find: bool) -> Goal { Goal { text: text.trim().chars().take(200).collect(), who, state: State::Open, find, tries: 0, lost: false, agy_out: false } } pub fn open(&self) -> bool { self.state == State::Open } }
 
 impl Pad {
     /// The goals as the model wrote them. The first list is taken as it is. A later one counts only when the user has said something since (`new`): what is done stays done, a goal that is no longer wanted goes. True when something changed.
@@ -91,7 +91,7 @@ impl Pad {
     pub fn read(&self) -> Vec<String> { self.pages.iter().map(|p| p.url.clone()).collect() }
 
     // ---- what comes next ----
-    /// The loop itself. Live two tries, then Google query by query, then Google's server, then agy. Every arrow of the drawing is a line here.
+    /// The loop itself. Live two tries, then Google query by query, then agy. Every arrow of the drawing is a line here.
     pub fn next(&mut self, can: Can) -> Next {
         loop {
             self.to_open(); let Some(i) = self.now() else { return Next::End };
@@ -101,7 +101,6 @@ impl Pad {
             if g.tries < TRIES && !g.lost && (!agys || !can.agy || g.agy_out) { return Next::Live }
             if g.lost || g.agy_out && agys { self.close(i, if g.agy_out { "agy could not do it either" } else { "nothing is left to try" }); continue }
             if can.search && can.time { if let Some(q) = self.query(i) { return Next::Search(q) } if self.mine(i).is_empty() { return Next::Queries } }
-            if can.server && can.time && !g.server { return Next::Server }
             // Live could not do it, with all the help there is.
             let g = &mut self.goals[i]; g.lost = true; if g.who == Who::Itself { g.who = Who::Agy; self.row += 1; self.lost += 1; if self.row >= ROW || self.lost >= ALL { self.takeover = true } }
         }
@@ -120,7 +119,7 @@ impl Pad {
     /// What was tried, for the user: only counts, never an opinion.
     pub fn tried(&self) -> String {
         let n = |n: usize, one: &str, many: &str| if n == 0 { None } else { Some(format!("{n} {}", if n == 1 { one } else { many })) }; let done = self.queries.iter().filter(|q| q.mark != Mark::Open).count();
-        [n(self.ways.len(), "way that failed", "ways that failed"), n(done, "search", "searches"), n(self.pages.iter().filter(|p| p.counted).count(), "good page", "good pages"), self.goals.iter().any(|g| g.server).then(|| "Google’s server".to_string()), self.goals.iter().any(|g| g.agy_out).then(|| "agy".to_string())].into_iter().flatten().collect::<Vec<_>>().join(", ")
+        [n(self.ways.len(), "way that failed", "ways that failed"), n(done, "search", "searches"), n(self.pages.iter().filter(|p| p.counted).count(), "good page", "good pages"), self.goals.iter().any(|g| g.agy_out).then(|| "agy".to_string())].into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
     /// When not everything could be done: what is done, what is not and why, what was tried.
     pub fn report(&self) -> String {
@@ -132,16 +131,16 @@ impl Pad {
 
 #[cfg(test)]
 mod tests { use super::*;
-    const ALL_THERE: Can = Can { agy: true, search: true, server: true, time: true, any: true };
+    const ALL_THERE: Can = Can { agy: true, search: true, time: true, any: true };
     fn pad(g: &[&str]) -> Pad { let mut p = Pad::default(); p.plan(&g.iter().map(|g| (g.to_string(), Who::Itself, false)).collect::<Vec<_>>(), true); p }
     fn five(p: &mut Pad, about: &str) { let l: Vec<String> = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"].iter().map(|w| format!("{about} {w}")).collect(); assert_eq!(p.add_queries(&l), 5) }
-    /// Live fails at the goal of now, with all queries and the server.
-    fn lose(p: &mut Pad, about: &str) { p.stuck(); five(p, about); while let Next::Search(q) = p.next(ALL_THERE) { p.searched(q, false, 3, 5) } let i = p.now().unwrap(); p.goals[i].server = true; assert_eq!(p.next(ALL_THERE), Next::Agy) }
+    /// Live fails at the goal of now, with all queries.
+    fn lose(p: &mut Pad, about: &str) { p.stuck(); five(p, about); while let Next::Search(q) = p.next(ALL_THERE) { p.searched(q, false, 3, 5) } assert_eq!(p.next(ALL_THERE), Next::Agy) }
     #[test] fn a_simple_job_never_searches() { let mut p = pad(&["Calculator is open"]); assert_eq!(p.next(ALL_THERE), Next::Live); p.tick(0, Proof::Screen("Calculator".into()), Who::Itself); assert_eq!(p.next(ALL_THERE), Next::End); assert!(p.queries.is_empty() && p.closed().is_empty()) }
-    #[test] fn two_tries_then_five_queries_in_order_then_the_server_then_agy() {
+    #[test] fn two_tries_then_five_queries_in_order_then_agy() {
         let mut p = pad(&["It plays"]); assert!(!p.missed()); assert_eq!(p.next(ALL_THERE), Next::Live); assert!(p.missed()); assert_eq!(p.next(ALL_THERE), Next::Queries); five(&mut p, "words"); let mut order = vec![];
         while let Next::Search(q) = p.next(ALL_THERE) { order.push(q); p.searched(q, false, 2, 4); } assert_eq!(order, [0, 1, 2, 3, 4]); assert!(p.queries.iter().all(|q| q.mark == Mark::NoResult) && p.queries.len() == 5);
-        assert_eq!(p.next(ALL_THERE), Next::Server); p.goals[0].server = true; assert_eq!(p.next(ALL_THERE), Next::Agy); p.goals[0].agy_out = true; assert_eq!(p.next(ALL_THERE), Next::End); assert_eq!(p.closed(), [0]); assert!(p.report().contains("5 searches") && p.report().contains("agy"), "{}", p.report());
+        assert_eq!(p.next(ALL_THERE), Next::Agy); p.goals[0].agy_out = true; assert_eq!(p.next(ALL_THERE), Next::End); assert_eq!(p.closed(), [0]); assert!(p.report().contains("5 searches") && p.report().contains("agy"), "{}", p.report());
     }
     #[test] fn a_solved_query_gives_new_tries_and_the_rest_stays() { let mut p = pad(&["It is pinned"]); p.stuck(); five(&mut p, "pin"); assert_eq!(p.next(ALL_THERE), Next::Search(0)); p.searched(0, true, 2, 2); p.helped(); assert_eq!(p.next(ALL_THERE), Next::Live); p.stuck(); assert_eq!(p.next(ALL_THERE), Next::Search(1)); assert_eq!(p.queries[0].mark, Mark::Used); assert_eq!(p.queries.len(), 5) }
     #[test] fn a_leftover_query_serves_a_later_goal() { let mut p = pad(&["Find the newest episode", "Find where the newest episode plays"]); p.stuck(); p.add_queries(&["newest episode number".into(), "where the newest episode plays".into()]); p.searched(0, true, 2, 2); p.tick(0, Proof::Page("a.com".into()), Who::Itself); p.stuck(); assert_eq!(p.next(ALL_THERE), Next::Search(1)) }
@@ -152,7 +151,7 @@ mod tests { use super::*;
         lose(&mut p, "aa"); ok(&mut p, Who::Agy); ok(&mut p, Who::Itself); lose(&mut p, "cc"); ok(&mut p, Who::Agy); assert!(!p.takeover); ok(&mut p, Who::Itself); lose(&mut p, "ee"); assert!(p.takeover); ok(&mut p, Who::Agy); assert_eq!(p.next(ALL_THERE), Next::Agy);
     }
     #[test] fn a_goal_with_agys_name_is_no_loss_for_live() { let mut p = Pad::default(); p.plan(&[("Decide which one".into(), Who::Agy, true), ("It is written down".into(), Who::Itself, false)], true); assert_eq!(p.next(ALL_THERE), Next::Agy); p.tick(0, Proof::Log("x".into()), Who::Agy); assert_eq!(p.next(ALL_THERE), Next::Live); assert_eq!(p.lost, 0) }
-    #[test] fn without_agy_live_does_its_goals_too() { let no = Can { agy: false, ..ALL_THERE }; let mut p = Pad::default(); p.plan(&[("Decide".into(), Who::Agy, true)], true); assert_eq!(p.next(no), Next::Live); p.stuck(); assert_eq!(p.next(no), Next::Queries); p.add_queries(&["x y".into()]); p.searched(0, false, 0, 0); assert_eq!(p.next(no), Next::Server); p.goals[0].server = true; assert_eq!(p.next(no), Next::End); assert_eq!(p.closed(), [0]) }
+    #[test] fn without_agy_live_does_its_goals_too() { let no = Can { agy: false, ..ALL_THERE }; let mut p = Pad::default(); p.plan(&[("Decide".into(), Who::Agy, true)], true); assert_eq!(p.next(no), Next::Live); p.stuck(); assert_eq!(p.next(no), Next::Queries); p.add_queries(&["x y".into()]); p.searched(0, false, 0, 0); assert_eq!(p.next(no), Next::End); assert_eq!(p.closed(), [0]) }
     #[test] fn advice_is_carried_out_by_live() { let mut p = pad(&["It is pinned"]); lose(&mut p, "a"); p.advised(); assert_eq!(p.next(ALL_THERE), Next::Live); p.missed(); assert_eq!(p.next(ALL_THERE), Next::Live); p.missed(); assert_eq!(p.next(ALL_THERE), Next::End); assert_eq!(p.closed(), [0]); let mut p = pad(&["A"]); lose(&mut p, "a"); p.agy_failed(); assert_eq!(p.next(ALL_THERE), Next::End) }
     #[test] fn only_open_queries_are_rewritten() { let mut p = pad(&["A"]); p.stuck(); five(&mut p, "a"); p.searched(0, false, 1, 1); p.searched(1, false, 1, 1); assert_eq!(p.rewrite(&["better one".into(), "a alpha".into(), "better two".into()]), 2); assert_eq!(p.queries.iter().map(|q| q.words.as_str()).collect::<Vec<_>>(), ["a alpha", "a beta", "better one", "better two", "a epsilon"]) }
     #[test] fn time_ends_the_search_first_and_then_the_job() { let mut p = pad(&["A"]); p.stuck(); five(&mut p, "a"); assert_eq!(p.next(Can { time: false, ..ALL_THERE }), Next::Agy); let mut p = pad(&["A", "B"]); assert_eq!(p.next(Can { any: false, ..ALL_THERE }), Next::End); assert_eq!(p.closed().len(), 2) }

@@ -9,7 +9,7 @@ const PAGE: &str = include_str!("../ui/log.html");
 const RUNS: usize = 300; const ONE: usize = 2_000_000; const ALL: u64 = 60_000_000;
 pub const LEFT_OUT: &str = "(left out: from a mail, a chat, a sign-in or a payment)";
 
-struct Run { dir: PathBuf, id: String, t: Instant, size: usize, /** The job is or was in something private: words of others and what was typed stay out. */ private: bool }
+struct Run { dir: PathBuf, id: String, t: Instant, size: usize, /** The job is or was in something private: words of others and what was typed stay out. */ private: bool, doing: String }
 static NOW: Mutex<Option<Run>> = Mutex::new(None);
 
 /// `ADA_LOG` puts it somewhere else. Unit tests write nothing by themselves.
@@ -25,7 +25,7 @@ pub fn begin(asked: &str, kind: &str) { if let Some(d) = dir() { let id = std::e
 fn start(d: PathBuf, id: String, asked: &str, kind: &str) -> Option<Run> {
     let make = |p: &Path| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p).is_ok(); if !make(&d.join("runs").join(&id)) { return None }
     let page = d.join("index.html"); if std::fs::read_to_string(&page).ok().as_deref() != Some(PAGE) { let _ = std::fs::write(&page, PAGE); }
-    let v = json!({"id": id, "at": now(), "kind": kind, "asked": asked, "version": env!("CARGO_PKG_VERSION"), "commit": env!("ADA_COMMIT"), "result": "running"}); alone(&d, || { prune(&d, RUNS, ALL); add(&d.join("index.js"), &line('R', &v)) }); Some(Run { dir: d, id, t: Instant::now(), size: 0, private: false })
+    let v = json!({"id": id, "at": now(), "kind": kind, "asked": asked, "version": env!("CARGO_PKG_VERSION"), "commit": env!("ADA_COMMIT"), "result": "running"}); alone(&d, || { prune(&d, RUNS, ALL); add(&d.join("index.js"), &line('R', &v)) }); Some(Run { dir: d, id, t: Instant::now(), size: 0, private: false, doing: String::new() })
 }
 /// Old runs go when there are too many or they take too much room.
 fn prune(d: &Path, runs: usize, all: u64) {
@@ -44,8 +44,10 @@ impl Run {
         let p = self.dir.join("runs").join(&self.id); if p.is_dir() { add(&p.join("run.js"), &l) } // cleared meanwhile: it stays cleared
     }
 }
-/// One thing that happened: "goals", "query", "page", "next", "step", "agy", "server", "answer", "line" and so on.
+/// One thing that happened: "goals", "query", "page", "next", "step", "agy", "answer", "line" and so on.
 pub fn note(kind: &str, v: Value) { if let Some(r) = NOW.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { r.write(kind, v) } }
+/// What the pill says right now, for the page that is looked at while the app works. The same words only once in a row.
+pub fn doing(s: &str) { if let Some(r) = NOW.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { if r.doing != s { r.doing = s.into(); r.write("now", json!({"text": s})) } } }
 /// A line of the app's own log. In something private only the short ones that say no words of others.
 pub fn log(l: &str) { if let Some(r) = NOW.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { if !r.private { r.write("line", json!({"what": l})) } else if !["heard", "answer", "said", "learned", "order", "ASK", "GATE", "compared", "written", "half", "instead", "advice", "partner", "the guide", "check:", "gives up", "waits", "  "].iter().any(|k| l.starts_with(k)) { let l = hide(l); r.write("line", json!({"what": l.split(" -> ").next().unwrap_or("").chars().take(120).collect::<String>()})) } } }
 /// The run is over. `ok`: did the job reach its goals, as the app's own pad says; the scripts add what they saw themselves.

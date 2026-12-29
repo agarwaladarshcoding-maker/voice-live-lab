@@ -29,8 +29,6 @@ pub fn text(url: &str) -> Result<(String, String), String> {
     for _ in 0..5 { let (code, kind, next, body) = get(&u)?; match code { 300..=399 if !next.is_empty() => { u = next; continue } 200..=299 if kind.contains("html") || kind.starts_with("text/plain") => { let b = String::from_utf8_lossy(&body); return Ok(if kind.contains("html") { plain(&b) } else { (String::new(), b.into_owned()) }) } 200..=299 => return Err("it is no page of text".into()), 0 => return Err("no answer".into()), c => return Err(format!("the site says {c}")) } }
     Err("it sends on without end".into())
 }
-/// Where Google's own link leads. It is asked only for that; the page itself is read later like any other.
-pub fn lead(url: &str) -> Option<String> { let (h, _) = target(url)?; if h != "vertexaisearch.cloud.google.com" { return Some(url.into()) } let (code, _, next, _) = get(url).ok()?; ((300..400).contains(&code) && target(&next).is_some()).then_some(next) }
 fn entities(s: &str) -> String {
     let mut o = String::with_capacity(s.len()); let mut r = s;
     while let Some(i) = r.find('&') { o += &r[..i]; r = &r[i..]; let end = r.char_indices().take(12).find(|c| c.1 == ';').map(|c| c.0); let c = end.and_then(|e| { let n = &r[1..e]; match n { "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'), "quot" => Some('"'), "apos" => Some('\''), "nbsp" => Some(' '), "ndash" | "mdash" => Some('–'), "rsquo" | "lsquo" => Some('’'), "hellip" => Some('…'), _ => n.strip_prefix('#').and_then(|n| match n.strip_prefix(['x', 'X']) { Some(h) => u32::from_str_radix(h, 16).ok(), None => n.parse().ok() }).and_then(char::from_u32) } }); match (c, end) { (Some(c), Some(e)) => { o.push(c); r = &r[e + 1..] } _ => { o.push('&'); r = &r[1..] } } }

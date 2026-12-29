@@ -1,6 +1,7 @@
 """Runs the jobs in cases.json on the real Mac and checks what really happened, never the word "Done".
 run.py OUT [ids...]   Needs S (folder with poke, idle, TestMail) and GEMINI_API_KEY. Waits until nobody uses the Mac; closes only what it opened."""
 import json, os, re, subprocess as sp, sys, threading, time
+import runlog
 here = os.path.dirname(os.path.abspath(__file__)); S = os.environ["S"]; exe = here + "/../app/target/release/adaskive"; out = sys.argv[1]; ids = set(map(int, sys.argv[2:]))
 cases = [c for c in json.load(open(here + "/cases.json")) if not ids or c["id"] in ids]
 def osa(s):
@@ -16,7 +17,7 @@ def close_new(t0, d0, calc):
     if not calc: osa('tell application "Calculator" to quit')
 def once(c):
     if sp.run([S + "/idle", "15", "900"]).returncode: return {"result": "skipped", "why": "Mac in use"}
-    logs, start = [], c.get("start", ""); helpers = []
+    run = runlog.new(c["say"]); logs, start = [], c.get("start", ""); helpers = []
     def listen(p): threading.Thread(target=lambda: [logs.append(l.strip()) for l in p.stdout], daemon=True).start(); helpers.append(p)
     was = front(); t0, d0, calc = tabs(), docs(), osa('tell application "System Events" to exists process "Calculator"') == "true"
     if start == "mail":
@@ -24,7 +25,7 @@ def once(c):
         osa(f'tell application "System Events" to set frontmost of (first process whose unix id is {m.pid}) to true'); time.sleep(1 + c.get("slow", 0) / 1000)
     elif start: listen(sp.Popen([sys.executable, "-u", here + "/shop.py"], stdout=sp.PIPE, text=True)); time.sleep(0.7); sp.run(["open", "-a", "Google Chrome", start]); time.sleep(2.5)
     lim = {"easy": 45, "medium": 80, "hard": 120}[c["level"]]; T = time.time()
-    p = sp.Popen([exe, "--text", c["say"]] + (["--only", "TestMail"] if start == "mail" else []), stdout=sp.DEVNULL, stderr=sp.PIPE, text=True, env={**os.environ, "ADA_HOT": "1", "ADA_MAX": str(lim)})
+    p = sp.Popen([exe, "--text", c["say"]] + (["--only", "TestMail"] if start == "mail" else []), stdout=sp.DEVNULL, stderr=sp.PIPE, text=True, env={**os.environ, "ADA_HOT": "1", "ADA_MAX": str(lim), "ADA_RUN": run})
     raw, hot, names, asks, gates, end = [], [], None, [], 0, "no end"
     threading.Timer(lim + 8, p.kill).start()
     for l in p.stderr:
@@ -33,6 +34,7 @@ def once(c):
         if " ASK " in l: names = re.findall(r'"((?:[^"\\]|\\.)*)"', l[l.rindex('["'):]) if '["' in l else []; asks.append(l[11:])
         if " GATE " in l: names = None; gates += 1
         if re.search(r"\] done;", l): end = "done"
+        elif m := re.search(r"\] (not done|not proven);", l): end = m[1]
         if "STOPPED by the user" in l: end = "touched"
         if l.startswith("HOT") and "ask" in l and (hot := re.findall(r"([\d.]+),([\d.]+)", l)):
             if names is None: i = 0 if c.get("gate") == "no" else 1
@@ -60,6 +62,7 @@ def once(c):
         if end == "no end": bad.append("did not finish in time")
     for h in helpers: h.terminate()
     close_new(t0, d0, calc); osa(f'tell application "System Events" to set frontmost of process "{was}" to true')
+    runlog.verdict(run, c["say"], not bad, bad, secs=sec)
     return {"result": "ok" if not bad else bad[0] if bad == ["touched"] else "fail", "why": bad, "seconds": sec, "end": end, "partner": sum("partner: " in l for l in raw), "raw": raw + logs}
 rows = []
 for c in cases:

@@ -1,10 +1,10 @@
 //! Hold right Option and talk. The model decides every step; real keys and clicks stop it.
-mod brain; mod fetch; mod ffi; mod files; mod google; mod habit; mod hands; mod helper; mod hidden; mod history; mod key; mod lane; mod memory; mod mic; mod overlay; mod pad; mod pauses; mod privacy; mod quiet; mod reader; mod research; mod runlog; mod screen; mod see; mod settings; mod shell; mod talk; mod undo; mod shop; mod window; mod words;
+mod brain; mod fetch; mod ffi; mod files; mod google; mod habit; mod hands; mod helper; mod hidden; mod history; mod key; mod memory; mod mic; mod overlay; mod pad; mod pauses; mod privacy; mod quiet; mod reader; mod research; mod runlog; mod screen; mod see; mod settings; mod shell; mod talk; mod undo; mod shop; mod window; mod words;
 use ffi::*;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
 
-#[derive(Clone, Debug)] pub enum Cmd { /** With the number of the press. */ TalkDown(u64), TalkUp, /** This press gets no sound, and why. */ NoSound(u64, String), Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Written(u64, Option<String>), Thought(u64, Option<String>), Found(u64, Result<String, String>), Finding(u64, usize, Option<String>), Verdict(u64, Option<String>), /** From the reader, with the number of its search. */ Read(u64, research::Event), /** From Google's own server, with the number of the question. */ Hint(u64, Result<lane::Hint, String>), /** Take the last job back: the button, not the voice. */ Undo }
+#[derive(Clone, Debug)] pub enum Cmd { /** With the number of the press. */ TalkDown(u64), TalkUp, /** This press gets no sound, and why. */ NoSound(u64, String), Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Written(u64, Option<String>), Thought(u64, Option<String>), Found(u64, Result<String, String>), Finding(u64, usize, Option<String>), Verdict(u64, Option<String>), /** From the reader, with the number of its search. */ Read(u64, research::Event), /** Take the last job back: the button, not the voice. */ Undo }
 #[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), Ask(String, Vec<String>, bool), Answer(String), /** The last answer once more, and how old it is. */ Again(String, String), /** What was done, when that is worth saying, and whether to offer Undo. */ Done(String, bool), Undone(String), Stopped, /** A second line says what to do. */ Problem(String, Fix), Level(f32), /** The last words that were understood. */ Words(String), Ring(Option<CGRect>) }
 
 /// The one button that helps with a problem.
@@ -32,7 +32,7 @@ pub fn on_main<F: FnOnce() + Send + 'static>(f: F) {
     let b: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f)); unsafe { dispatch_async_f(&raw const _dispatch_main_q, Box::into_raw(b) as _, go) }
 }
 /// For the working thread. While the talk key was pressed and it does not know yet, what it shows is old and would cover "Okay, starting".
-pub fn ui(u: Ui) { if !talk::unseen() || matches!(u, Ui::Level(_) | Ui::Ring(_)) { ui_now(u) } }
+pub fn ui(u: Ui) { if let Ui::Working(s) = &u { runlog::doing(s) } if !talk::unseen() || matches!(u, Ui::Level(_) | Ui::Ring(_)) { ui_now(u) } }
 pub fn ui_now(u: Ui) { if hidden::on() { if !matches!(u, Ui::Level(_) | Ui::Ring(_)) { eprintln!("UI {u:?}") } return } on_main(move || { let first = matches!(u, Ui::Starting); window::now(&u); overlay::show(u); if first { talk::mark("first sign on the screen") } }) }
 /// A test: nothing goes into the user's log.
 pub fn practice() -> bool { DRY.load(SeqCst) || DEAF.load(SeqCst) }
@@ -74,13 +74,13 @@ fn main() {
     if args.iter().any(|a| a == "--clear-log") { runlog::clear(); return }
     // The reader alone, in the real browser: --search "words" [--simple]. Shows what it does and when.
     if let Some(q) = opt("--search") {
-        if let Some(p) = opt("--page") { hidden::set(&p); } let t = std::time::Instant::now(); let job = research::Job { want: q.clone(), words: q.clone(), q: Some(q), simple: args.iter().any(|a| a == "--simple"), site: String::new(), seen: vec![], old: vec![], hints: vec![], text_only: false, watch: false, secs: 150 };
+        if let Some(p) = opt("--page") { hidden::set(&p); } let t = std::time::Instant::now(); let job = research::Job { want: q.clone(), words: q.clone(), q: Some(q), simple: args.iter().any(|a| a == "--simple"), site: String::new(), seen: vec![], old: vec![], hints: vec![], watch: false, secs: 150 };
         research::run(job, Default::default(), |e| { let s = t.elapsed().as_secs_f64(); match e { research::Event::Log(l) => println!("{s:6.1} {l}"), research::Event::Shows(l) => println!("{s:6.1}    ({l})"), research::Event::Page(p) => println!("{s:6.1} PAGE {} {} {}", if p.counted { "good" } else { "not counted" }, p.url, p.why), research::Event::Done(Ok(r)) => println!("{s:6.1} DONE, solved: {}, {} good of {} opened\n{}", r.solved, r.good, r.opened, r.text()), research::Event::Done(Err(e)) => println!("{s:6.1} FAILED {e}") } });
         return
     }
     if let (Some(p), true) = (opt("--page"), opt("--text").is_some() || opt("--pcm").is_some()) { // a job on the hidden test page; the answers to questions come as numbers on the standard input
         if !hidden::set(&p) { eprintln!("--page PID:FIFO"); std::process::exit(2) } let (tx, rx) = channel(); let t = tx.clone();
-        std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { if let Ok(i) = l.trim().parse() { let _ = t.send(Cmd::Answer(i)); } });
+        std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { if l.trim() == "stop" { STOP.store(true, SeqCst); let _ = t.send(Cmd::Stop); } else if let Ok(i) = l.trim().parse() { let _ = t.send(Cmd::Answer(i)); } });
         return brain::run(rx, tx, brain::Cfg { only: Some(hidden::APP.into()), text: opt("--text"), pcm: opt("--pcm"), dry: false })
     }
     unsafe {

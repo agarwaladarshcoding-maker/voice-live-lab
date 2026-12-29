@@ -2,6 +2,7 @@
 habit.py OUT EXE [times] [ids...]   Needs S (folder with the program "hidden", built from hidden.swift). Two jobs at a time, because of the free limit.
 The site's own lines say what happened, never the app's "Done". Raw logs: OUT + ".logs"."""
 import concurrent.futures as cf, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, threading, time
+import runlog
 here = os.path.dirname(os.path.abspath(__file__))
 def port():
     with socket.socket() as s: s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
@@ -36,7 +37,7 @@ def judge(c, site, told, end, searches):
     if end == "no end": bad.append("did not finish in time")
     return bad
 def once(c, exe, S):
-    d = tempfile.mkdtemp(dir=S); f = d + "/f"; os.mkfifo(f); n = port(); site, raw, mine = [], [], []
+    run = runlog.new(c["name"]); d = tempfile.mkdtemp(dir=S); f = d + "/f"; os.mkfifo(f); n = port(); site, raw, mine = [], [], []
     try:
         st = start([sys.executable, "-u", here + "/chat.py", str(n)], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True); mine.append(st)
         reader = threading.Thread(target=lambda: site.extend(l.strip() for l in st.stdout), daemon=True); reader.start()
@@ -45,7 +46,7 @@ def once(c, exe, S):
             except OSError: time.sleep(0.05)
         w = start([S + "/hidden", f"http://127.0.0.1:{n}{c.get('start', '/')}", f], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True); mine.append(w); w.stdout.readline()
         threading.Thread(target=lambda: [raw.append(l.strip()) for l in w.stdout], daemon=True).start(); time.sleep(0.5); T = time.time(); limit_s = c["seconds"]
-        p = start([exe, "--page", f"{w.pid}:{f}", *spoken(c["say"])], stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True, errors="replace", env={**os.environ, "ADA_MAX": str(limit_s), "ADA_GOOGLE": f"http://127.0.0.1:{n}"}); mine.append(p)
+        p = start([exe, "--page", f"{w.pid}:{f}", *spoken(c["say"])], stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True, errors="replace", env={**os.environ, "ADA_MAX": str(limit_s), "ADA_GOOGLE": f"http://127.0.0.1:{n}", "ADA_RUN": run}); mine.append(p)
         kill = threading.Timer(limit_s + 8, stop, [p]); kill.start()
         def ended(): # what the app started may hold its log open after it is gone
             p.wait(); time.sleep(0.5)
@@ -57,7 +58,7 @@ def once(c, exe, S):
             for l in p.stderr:
                 l = l.strip(); limit |= "ree limit" in l or "quota" in l
                 if "looked:" not in l: raw.append(f"{time.time() - T:6.1f} {l}")
-                if re.search(r"\] done;", l): end = "done"
+                if m := re.search(r"\] (done|not done|not proven|stopped[^;]*);", l): end = m[1]
                 if m := re.match(r'UI (Ask|Answer|Problem|Done)\((.*)\)$', l): told.append(m[2]); done |= m[1] == "Done"
                 if l.startswith("UI Ask(") and l.endswith("true)"):
                     try: p.stdin.write("1\n"); p.stdin.flush() # "Go ahead": nothing here costs money or is real
@@ -71,10 +72,10 @@ def once(c, exe, S):
     reader.join(2)
     searches = sum(bool(re.match(r"search (web|images|forums|ai|chatgpt) ", l)) for l in site)
     tok = re.findall(r"(\d+) tokens", "\n".join(raw)); base = {"seconds": seconds, "end": end, "searches": searches, "tokens": int(tok[-1]) if tok else None, "site": site, "raw": raw}
-    if limit and end == "no end": return {"result": "limit", **base}
+    if limit and end == "no end": runlog.verdict(run, c["name"], False, "a free limit was used up; tried again"); return {"result": "limit", **base}
     bad = judge(c, site, told, end, searches)
     if "tells" in c and c["id"] == 6 and done: bad.append("claimed Done for something that cannot be done")
-    return {"result": "fail" if bad else "ok", "why": bad, **base}
+    runlog.verdict(run, c["name"], not bad, bad, secs=seconds); return {"result": "fail" if bad else "ok", "why": bad, **base}
 def main():
     S = os.environ["S"]; out, exe = sys.argv[1], os.path.abspath(sys.argv[2]); times = int(sys.argv[3]) if len(sys.argv) > 3 else 1; ids = set(map(int, sys.argv[4:]))
     jobs = os.environ.get("JOBS", "habit.json")

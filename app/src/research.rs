@@ -7,7 +7,7 @@ use std::{process::Command, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc:
 /// Good pages for a simple fact, at least for anything else, before pages that disagree are weighed, and at most; pages opened at most; result pages of Google.
 const FEW: usize = 2; const SOME: usize = 7; const MOST: usize = 20; const OPENED: usize = 30; const LISTS: usize = 3;
 
-pub struct Job { /** Search words, already without anything private. None: only `old` and `hints` are read. */ pub q: Option<String>, /** What a page must solve. */ pub want: String, /** One plain fact: a single good page may be enough. */ pub simple: bool, /** The page where the work is: its own site knows best. */ pub site: String, /** The user's own words: only these may name a walled site. */ pub words: String, /** Pages that were read before: never again. */ pub seen: Vec<String>, /** Good ones of them that may hold it, with their text. */ pub old: Vec<Page>, /** Links from Google's server. They are read before anything counts. */ pub hints: Vec<Hit>, /** No window: only the text is downloaded. */ pub text_only: bool, /** Something is to be watched or heard: pages with videos count, too. */ pub watch: bool, pub secs: u64 }
+pub struct Job { /** Search words, already without anything private. None: only `old` and `hints` are read. */ pub q: Option<String>, /** What a page must solve. */ pub want: String, /** One plain fact: a single good page may be enough. */ pub simple: bool, /** The page where the work is: its own site knows best. */ pub site: String, /** The user's own words: only these may name a walled site. */ pub words: String, /** Pages that were read before: never again. */ pub seen: Vec<String>, /** Good ones of them that may hold it, with their text. */ pub old: Vec<Page>, /** Links to read without a search. */ pub hints: Vec<Hit>, /** Something is to be watched or heard: pages with videos count, too. */ pub watch: bool, pub secs: u64 }
 #[derive(Clone, Debug)] pub enum Event { Log(String), Shows(String), /** A page that was dealt with, whether it counts or not. */ Page(Page), Done(Result<Report, String>) }
 #[derive(Clone, Debug, Default)] pub struct Report { pub solved: bool, /** The page that solves it. */ pub proof: String, pub answers: Vec<String>, /** Good pages that nobody could judge, with their text. */ pub raw: Vec<String>, pub other: Vec<String>, /** What the result page itself says. */ pub shows: String, pub good: usize, pub opened: usize, /** Answers that say it is not possible. */ pub denied: usize, /** Pages disagree and it stays open which is right. */ pub doubt: bool, pub secs: f64 }
 impl Report {
@@ -22,13 +22,13 @@ fn cut(s: &str, n: usize) -> String { s.chars().take(n).collect() }
 // ---- when it is enough ----
 #[derive(Clone, Debug)] struct Solved { place: String, url: String, answer: String, key: String, date: String }
 #[derive(Clone, Copy, PartialEq, Debug)] enum Step { On, Stop, /** Weigh pages that disagree. */ Settle }
-#[derive(Default)] struct Tally { good: usize, solved: Vec<Solved>, /** How many good pages there were when they were weighed last. */ weighed: Option<usize>, settled: bool }
+#[derive(Default)] struct Tally { good: usize, solved: Vec<Solved>, /** What good pages say that do not solve it: a value that does not fit makes the solved ones doubtful. */ says: Vec<Solved>, /** How many good pages there were when they were weighed last. */ weighed: Option<usize>, settled: bool }
 /// The numbers of a value; without any, its words.
 fn marks(k: &str) -> (bool, Vec<String>) { let k = k.to_lowercase().replace(',', ""); let w: Vec<String> = k.split(|c: char| !c.is_alphanumeric() && c != '.').map(|w| w.trim_matches('.').to_string()).filter(|w| !w.is_empty()).collect(); let n: Vec<String> = w.iter().map(|w| w.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect::<String>().trim_matches('.').trim_start_matches('0').to_string()).filter(|w| !w.is_empty()).collect(); if n.is_empty() { (false, w) } else { (true, n) } }
 /// Two values that cannot both be right. "1180" and "1180, 28 December" can.
 fn clash(a: &str, b: &str) -> bool { let (a, b) = (marks(a), marks(b)); !a.1.is_empty() && !b.1.is_empty() && a.0 == b.0 && !a.1.iter().all(|x| b.1.contains(x)) && !b.1.iter().all(|x| a.1.contains(x)) }
 impl Tally {
-    fn disagree(&self) -> bool { !self.settled && self.solved.iter().enumerate().any(|(i, a)| self.solved[i + 1..].iter().any(|b| clash(&a.key, &b.key))) }
+    fn disagree(&self) -> bool { !self.settled && self.solved.iter().enumerate().any(|(i, a)| self.solved[i + 1..].iter().any(|b| clash(&a.key, &b.key)) || self.says.iter().any(|b| clash(&a.key, &b.key))) }
     /// `end`: no page is left, or the time is up.
     fn step(&self, simple: bool, end: bool) -> Step {
         let end = end || self.good >= MOST; if self.solved.is_empty() { return if end { Step::Stop } else { Step::On } }
@@ -199,6 +199,7 @@ impl Book<'_> {
         match d {
             Ok(Dug::Solves { answer, key, date }) => { self.log(format!("{place} solves it{}", if key.is_empty() { String::new() } else { format!(" ({key})") })); self.tally.solved.push(Solved { place: format!("{} ({place}{at})", r.hit.title), url: r.hit.url, answer, key, date }) }
             Ok(Dug::Next(n)) if r.deep < 3 && self.used.iter().filter(|u| **u == place).count() < 4 => { let (title, url) = r.links[n].clone(); if self.known(&url) { return None } self.log(format!("{place} leads on to: {title}")); self.used.push(place); return Some(Hit { title, url }) }
+            Ok(Dug::Says { said, key, date }) => { self.log(format!("{place} does not solve it, but says {key}")); self.rep.other.push(format!("{place}: {}", cut(&said, 160))); self.tally.says.push(Solved { place: format!("{} ({place}{at})", r.hit.title), url: r.hit.url, answer: said, key, date }) }
             Ok(Dug::Missing(m)) => { self.log(format!("{place} does not solve it")); self.rep.other.push(format!("{place}: {}", cut(&m, 160))) } Ok(_) => { self.log(format!("{place} does not solve it")); self.rep.other.push(format!("{place}: only leads on")) }
             Err(e) => { self.log(format!("nobody could judge {place}: {e}")); // No judge left today: the fast brain, which has a limit of its own, gets the right parts of the page itself.
                 if self.rep.raw.len() < 4 { let t = passages(&r.text, &self.job.want, 2200); self.rep.raw.push(format!("From {} ({place}{at}), look yourself whether it solves this:\n{t}", r.hit.title)) } }
@@ -208,11 +209,18 @@ impl Book<'_> {
     fn enough(&mut self, end: bool) -> bool {
         if self.rep.raw.len() > 3 && self.tally.solved.is_empty() { return true }
         match self.tally.step(self.job.simple, end) { Step::On => false, Step::Stop => true, Step::Settle => {
-            self.log("the pages disagree; weighs dates and evidence".into()); let said = self.tally.solved.iter().map(|s| format!("{} | dated: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, cut(&s.answer, 500))).collect::<Vec<_>>().join("\n");
-            self.tally.weighed = Some(self.tally.good); match reader::settle(&format!("{} (today is {})", self.job.want, crate::brain::clock()), &said) { Ok(Some(a)) => { self.log(format!("settled: {}", cut(&a, 120))); self.tally.settled = true; self.rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {a}")); true } _ => { self.log("it stays open which page is right".into()); end } } } }
+            self.log("the pages disagree; weighs dates and evidence".into()); let said = self.tally.solved.iter().chain(&self.tally.says).map(|s| format!("{} | dated: {} | value: {} | {}", s.place, if s.date.is_empty() { "unknown" } else { &s.date }, s.key, cut(&s.answer, 500))).collect::<Vec<_>>().join("\n");
+            self.tally.weighed = Some(self.tally.good); match reader::settle(&format!("{} (today is {})", self.job.want, crate::brain::clock()), &said) { Ok(Some(a)) => { self.log(format!("settled: {}", cut(&a, 120))); self.tally.settled = true; self.weighed(&a); self.rep.answers.push(format!("Pages disagreed; weighed by date and evidence: {a}")); true } _ => { self.log("it stays open which page is right".into()); end } } } }
+    }
+    /// After the weighing only the pages that fit the answer are left; a page that was right all along counts now too.
+    fn weighed(&mut self, right: &str) {
+        let has = |s: &Solved| { let k = marks(&s.key).1; let r = marks(right).1; !k.is_empty() && k.iter().all(|x| r.contains(x)) }; let Some(best) = self.tally.solved.iter().chain(&self.tally.says).filter(|s| has(s)).max_by_key(|s| marks(&s.key).1.len()).map(|s| s.key.clone()) else { return };
+        // The answer may name the wrong value too ("42, not 41"): the first one that it names is the right one.
+        let first = |k: &str| marks(k).1.iter().filter_map(|x| marks(right).1.iter().position(|y| y == x)).min().unwrap_or(usize::MAX); let best = self.tally.solved.iter().chain(&self.tally.says).filter(|s| has(s)).min_by_key(|s| first(&s.key)).map_or(best, |s| s.key.clone());
+        let fits = |s: &Solved| s.key.is_empty() || !clash(&s.key, &best); self.tally.solved.retain(fits); let more: Vec<Solved> = std::mem::take(&mut self.tally.says).into_iter().filter(fits).collect(); self.tally.solved.extend(more);
     }
     fn end(mut self, t0: Instant) -> Report {
-        let (no, yes): (Vec<Solved>, Vec<Solved>) = std::mem::take(&mut self.tally.solved).into_iter().partition(|s| crate::habit::gives_up(&s.answer)); self.rep.doubt = !self.tally.settled && { let t = Tally { solved: yes.clone(), ..Tally::default() }; t.disagree() };
+        let (no, yes): (Vec<Solved>, Vec<Solved>) = std::mem::take(&mut self.tally.solved).into_iter().partition(|s| crate::habit::gives_up(&s.answer)); self.rep.doubt = !self.tally.settled && { let t = Tally { solved: yes.clone(), says: std::mem::take(&mut self.tally.says), ..Tally::default() }; t.disagree() };
         self.rep.denied = if yes.is_empty() { no.len() } else { 0 }; self.rep.solved = !(yes.is_empty() && no.is_empty()) && !self.rep.doubt; self.rep.proof = yes.first().or(no.first()).map(|s| s.url.clone()).unwrap_or_default();
         // A way that works weighs more than a page that knows none.
         self.rep.answers.extend(yes.iter().chain(&no).take(8).map(|s| format!("From {}{}:\n{}", s.place, if s.date.is_empty() { String::new() } else { format!(", dated {}", s.date) }, s.answer))); self.rep.good = self.tally.good; self.rep.secs = t0.elapsed().as_secs_f64(); let r = &self.rep;
@@ -226,7 +234,6 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
     for p in &job.old { b.had.push(shingles(&p.text)); b.read(&tx, Read { hit: Hit { title: p.title.clone(), url: p.url.clone() }, text: p.text.clone(), links: vec![], deep: 9, old: true }) }
     if b.judging > 0 { b.log(format!("looks through {} pages that were read before", b.judging)); while b.judging > 0 && !off() { if let Ok(Msg::Judged(r, d)) = rx.recv_timeout(Duration::from_millis(100)) { b.judged(r, d); } } if off() { return Err("stopped".into()) } b.rep.other.clear(); b.rep.raw.clear(); if !b.tally.solved.is_empty() && b.enough(true) { let r = b.end(t0); if r.solved { return Ok(r) } return Ok(Report { solved: false, ..r }) } }
     b.add(job.hints.clone()); let first = match (&job.q, b.left.first()) { (Some(q), _) => google::url(q, 0), (None, Some(h)) => h.url.clone(), _ => return Ok(b.end(t0)) };
-    if job.text_only { while b.rep.opened < 10 { let Some(h) = b.take() else { break }; b.rep.opened += 1; b.loading += 1; load(&tx, h) } return texts(b, tx, rx, off, t0) }
     let (d, home) = Desk::open(&first)?; let desk = keep.insert(d); let wide = desk.side_by_side(); let mut lists = 1; let mut tabs: Vec<Tab> = vec![];
     let tab = |h: Hit, id: String, deep: u8, list: bool| Tab { good_site: good_site(&h, job.q.as_deref().unwrap_or(""), &job.site), hit: h, id, born: Instant::now(), next: Instant::now(), tries: 0, reloads: 0, deep, open: true, list };
     if let Some(q) = &job.q {
@@ -255,39 +262,35 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
         let (loading, url) = match state(&tabs[i]) { Some(s) => (s.loading, s.url.clone()), None if wide => { tabs[i].open = false; continue } None => (false, String::new()) }; // the user closed it
         let hit = tabs[i].hit.clone(); let place = google::place(&hit); on(Event::Shows(format!("Reading {}", if tabs[i].list { "Google" } else { &place })));
         let id = tabs[i].id.clone(); if (tabs[i].tries == 0 || wide) && desk.show(&id).is_err() { tabs[i].open = false; continue }
-        tabs[i].tries += 1; let got = take(desk, if tabs[i].list { "" } else { &url }, if loading { 900 } else if wide { 1600 } else { 6000 }, !tabs[i].list, &|| off()); if off() { break }
-        let (most, secs) = patience(tabs[i].good_site); let late = tabs[i].born.elapsed().as_secs() >= secs;
+        tabs[i].tries += 1; let got = take(desk, if tabs[i].list { "" } else { &url }, if loading { 900 } else if wide { 1600 } else if tabs[i].list { 2000 } else { 6000 }, !tabs[i].list, &|| off()); if off() { break }
+        let (most, secs) = if tabs[i].list { (0, 6) } else { patience(tabs[i].good_site) }; let late = tabs[i].born.elapsed().as_secs() >= secs;
         match got {
-            Got::Text(t, l) if tabs[i].list => { tabs[i].open = false; let (h, _) = results(&t, &l, job.watch); let n = b.add(h); b.log(format!("{n} more results")) }
+            Got::Text(t, l) if tabs[i].list => { tabs[i].open = false; let (h, _) = results(&t, &l, job.watch); let n = b.add(h); if n == 0 { lists = LISTS } b.log(format!("{n} more results")) }
             Got::Guarded if tabs[i].list => return Err("Google asks whether a person is there".into()),
             Got::Text(t, l) if t.chars().count() > 250 || !loading && tabs[i].tries > 1 || !wide => {
                 tabs[i].open = false; let here = if url.is_empty() { screen::read().map(|s| s.url).filter(|u| !u.is_empty()).unwrap_or(hit.url.clone()) } else { url }; b.log(format!("read {place}: {} characters after {:.1} s", t.chars().count(), t0.elapsed().as_secs_f64()));
-                let done: Vec<String> = tabs.iter().map(|t| t.hit.url.clone()).chain(b.seen.iter().cloned()).chain([here.clone()]).collect(); let links = if tabs[i].deep < 3 { google::further_in(&l, &here, &done) } else { vec![] }; b.read(&tx, Read { hit: Hit { title: hit.title, url: here }, text: t, links, deep: tabs[i].deep, old: false }) }
+                let done: Vec<String> = tabs.iter().map(|t| t.hit.url.clone()).chain(b.seen.iter().cloned()).chain([here.clone()]).collect(); let links = if tabs[i].deep < 3 { google::further_in(&l, &here, &done, job.watch.then_some(job.words.as_str())) } else { vec![] }; b.read(&tx, Read { hit: Hit { title: hit.title, url: here }, text: t, links, deep: tabs[i].deep, old: false }) }
             Got::Text(..) => tabs[i].next = Instant::now() + Duration::from_millis(500), // hardly anything yet: later once more
             Got::Guarded if !late && wide && tabs[i].tries < 4 => tabs[i].next = Instant::now() + Duration::from_millis(2500),
             Got::Guarded => { tabs[i].open = false; b.no(&hit, "asks whether a person is there") }
             Got::Away if !late => tabs[i].next = Instant::now() + Duration::from_millis(1500),
             Got::Blank if loading && !late && tabs[i].born.elapsed().as_secs() < 5 + 4 * tabs[i].reloads as u64 => tabs[i].next = Instant::now() + Duration::from_millis(700),
             Got::Blank if !late && tabs[i].reloads < most => { tabs[i].reloads += 1; b.log(format!("{place} is blank; reload {} of {most}", tabs[i].reloads)); desk.reload(&id); tabs[i].next = Instant::now() + Duration::from_millis(900 + 600 * tabs[i].reloads as u64) }
+            Got::Blank if tabs[i].list => { tabs[i].open = false; lists = LISTS; b.log("no more results".into()) }
             // The browser cannot show it: only its text, and then it is left out.
-            Got::Blank | Got::Away => { tabs[i].open = false; if tabs[i].list || near || google::sealed(&hit.url) { b.no(&hit, "stayed blank") } else { b.log(format!("{place} stays blank; downloads its text")); b.loading += 1; load(&tx, hit) } }
+            Got::Blank | Got::Away => { tabs[i].open = false; if near || google::sealed(&hit.url) { b.no(&hit, "stayed blank") } else { b.log(format!("{place} stays blank; downloads its text")); b.loading += 1; load(&tx, hit) } }
         }
     }
     if off() { return Err("stopped".into()) } Ok(b.end(t0))
 }
 fn loaded(b: &mut Book, tx: &Sender<Msg>, h: Hit, r: Result<(String, String), String>) { b.loading -= 1; match r { Ok((title, text)) => { let title = if h.title.is_empty() { title } else { h.title }; b.read(tx, Read { hit: Hit { title, url: h.url }, text, links: vec![], deep: 9, old: false }) } Err(e) => b.no(&h, &e) } }
-/// Without a browser: only what can be downloaded.
-fn texts(mut b: Book, tx: Sender<Msg>, rx: std::sync::mpsc::Receiver<Msg>, off: &dyn Fn() -> bool, t0: Instant) -> Result<Report, String> {
-    while b.judging + b.loading > 0 && !off() && t0.elapsed().as_secs() < b.job.secs + 12 { match rx.recv_timeout(Duration::from_millis(100)) { Ok(Msg::Judged(r, d)) => { b.judged(r, d); } Ok(Msg::Loaded(h, r)) => loaded(&mut b, &tx, h, r), Err(_) => {} } if b.tally.step(b.job.simple, false) == Step::Stop { break } }
-    if off() { return Err("stopped".into()) } b.enough(true); Ok(b.end(t0))
-}
 /// The address of a page that was read, so that it can be opened again for the user.
 fn address_of(u: &str) -> String { if u.starts_with("http") && !google::sealed(u) && u.chars().count() < 200 { format!(", {u}") } else { String::new() } }
 
 #[cfg(test)]
 mod tests { use super::*;
     fn hit(t: &str, u: &str) -> Hit { Hit { title: t.into(), url: u.into() } }
-    fn job(q: &str) -> Job { Job { q: Some(q.into()), want: q.into(), simple: false, site: String::new(), words: q.into(), seen: vec![], old: vec![], hints: vec![], text_only: false, watch: false, secs: 60 } }
+    fn job(q: &str) -> Job { Job { q: Some(q.into()), want: q.into(), simple: false, site: String::new(), words: q.into(), seen: vec![], old: vec![], hints: vec![], watch: false, secs: 60 } }
     fn book<'a>(job: &'a Job, on: &'a dyn Fn(Event)) -> Book<'a> { Book { job, on, tally: Tally::default(), rep: Report::default(), seen: job.seen.iter().map(|u| same(u)).collect(), had: vec![], left: vec![], used: vec![], judging: 0, loading: 0, least: 400 } }
     fn says(url: &str, key: &str) -> Solved { Solved { place: url.into(), url: url.into(), answer: format!("It is {key}"), key: key.into(), date: String::new() } }
     #[test] fn the_best_result_first() {
@@ -303,6 +306,9 @@ mod tests { use super::*;
     #[test] fn pages_that_disagree_are_not_settled_by_the_first() {
         let mut t = Tally { good: 2, solved: vec![says("a.com", "1179"), says("b.com", "1180")], ..Tally::default() }; assert_eq!(t.step(false, false), Step::On); assert_eq!(t.step(true, false), Step::On); t.good = 7; assert_eq!(t.step(false, false), Step::Settle); t.weighed = Some(7); assert_eq!(t.step(false, false), Step::On); t.good = 9; assert_eq!(t.step(false, false), Step::On); assert_eq!(t.step(false, true), Step::Settle); t.weighed = Some(9); assert_eq!(t.step(false, true), Step::Stop); t.settled = true; assert_eq!(t.step(false, false), Step::Stop);
         assert!(clash("1179", "1180") && clash("28 December 2026", "21 December 2026") && clash("Loguetown", "Egghead") && !clash("1180", "Episode 1180, 28 December") && !clash("", "5") && !clash("₹1,499", "1499") && !clash("Dec 28, 2026", "28 December 2026") && !clash("ten", "10"));
+        // One old page solves it, a newer one only knows a newer number: that is no agreement either.
+        let mut t = Tally { good: 4, solved: vec![says("old.com", "41")], says: vec![says("news.com", "42")], ..Tally::default() }; assert_eq!(t.step(false, false), Step::On); assert_eq!(t.step(false, true), Step::Settle); t.says[0].key = "41".into(); assert_eq!(t.step(false, false), Step::Stop);
+        let j = job("x"); let mut b = book(&j, &|_| {}); b.tally = Tally { good: 3, solved: vec![says("old.com", "41"), says("play.com", "42")], says: vec![says("news.com", "42")], settled: true, ..Tally::default() }; b.weighed("Episode 42 is the newest, not 41"); let r = b.end(Instant::now()); assert!(r.solved && r.proof == "play.com" && r.answers.len() == 2 && !r.text().contains("old.com"), "{}", r.text());
         let j = job("x"); let mut b = book(&j, &|_| {}); b.tally = Tally { good: 3, solved: vec![says("a.com", "1179"), says("b.com", "1180")], ..Tally::default() }; let r = b.end(Instant::now()); assert!(!r.solved && r.doubt && r.text().contains("disagree"));
     }
     #[test] fn bad_pages_do_not_count() {
