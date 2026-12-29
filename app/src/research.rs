@@ -239,7 +239,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
     if let Some(q) = &job.q {
         if !wide { desk.show(&first)? } let mut n = 0; let mut said = None;
         while n < 12 && !off() && t0.elapsed().as_secs() < 12 { n += 1; match take(desk, "", 900, false, &|| off()) { Got::Guarded => return Err("Google asks whether a person is there".into()), Got::Away => {} Got::Blank => { if n % 4 == 0 { desk.reload(&home) } nap(150) } Got::Text(t, l) => { let (h, s) = results(&t, &l, job.watch); let enough = h.len() > 4 || n > 5 || near; said = Some((h, s)); if enough { break } nap(150) } } }
-        if off() { return Err("stopped".into()) } let (h, s) = said.ok_or("the page of Google stayed empty")?; b.rep.shows = s; b.add(h);
+        if off() { return Err("stopped".into()) } let (h, s) = said.ok_or("the page of Google stayed empty")?; b.rep.shows = s; if h.is_empty() { lists = LISTS } b.add(h);
         b.log(format!("“{q}”: {} results after {:.1} s: {}", b.left.len(), t0.elapsed().as_secs_f64(), b.left.iter().take(8).map(google::place).collect::<Vec<_>>().join(", ")));
     } else if wide { let h = b.left.remove(0); b.rep.opened += 1; tabs.push(tab(h, home.clone(), 0, false)) }
     loop {

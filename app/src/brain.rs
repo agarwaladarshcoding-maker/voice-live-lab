@@ -49,6 +49,12 @@ pub fn clock() -> String { std::process::Command::new("/bin/date").arg("+%A %-d 
 fn download(u: &str) -> bool { let u = u.split(['?', '#']).next().unwrap_or("").to_lowercase(); [".dmg", ".pkg", ".zip", ".exe", ".app", ".iso", ".command"].iter().any(|e| u.ends_with(e)) }
 /// Names of people in the user's words: written with a capital in the middle of a sentence. Names of well-known apps stay, the search needs them.
 fn names(words: &str) -> Vec<String> { names_but(words, apps()) }
+/// What kind of thing it is (a film, a podcast) is not guessed: only when the user or a page that was read says so.
+fn unguessed(q: &str, heard: &str, read: impl Fn(&str) -> bool) -> String {
+    const KINDS: [&str; 18] = ["podcast", "podcasts", "song", "songs", "movie", "movies", "film", "films", "anime", "manga", "series", "novel", "book", "audiobook", "game", "album", "drama", "cartoon"];
+    let has = |s: &str, k: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == k); if !heard.is_ascii() || KINDS.iter().any(|k| has(heard, k)) { return q.into() }
+    let l: Vec<&str> = q.split_whitespace().filter(|w| { let w = w.to_lowercase(); !KINDS.contains(&w.as_str()) || read(&w) }).collect(); if l.len() < 2 { q.into() } else { l.join(" ") }
+}
 /// A search with only a name in it finds everything about it and nothing that was asked: what the user said about it is added.
 fn fuller(what: &str, heard: &str) -> String {
     let have = what.to_lowercase(); if have.split_whitespace().count() > 3 { return what.into() } let mut q = what.to_string();
@@ -193,7 +199,6 @@ impl Big {
 }
 impl Drop for Big { fn drop(&mut self) { self.off.store(true, SeqCst) } }
 
-/// A search that the reader works on. Dropped: the reader stops and closes what it opened.
 /// A search that the reader works on. Dropped: the reader stops and closes what it opened.
 struct Dig { n: u64, /** Its query on the pad; none when it reads links that came from somewhere else. */ q: Option<usize>, /** What it is called in the notes. */ name: String, /** It is about how something is done here, not about a fact. */ how: bool, home: String, off: std::sync::Arc<AtomicBool>, /** How much was heard when it began. */ heard: usize, thread: Option<std::thread::JoinHandle<()>> }
 impl Drop for Dig { fn drop(&mut self) { self.off.store(true, SeqCst) } }
@@ -803,7 +808,7 @@ impl Brain {
         self.calm(); self.drive = None; let choices = self.pad.choices.clone();
         // Steps were found and still it did not work: no page says that it is impossible, so the user is not told so.
         if choices.is_empty() && self.sure_how && self.denied == 0 && !asks(&self.heard) && self.big.asks.is_empty() { let t = self.how_it_goes(); if stopped() { return } if let Some(t) = t { self.answer(t); return self.finish("not done") } }
-        if choices.is_empty() && !self.no.is_empty() { let s = std::mem::take(&mut self.no); self.answer(s); return self.finish("not done") }
+        if choices.is_empty() && !self.no.is_empty() { let s = std::mem::take(&mut self.no); /* After a search the user also reads what was tried. */ let s = if self.pad.queries.iter().any(|q| q.mark != Mark::Open) { format!("{} {s}", self.pad.report()) } else { s }; self.answer(s); return self.finish("not done") }
         let l: Vec<String> = choices.iter().take(3).map(|c| format!("{}: {}{}", c.place, c.needs, if c.price.is_empty() { ", price not seen".to_string() } else { format!(", {}", c.price) })).collect(); let say = self.pad.report(); self.asked_end = true;
         self.question(format!("{say} What should I do?"), l.into_iter().chain(["Try again".to_string(), "Stop here".to_string()]).collect())
     }
@@ -815,7 +820,7 @@ impl Brain {
         if find || wants_opened(&self.heard) || must_search(&g) { let q = if one { self.heard.trim().to_string() } else { g.clone() }; if let Some(q) = self.clean(&q) { return q } }
         if one { if let Some(p) = self.open_part() { g = p } } google::question(&g, &self.place(), &self.private())
     }
-    fn clean(&self, q: &str) -> Option<String> { privacy::query(q, &self.heard, &self.private(), self.inside || privacy::personal(&self.heard)) }
+    fn clean(&self, q: &str) -> Option<String> { let q = unguessed(q, &self.heard, |k| self.pad.pages.iter().any(|p| p.counted && p.text.to_lowercase().contains(k))); privacy::query(&q, &self.heard, &self.private(), self.inside || privacy::personal(&self.heard)) }
     /// The model gives its queries. They go onto the pad; the app works through them.
     fn ask_google(&mut self, a: &Value) {
         if !self.can_look() { let s = self.look(); let f = self.facts(); return self.tell(&format!("Nothing can be looked up in this test. Try a quite different way.{f}"), s, true) }
@@ -1490,7 +1495,7 @@ a"); assert_eq!(with_earlier("b", ""), "b") }
     #[test] fn a_change_of_mind_is_heard() { assert_eq!(turned("open the chat with Asha", "Open the chat with Asha no wait Ravi").as_deref(), Some("no wait Ravi")); assert!(turned("open the chat", "open the chat and also my mail").is_none()); assert!(turned("no not that", "no not that").is_none()) }
     #[test] fn half_an_answer() { assert!(!complete("The last message from Ravi")); assert!(complete("Ravi wrote: see you on Saturday.")); }
     #[test] fn names_stay_private() { assert_eq!(names("Please delete the newest message from Asha in WhatsApp. Then tell Ravi's group"), ["Asha", "Ravi"]); assert!(names("Open Safari and mute this chat").is_empty()); let no = |w: &str| names_but(w, &["bear".to_string()]); assert!(no("How to export notes in Obsidian to PDF").is_empty()); assert!(no("Now open Bear").is_empty()); assert!(no("Give me the latest One Piece episode for free").is_empty()); assert_eq!(no("Now send this song to Asha"), ["Asha"]);
-        assert_eq!(fuller("One Piece", "Give me the latest One Piece episode for free."), "One Piece latest episode free"); assert_eq!(fuller("weather in Pune tomorrow evening", "will it rain, best"), "weather in Pune tomorrow evening"); assert_eq!(no("Star it in Asha's chat, then in Team Lunch, and on Ravi chat"), ["Asha", "Team", "Lunch", "Ravi"]); assert!(download("https://a.com/x.dmg?y=1")); assert!(!download("https://a.com/x")) }
+        assert_eq!(unguessed("Moon Harbour newest podcast", "play the latest Moon Harbour", |_| false), "Moon Harbour newest"); assert_eq!(unguessed("Moon Harbour newest podcast", "play the latest Moon Harbour", |k| k == "podcast"), "Moon Harbour newest podcast"); assert_eq!(unguessed("Alpha movie times", "when is the film Alpha on", |_| false), "Alpha movie times"); assert_eq!(fuller("One Piece", "Give me the latest One Piece episode for free."), "One Piece latest episode free"); assert_eq!(fuller("weather in Pune tomorrow evening", "will it rain, best"), "weather in Pune tomorrow evening"); assert_eq!(no("Star it in Asha's chat, then in Team Lunch, and on Ravi chat"), ["Asha", "Team", "Lunch", "Ravi"]); assert!(download("https://a.com/x.dmg?y=1")); assert!(!download("https://a.com/x")) }
     #[test] fn play_words() { assert!(wants_play("Please PLAY some jazz")); assert!(!wants_play("Open the display settings")) }
     #[test] fn set_up_is_needed_before_listening() {
         assert!(not_set_up(false, true, false)); assert!(!not_set_up(false, true, true));

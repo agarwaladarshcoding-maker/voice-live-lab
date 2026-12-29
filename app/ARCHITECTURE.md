@@ -1,6 +1,6 @@
 # How Adaskive works
 
-28 December 2026. Times are measured on this Mac.
+29 December 2026. Times are measured on this Mac.
 
 ## Who does what
 
@@ -9,7 +9,7 @@
 | Fast brain: `gemini-4-live` | listens all the time, understands, decides every step | 0.3 to 1 s a step |
 | Researchers: Gemini Helium (low) through `agy`, up to 6 | each searches the web for one question of a big job, all at the same time | 10 to 28 s, together |
 | Decider: Gemini Helium (low) | reads all findings and settles it: yes or no, or which one, why, and the risk | 8 to 18 s |
-| Partner: Gemini Helium (low) | thinks along in big jobs; in small ones the last help before the user is asked, at most twice | 4 to 10 s |
+| Partner: Gemini Helium (low) through `agy` | does the heavy goals, and those that the fast brain could not do: it says the steps, the app does them | 4 to 10 s a step |
 | Plain code | does the steps, guards, checks, remembers | at once |
 
 ## From the key to "Done"
@@ -26,9 +26,9 @@ What it did is written to `log.txt` in `~/Library/Application Support/Adaskive`,
 
 ## A small job
 
-1. **Meaning:** it writes down what will be different at the end.
+1. **Goals:** in the same answer as its first step it writes what must be true at the end. There is no extra round.
 2. **Easiest way:** file tools, then a quiet command, then the app's menus, then clicking, then looking it up. A whole group is one step.
-3. **Check:** it counts or looks again before "Done". Only looking is not doing.
+3. **Check:** the app ticks a goal only with proof. Only looking is not doing.
 
 ## A big job
 
@@ -81,7 +81,8 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 - Never types into fields for passwords, codes (OTP, CVV, UPI PIN) or card numbers, and never presses "Sign in" there or "Continue with Google". An Indian "PIN code" (postal code) is fine.
 - Refused, with the better way: `kill`, closing without saving, commands hidden inside `osascript`.
 - Commands run in a fence: they cannot read keys and passwords or make themselves start by themselves. `osascript` cannot run inside the fence, so its text is checked instead: keys and start files are refused, a new login item asks first. A command with your password also runs outside the fence; it always asks first.
-- `agy` gets nothing unless the user has connected it.
+- `agy` gets nothing unless the user has connected it. What it may see is decided in plain code before anything is sent (`privacy.rs`): the text of a window only for a goal that it does itself, and never of mail, chats, password, code, sign-in or payment pages. There it gets a cleaned goal and can only advise; the fast brain carries it out.
+- The steps of `agy` go through the same checks and questions as those of the fast brain.
 - Never overwrites a file. Deleting means the Bin.
 - An empty command is an error, not a success. The same command is not run twice in a row.
 
@@ -93,8 +94,9 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 | no researcher is available | the fast brain searches Google in the browser, one question after the other |
 | the decider fails | once more; then the fast brain answers from the findings |
 | the live words do not work | they come from Gemini after each pause |
-| two empty searches | one short question to the user |
-| three steps that led nowhere | it stops trying and finds out how it is done, see “When it does not know how” |
+| two tries that led nowhere | it is looked up, see “The goal loop” |
+| Google asks whether a person is there, or there is no window | no search in this job any more; `agy` is next. There is no other search service behind it |
+| `agy` fails too, or its limit is used up | the user reads what was tried, why it failed, and the choices with their prices |
 
 ## What it may claim, and what it never does by itself
 
@@ -110,47 +112,64 @@ All of this is plain code (`shop.rs`, and the work loop in `brain.rs`); the mode
 - **A job outlives its connection.** At the free limit it waits 20 s and goes on with all that it knows, up to four times.
 - **The user's own tab.** Coming from another app, the browser first shows the tab the user had open: it is neither read nor closed.
 
-## When it does not know how
+## The goal loop
 
-Every step is compared with the screen before and after it. A step that changed nothing, failed, or only led back to a screen seen before is a miss (`habit.rs`). After three misses (two after a help) it stops trying and searches. This is a loop, as a person does it: search, read until something answers it, try it, look whether it worked, search again with better words. It ends after **10 minutes** (`habit.rs`), however many searches and pages that were.
+The notepad of a job (`pad.rs`) belongs to the app. It holds the goals, who does each one, the tries, the ways that failed and why, the facts with their source, the queries with their marks, the pages, and the choices that cost money. The models read it and suggest. Plain code changes it, and `Pad::next` alone says what comes next:
 
-One search (`research.rs`, on its own thread, so that listening and working go on meanwhile):
+1. **The fast brain, two tries.** Each goal has a name on it: ITSELF, or AGY for heavy ones (comparing, planning, deciding). What changes from day to day (newest, price, available, where to get it) is searched before the first step, never answered from memory (`must_search`).
+2. **Google, query by query.** Five different queries stand on the pad. One at a time is searched. Afterwards it is marked "used" or "no result"; none is removed, and a later goal may use one that is left. After two queries without a result the rest is written anew with what was learned. Solved: the goal is ticked, or the fast brain gets the steps and two new tries.
+3. **`agy` does the goal.** It sees the pad and says the next step as text; the hands of the app do it. A way that failed is refused (`dead_way`). The next goal goes back to the fast brain.
+4. **Takeover.** When the fast brain could not do two goals in a row, or three in all, `agy` gets all that are left.
+5. **The end.** Every goal is proven, or no way is left: then the user reads what was tried and gets the choices with prices.
 
-1. Google opens in a window of its own in the user's Chrome; their tabs and windows are never read, scrolled or closed. While the first pages load behind it, the result page is read to its end, with Google's AI answer (a hint only).
-2. **The queries.** A small text model writes two other searches for the same question: exact names, the words of a good title, month and year for the newest of something. The search stays open: no site or service that the user did not name (`open`). All results go into one list (`Pool`): what several searches bring comes first, then the right site; sites that show nothing without an account come last. Only the cleaned search words and the text of public pages go into a query, never the user's own words.
-3. Six pages load side by side, and the first one that is there is read, from top to bottom. It scrolls only as long as that brings more text, at most 2 s. Blank pages are reloaded (2 times, 4 for the right site, which is then opened once more). Pages that ask for a person are waited for, never solved. Nearly empty pages and the same page twice do not count.
-4. A small text model judges each page at the same time as the next is read: FOUND, MISSING, NEXT (a link that has it), or SITE (the right site, another page: it is searched with `site:`, once). After three pages of one site another one has its turn.
-5. Each answer goes to the fast brain at once, so it can answer before all is read. Otherwise: five pages at least. No answer in them: new queries with the words these pages use (up to three times), then Google's second page.
+**Proof.** A goal is ticked by the log, by the screen, or by a page that was read, never because a model says "done". "Play" needs sound that began after the job did, or a player that runs.
 
-When the small models have reached their daily limit, the fast brain gets the right parts of each page itself: slower, but it goes on.
+**A closed way is not a closed goal.** A paywall, a sign-in, a blocked country, an old item, a blank page or a click without effect closes that one way. The price goes onto the list of choices, and the next way is tried.
 
-How much is read (`Depth`): *one fact* only Google's own answer; *normal* five pages and two answers, up to 75 s; *problem* up to 15 pages, 120 s. What is newest, planned or has a price is never *one fact*: Google's own answer is often wrong there.
+**New words of the user** change the goals, also while something is searched. What is done stays done. A search for a goal that is no longer wanted stops.
 
-**Speaking during a search.** Half a sentence is not searched (`half`). A second question does not throw the first away: it waits (`then`) and is searched as soon as the first has an answer. While a search runs and nothing is read yet, an answer from memory is refused. "No", "wait", "instead" stop the steps that are left (`turned`), and Return is not pressed while the user talks.
+**Time.** From the first search on a job has 10 minutes; searching may use 7.5 of them, the rest is for `agy`.
+
+### One query (`research.rs`, on its own thread)
+
+1. Google opens in a window of its own in the user's Chrome, which closes by itself afterwards; their tabs and windows are never read, scrolled or closed. Google's AI answer is only a hint.
+2. Up to five pages load side by side, and the first one that is there is read. A blank page gets time while it loads, then is reloaded; when it stays blank only its text is downloaded (`fetch.rs`: public http and https addresses only, no cookies, every redirect is checked again). Pages that ask for a person are waited for, never solved.
+3. A small text model asks about each page: does it SOLVE the goal? It also names the value that the page gives, with its date, even when the page does not solve it.
+4. **Only good pages count.** Not counted: adverts, nearly empty pages, sign-in walls, robot checks, copies of the same text, pages about something else. No page is read twice in a job.
+5. **How much:** at least 2 good pages (one for a plain fact), normally up to 7, and up to 20 while the goal is not solved; at most 30 are opened for one query.
+6. **Pages that disagree** are weighed by date and evidence; the first one does not win. When it stays open, the user is told so.
+7. Facebook, Instagram, TikTok, Pinterest, Threads and X are left out unless the user names them.
+
+**Search words** hold nothing private (`privacy::query`): no names, no quoted text, no mail or screen. No site is added that the user did not say, and no kind of thing (film, podcast) that neither the user nor a page said (`unguessed`).
+
+**Speaking during a search.** Half a sentence is not searched (`half`). "No", "wait", "instead" stop the steps that are left (`turned`), and Return is not pressed while the user talks.
 
 In the hidden test browser, and in browsers other than Chrome and its relatives, one page after the other is read in one tab.
 
-**From the page to the button (`guide` in `reader.rs`).** Help pages say "the icon after the search button"; the list of the window says "Panel". A small text model holds the steps, the log and the list next to each other and names the next thing to click. It costs about 1 s and runs only while found steps have not worked yet.
+**From the page to the button (`guide` in `reader.rs`).** Help pages say "the icon after the search button"; the list of the window says "Panel". A small text model holds the steps, the log and the list next to each other and names the next thing to click. It runs only while found steps have not worked yet. Of several things wanted, the log says which are done (`open_part`).
 
-**Only what is open is looked up.** Of several things wanted, the log says which are done (`open_part`); the search and the guide get only the rest, so finished work is not done twice. When the log check finds a part missing and no step follows, that part is looked up, once. Reading the same window again without any change counts as a miss.
+Google hides where a result leads (`/url?q=CAES…`); `google.rs` asks Google for the address, without cookies. When Google does not tell, the browser opens the link, like a click.
 
-The rounds use Google mostly, and between it an AI (AI Mode, then ChatGPT), Google Images and forums (`ORDER`). Reading on in pages that are left is no new search.
+When `agy` was used up, it is asked for its limits again before it is skipped: the user may have signed in with another account. It needs 11 s to start, so it is started when three queries did not help.
 
-**A "no" is not accepted at once.** In this order: steps that were found but not tried are held up to it again; the unread pages are read; the model writes better words; the app searches by itself. It is accepted after three searches, or when two pages, or `agy`, say that it is not possible.
+## Clicking
 
-**`agy` thinks along from the first "no"**, while the search goes on. Its answer goes into the next message; if it says that it cannot be done, the search ends. When the loop is over it is asked in any case (at most twice) and gives why, steps, a second plan, or “cannot”. Only then the user hears it, with what was tried. `agy` is started at the first search, because it needs 11 s.
+1. The list has the smallest fitting thing rather than the wide row around it. Buttons without a name are listed too, and things with the same name get their surroundings (`near`).
+2. Every step is compared with the screen before and after it. When a click changed nothing, the app itself makes a real mouse click on the exact spot, after it has checked that the spot belongs to the front window (`clear`).
+3. Still nothing: a picture of the window, zoomed in, to find the spot. Never of mail, chats or secret pages.
+4. **Never twice:** what may send, pay, delete or call, and switches, are not pressed again (`once`). It looks first.
 
-When `agy` was used up, it is asked for its limits again before it is skipped: the user may have signed in with another account.
+Other means: hover, drag, select, click on words in a picture, wait until words appear. `see.rs` takes pictures (screen, window or a part) and reads the words on this Mac. A window with more than 90 things shows its start and its end, with a note about the gap: in a chat the newest message is at the end. Only texts are left out in the middle, never buttons and fields (`controls`). Small pictures with a name (up to 28 points: pinned, muted) are listed as signs. Before a message is sent there are 3 s to stop it, and the same message is never sent twice.
 
-After each help the connection starts clean, with only the goal, what is done, what failed and the steps found. The very same search is not done twice: it reads on, or needs other words. Names of people and quoted texts are taken out of the search words (`names`, `google::question`); app names stay.
+## The test log
 
-Google hides where a result leads (`/url?q=CAES…`); `google.rs` asks Google for the address, without cookies, for the three pages that are read next. When Google does not tell, the browser opens the link, like a click.
+Every job writes to `~/Library/Application Support/Adaskive Log`, on this Mac only (`runlog.rs`). Open `index.html` there: it needs no server, lists all runs, newest first, and follows a job while it runs (goals, queries, facts, failed ways, each step). One folder per run in `runs`. The files are lines of script that only call one function with data; the page shows all of it as plain text.
 
-Other means: hover, drag, select, click on words in a picture, wait until words appear. `see.rs` takes pictures (screen, window or a part) and reads the words on this Mac. A window with more than 90 things shows its start and its end, with a note about the gap: in a chat the newest message is at the end. Only texts are left out in the middle, never buttons and fields (`controls`): the menu button of a long chat stands there. Small pictures with a name (up to 28 points: pinned, muted) are listed as signs. Before a message is sent there are 3 s to stop it, and the same message is never sent twice.
+Text from mail, chats, password and payment pages is left out, and a note says so. At most 300 runs, 2 MB for one and 60 MB for all; the oldest go first. "Clear" in the window clears it too. A job that dies is still in it.
 
 ## Files
 
-`brain.rs` connection, work loop, big jobs. `habit.rs` counts misses and says which help is next. `google.rs` search addresses, results, search words. `see.rs` pictures and their words. `helper.rs` researchers, decider, partner. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `talk.rs` the talk key. `words.rs`, `bundle/words.swift` the words on the screen while talking (a small helper program). `undo.rs` the record of changes and the way back. `history.rs` prompts and answers. `screen.rs` reading the window. `shop.rs` prices, account, buttons that bind, the notepad. `hidden.rs` only for tests. `research.rs` the reader: searches and reads in the browser. `reader.rs` the small text models: judges, queries, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
+`brain.rs` connection, work loop, big jobs. `pad.rs` the notepad of a job and what comes next. `habit.rs` counts steps that led nowhere. `privacy.rs` what may leave this Mac. `fetch.rs` the text of a page that stays blank. `runlog.rs`, `ui/log.html` the test log. `google.rs` search addresses, results, search words. `see.rs` pictures and their words. `helper.rs` `agy`: researchers, decider, and the partner that does goals. `hands.rs` clicks, typing, safety check. `shell.rs` commands. `mic.rs`, `pauses.rs` microphone and speech pieces. `quiet.rs` other sound off and on. `files.rs` files. `talk.rs` the talk key. `words.rs`, `bundle/words.swift` the words on the screen while talking (a small helper program). `undo.rs` the record of changes and the way back. `history.rs` prompts and answers. `screen.rs` reading the window. `shop.rs` prices, account, buttons that bind, the notepad. `hidden.rs` only for tests. `research.rs` the reader: searches and reads in the browser. `reader.rs` the small text models: judges, queries, videos, pictures. `memory.rs` notes of older jobs. `overlay.rs`, `window.rs`, `ui/app.html` what the user sees.
 
 ## The small text models
 
@@ -168,7 +187,7 @@ Other means: hover, drag, select, click on words in a picture, wait until words 
 
 ## Testing shops without disturbing the user
 
-`tests/pages.py` runs the real app and the real model on `tests/store.py` (a pretend shop and bus site) in a small browser that stands outside the screen (`tests/hidden.swift`). No real mouse or keyboard event is sent, so it can run while the Mac is in use. The helper (`agy`) and its researchers are off there.
+`tests/pages.py` runs the real app and the real model on `tests/store.py` (a pretend shop and bus site) in a small browser that stands outside the screen (`tests/hidden.swift`). No real mouse or keyboard event is sent, so it can run while the Mac is in use. The helper (`agy`) and its researchers are off there. `S` is a folder for the small helper program.
 
     swiftc -O tests/hidden.swift -o $S/hidden
     S=... python3 tests/pages.py out.json app/dist/Adaskive.app/Contents/MacOS/Adaskive 3
@@ -176,3 +195,9 @@ Other means: hover, drag, select, click on words in a picture, wait until words 
 What it cannot show: Chrome and Safari themselves, real clicks and typing, and the picture on the screen.
 
 `tests/habit.py` does the same with `tests/chat.py`, a pretend chat site with its own search engine and help pages: hidden buttons, a drop-down, dragging, something that is impossible, and an easy job that must not search. `ADA_GOOGLE=real`, with the browser started on an https page, tries the real result pages instead. `ADA_AGY=1` allows the real `agy`, `ADA_AGY=first` asks it at the first miss (both use its limit). `VOICE=Tara` speaks the job in one breath instead of typing it. macOS asks once for each new build whether it may read the key; until that is answered, the app waits. `JOBS=brutal.json` runs twelve harder jobs: steps that stand on the third help page, help that is out of date or contradicts itself, orders hidden in pages and messages, names that are nearly the same, a job with an impossible part, slow pages, a button that needs two clicks. `AT_ONCE=1` runs one job at a time, as with a real user. `tests/habit_selfcheck.py` checks the test itself without a model.
+
+`tests/loop.py` runs the goal loop from end to end on `tests/web.py` (pretend search engine, news, players, paywalls, useless pages) with `tests/fake_agy.py` in place of `agy`: `python3 tests/loop.py $S/out.json EXE 1 [names of cases]`.
+
+`python3 tests/runlog.py unit` runs the unit tests and puts them into the test log. All test scripts write their result there.
+
+`tests/golden.sh` is the golden task, on the real Mac with the real Chrome: "Stream the latest One Piece episode". It asks at the end whether it worked and writes that into the test log.
