@@ -233,7 +233,7 @@ h3{font-size:17px;line-height:26px;font-weight:700;overflow-wrap:anywhere}
 .log-tl{list-style:none;display:flex;flex-direction:column;min-width:0}
 .log-tl li{display:grid;grid-template-columns:46px 78px minmax(0,1fr);gap:8px;padding:7px 0;border-top:1px solid var(--hairline);font-size:12px;word-break:break-word}
 .log-tl time{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
-.log-kind{font-weight:600;font-size:11.5px}.log-kind.box_start{color:#c084fc}.log-kind.box_fetch,.log-kind.page{color:var(--link)}.log-kind.box_worker{color:#f87171}.log-kind.box_route,.log-kind.end,.log-kind.answer,.log-kind.grammar_hit{color:var(--ok)}.log-kind.box_tiebreak,.log-kind.miss,.log-kind.local_try{color:var(--warn)}.log-kind.crop_diff,.log-kind.next{color:var(--working)}.log-kind.agy{color:#b594e6}.log-kind.line,.log-kind.now{color:var(--muted);font-weight:400}
+.log-kind{font-weight:600;font-size:11.5px}.log-kind.box_start{color:#c084fc}.log-kind.box_fetch,.log-kind.page{color:var(--link)}.log-kind.box_worker{color:#f87171}.log-kind.box_route,.log-kind.end,.log-kind.answer,.log-kind.grammar_hit{color:var(--ok)}.log-kind.box_tiebreak,.log-kind.miss,.log-kind.local_try,.log-kind.fallback{color:var(--warn)}.log-kind.crop_diff,.log-kind.next{color:var(--working)}.log-kind.agy{color:#b594e6}.log-kind.line,.log-kind.now{color:var(--muted);font-weight:400}
 .log-fold summary{cursor:pointer;color:var(--muted);font-size:12px;user-select:none}
 .log-fold pre{white-space:pre-wrap;word-break:break-word;font:11.5px/1.45 ui-monospace,Menlo,monospace;background:var(--sidebar);border-radius:8px;padding:10px;margin-top:6px;max-height:300px;overflow:auto}
 .log-chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer}
@@ -418,7 +418,7 @@ function sidebar() {
         el('span.mark', null, i < step ? icon('check', 14, 'ok') : dot(i === step ? 'link' : '')), name)),
     ]);
     paint($('sList'), ['none'], () => []);
-    paint($('sFoot'), ['steps', st.version], () => el('small.muted', { style: 'font-size:11.5px;padding:0 4px;display:block' }, `Keys and settings stay on this Mac. · V${st.version || '10.10.2'}`));
+    paint($('sFoot'), ['steps', st.version], () => el('small.muted', { style: 'font-size:11.5px;padding:0 4px;display:block' }, `Keys and settings stay on this Mac. · V${st.version || '10.10.4'}`));
     return;
   }
   paint($('sTop'), ['search'], () => el('label.search', null, icon('search'), el('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search history', f: 'search', value: query, autocomplete: 'off', oninput: e => { query = e.target.value; histList(); } })));
@@ -432,7 +432,7 @@ function sidebar() {
       nav('What it can do', 'grid', 'can'), nav('Memory', 'book', 'memory'), nav('Logs', 'logs', 'logs'), nav('Settings', 'gear', 'settings'),
       el('button.item', { type: 'button', f: 'Usage limits', onclick: openUsage }, icon('usage'), el('span', null, 'Usage limits'), el('span.meter', null, el('i', { style: `width:${used}%` }))),
       el('button.item', { type: 'button', f: 'Quit', onclick: askQuit }, icon('power'), el('span', null, 'Quit')),
-      el('small.muted', { style: 'font-size:11px;padding:4px 10px 0;display:block' }, `Adaskive V${st.version || '10.10.2'}`),
+      el('small.muted', { style: 'font-size:11px;padding:4px 10px 0;display:block' }, `Adaskive V${st.version || '10.10.4'}`),
     ];
   });
 }
@@ -453,7 +453,7 @@ function histList() {
         name, name === 'Older' && el('span.n', null, String(items.length)), icon('down')));
       if (fold[name]) continue;
       if (running) out.push(el('button.item.run' + (view.v === 'job' ? '.on' : ''), { type: 'button', f: 'job', onclick: () => go('job') },
-        dot('working'), el('span.cut', null, run), icon('spin', 13, 'spin'), el('small', { style: 'color:var(--working)' }, 'Working')));
+        dot(String(run).startsWith('Fallback:') ? 'warn' : 'working'), el('span.cut', null, run), icon('spin', 13, 'spin'), el('small', { style: String(run).startsWith('Fallback:') ? 'color:var(--warn)' : 'color:var(--working)' }, String(run).startsWith('Fallback:') ? 'Fallback' : 'Working')));
       if (!items.length && !running) out.push(el('div.more', null, 'Nothing yet'));
       const limit = shown[name] || 25;
       for (const h of items.slice(0, limit)) {
@@ -712,7 +712,7 @@ function logsView() {
   const q = logQ.trim().toLowerCase();
   const filtered = logRuns.filter(r => (!logKind || r.kind === logKind) && (!logRes || logMark(r) === logRes) && (!q || JSON.stringify([r.asked, r.name, r.why, r.version, r.commit]).toLowerCase().includes(q)));
   const cur = filtered.find(r => r.id === logSel) || logRuns.find(r => r.id === logSel) || null;
-  const ver = `V${st.version || '10.10.2'}`;
+  const ver = `V${st.version || '10.10.4'}`;
   const runRows = filtered.length ? filtered.map(r => {
     const mk = logMark(r), d = mk === 'pass' ? 'ok' : mk === 'fail' ? 'bad' : 'working';
     const dt = new Date(Number(r.at) || 0).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -721,8 +721,9 @@ function logsView() {
       el('span.dur', null, r.secs !== undefined ? `${r.secs}s` : ''),
       el('small', null, `${dt} · ${r.kind || ''}${r.version ? ` · V${r.version}` : ''}`));
   }) : [el('div.more', null, logRuns.length ? 'No matching runs' : 'No logs yet')];
-  const tlNames = { goals: 'Goals', queries: 'Queries', page: 'Page', next: 'Next', step: 'Step', miss: 'Failed', judge: 'Check', agy: 'agy', answer: 'Answer', line: '', now: 'Now', facts: 'Known', note: 'Note', end: 'End', test: 'Test', grammar_hit: 'Grammar', local_try: 'Try First', crop_diff: 'Crop Diff', box_start: 'Box Start', box_fetch: 'Box Fetch', box_worker: 'Box Worker', box_route: 'Box Route', box_tiebreak: 'Tie-break' };
+  const tlNames = { goals: 'Goals', queries: 'Queries', page: 'Page', next: 'Next', step: 'Step', miss: 'Failed', judge: 'Check', agy: 'agy', answer: 'Answer', line: '', now: 'Now', facts: 'Known', note: 'Note', end: 'End', test: 'Test', grammar_hit: 'Grammar', local_try: 'Try First', crop_diff: 'Crop Diff', fallback: 'Fallback', box_start: 'Box Start', box_fetch: 'Box Fetch', box_worker: 'Box Worker', box_route: 'Box Route', box_tiebreak: 'Tie-break' };
   const evText = e => {
+    if (e.e === 'fallback') return `-> ${e.to || e.why || 'fallback'}`;
     if (e.e === 'grammar_hit') return `${e.cmd || ''} (${e.ms ?? 0} ms) — ${e.text || ''}`;
     if (e.e === 'local_try') return `${e.reason || 'try locally before search'}${e.app ? ` [${e.app}]` : ''}`;
     if (e.e === 'crop_diff') return `${e.what || ''}: ${e.changed_px ?? 0} px (${((e.ratio ?? 0) * 100).toFixed(2)}%) -> ${e.ok ? 'changed' : 'unchanged'}`;

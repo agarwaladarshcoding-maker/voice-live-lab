@@ -87,7 +87,7 @@ pub fn show_at(place: &'static str) { let open = !WIN.get().1.is_null(); if !ope
 pub fn now(u: &Ui) {
     let trouble = |t| *TROUBLE.lock().unwrap() = t;
     NOW.with_borrow_mut(|n| { let mut set = |s, t: &str| { n.0 = s; n.1 = t.lines().next().unwrap_or("").into() }; match u {
-        Ui::Starting => { set("listening", "Okay, starting"); n.2.clear() } Ui::Ready | Ui::Listening => { set("listening", "Listening"); trouble(None) } Ui::Working(s) => set("working", s), Ui::Ask(q, ..) => set("asking", q), Ui::Words(w) => n.2 = w.clone(), Ui::Level(_) | Ui::Ring(_) => {}
+        Ui::Starting => { set("listening", "Okay, starting"); n.2.clear() } Ui::Ready | Ui::Listening => { set("listening", "Listening"); trouble(None) } Ui::Working(s) => set("working", s), Ui::Fallback(s) => set("working", &format!("Fallback: {s}")), Ui::Ask(q, ..) => set("asking", q), Ui::Words(w) => n.2 = w.clone(), Ui::Level(_) | Ui::Ring(_) => {}
         Ui::Problem(s, f) => { set("idle", s); match f { Fix::Key => trouble(Some(("key", None))), Fix::Wait(s) => trouble(Some(("limit", Some(Instant::now() + Duration::from_secs(*s))))), Fix::Helper => trouble(Some(("helper", None))), _ => {} } }
         Ui::Hint(_) | Ui::Answer(_) | Ui::Again(..) | Ui::Done(..) | Ui::Undone(_) | Ui::Stopped => set("idle", "") } });
     if WIN.get().1.is_null() || matches!(u, Ui::Level(_) | Ui::Ring(_)) { return }

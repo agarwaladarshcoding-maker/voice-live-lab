@@ -2,7 +2,7 @@
 //! Every address, also one that a page sends on to, is looked up first and refused when it leads into this Mac or its network; curl then may only go to exactly the address that was checked.
 use std::{io::Read, net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs}, process::{Command, Stdio}};
 const BIG: u64 = 3_000_000;
-pub const VERSION: &str = "10.10.3";
+pub const VERSION: &str = "10.10.4";
 pub const TIER1_TIMEOUT_SECS: &str = "2.5";
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const SKIP_EXTS: &[&str] = &[

@@ -8,7 +8,7 @@ use std::{collections::VecDeque, net::TcpStream, sync::{atomic::{AtomicBool, Ord
 use tungstenite::{client::IntoClientRequest, stream::MaybeTlsStream, Message, WebSocket};
 
 const HOST: &str = "generativelanguage.googleapis.com";
-pub const VERSION: &str = "10.10.3";
+pub const VERSION: &str = "10.10.4";
 const FRAME: usize = 320; // 20 ms
 const KEEP: Duration = Duration::from_secs(600); // stay connected this long after the last use
 const NOT_SET_UP: &str = "Not set up. Set it up first";
@@ -320,7 +320,7 @@ impl Brain {
         if !self.job { return } // idle: say nothing
         // The job is not lost with the connection: it waits and goes on with all that it knows.
         if self.resume_at.is_some() { return } if !self.more_speech() && !self.heard.trim().is_empty() && self.revived < 4 && !stopped() {
-            self.revived += 1; self.resume_at = Some(Instant::now() + Duration::from_secs(if limit { 20 } else { 1 })); self.calls.clear(); self.writing = None; ui(Ui::Ring(None)); ui(Ui::Working(if limit { "Free limit reached, going on in 20 s" } else { "Connecting again" }.into())); return
+            self.revived += 1; self.resume_at = Some(Instant::now() + Duration::from_secs(if limit { 20 } else { 1 })); self.calls.clear(); self.writing = None; ui(Ui::Ring(None)); ui(Ui::Working(if limit { "Free limit reached, going on in 20 s" } else { "Connecting again" }.into())); ui(Ui::Fallback(if limit { "Free limit wait" } else { "Reconnecting" }.into())); return
         }
         let why = if limit { "free limit reached" } else { "connection lost" }; self.record(why); self.over(why, false); self.heard.clear(); self.end_job();
         ui(Ui::Problem(if limit { LIMIT } else { "Connection lost\nPlease say it again" }.into(), if limit { Fix::Wait(20) } else { Fix::No }));
@@ -559,7 +559,7 @@ impl Brain {
         let m: Value = serde_json::from_str(&t).unwrap_or_default();
         if std::env::var_os("ADA_EVENTS").is_some() { let c = &m["serverContent"]; let kinds: Vec<&str> = [(!c["modelTurn"].is_null(), "speech"), (c["generationComplete"] == true, "GENERATED"), (c["turnComplete"] == true, "TURN"), (c["interrupted"] == true, "interrupted"), (!m["toolCall"].is_null(), "tool")].iter().filter(|k| k.0).map(|k| k.1).collect(); if !kinds.is_empty() { self.log(&format!("  event {}", kinds.join("+"))) } }
         if let Some(n) = m["usageMetadata"]["promptTokenCount"].as_u64() { self.tokens += n; USED.lock().unwrap().push_back((Instant::now(), n)); if std::env::var_os("ADA_EVENTS").is_some() { self.log(&format!("  {n} tokens {}", m["usageMetadata"]["promptTokensDetails"])) } }
-        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() { self.heard += t; self.heard.push(' '); self.log(&format!("heard: {t}")); quiet::heard(&self.heard); if !words::live() { ui(Ui::Words(words::tail(&self.heard))) } }
+        if let Some(t) = m["serverContent"]["inputTranscription"]["text"].as_str() { words::append_transcript(&mut self.heard, t); self.log(&format!("heard: {t}")); quiet::heard(&self.heard); if !words::live() || !self.in_piece { ui(Ui::Words(words::tail(&self.heard))) } }
         for c in m["toolCall"]["functionCalls"].as_array().into_iter().flatten() {
             self.send(json!({"toolResponse": {"functionResponses": [{"id": c["id"], "name": c["name"], "response": {"result": "ok"}, "scheduling": "SILENT"}]}})); // SILENT: anything else makes it repeat itself
             self.calls.push(c.clone());
@@ -959,7 +959,7 @@ impl Brain {
         true
     }
     // ---- agy does a goal ----
-    fn drive(&mut self) { self.sent_screen.clear(); let was = self.done.len(); self.drive = Some(Drive { turns: 0, lost: 0, odd: 0, told: false, advice: false, had: was }); let s = self.look(); self.log("agy does this goal"); self.ask_agy("", s) }
+    fn drive(&mut self) { self.sent_screen.clear(); let was = self.done.len(); self.drive = Some(Drive { turns: 0, lost: 0, odd: 0, told: false, advice: false, had: was }); let s = self.look(); self.log("agy does this goal"); ui(Ui::Fallback("agy helper".into())); self.ask_agy("", s) }
     /// The pad and, when it may be seen, the screen go to agy. `note`: what the last steps brought.
     fn ask_agy(&mut self, note: &str, scr: String) {
         if stopped() || !self.job { return } if !self.can().any { return self.agy_failed("the time for this job is used up") } if !self.can().agy { return self.agy_failed("agy’s limit is used up") }

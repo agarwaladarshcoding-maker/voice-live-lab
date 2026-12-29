@@ -41,7 +41,7 @@ ol{list-style:none;margin-top:6px}
 ol>li{display:grid;grid-template-columns:58px 98px 1fr;gap:10px;padding:7px 0;border-top:1px solid var(--hairline);overflow-wrap:anywhere}
 ol time{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
 .kind{font-weight:600;font-size:12.5px}
-.kind.page{color:var(--link)}.kind.next{color:var(--working)}.kind.step{color:var(--text)}.kind.miss,.kind.local_try{color:var(--warn)}.kind.agy{color:#b594e6}.kind.end,.kind.answer,.kind.box_route,.kind.grammar_hit{color:var(--ok)}.kind.crop_diff{color:var(--working)}.kind.box_start{color:#c084fc}.kind.box_fetch{color:var(--link)}.kind.box_worker{color:#f87171}.kind.box_tiebreak{color:var(--warn)}.kind.line{color:var(--muted);font-weight:400}
+.kind.page{color:var(--link)}.kind.next{color:var(--working)}.kind.step{color:var(--text)}.kind.miss,.kind.local_try,.kind.fallback{color:var(--warn)}.kind.agy{color:#b594e6}.kind.end,.kind.answer,.kind.box_route,.kind.grammar_hit{color:var(--ok)}.kind.crop_diff{color:var(--working)}.kind.box_start{color:#c084fc}.kind.box_fetch{color:var(--link)}.kind.box_worker{color:#f87171}.kind.box_tiebreak{color:var(--warn)}.kind.line{color:var(--muted);font-weight:400}
 .body{white-space:pre-wrap;min-width:0}
 details{margin-top:4px}summary{cursor:pointer;color:var(--muted)}
 details pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.5 ui-monospace,Menlo,monospace;background:var(--surface);border-radius:8px;padding:12px;margin-top:6px;max-height:420px;overflow:auto}
@@ -228,7 +228,7 @@ const names = {
   facts: "Known", note: "Note", end: "End", test: "Test",
   box_start: "Box Start", box_fetch: "Box Fetch", box_worker: "Box Worker",
   box_route: "Box Route", box_tiebreak: "Tie-break",
-  grammar_hit: "Grammar", local_try: "Try First", crop_diff: "Crop Diff",
+  grammar_hit: "Grammar", local_try: "Try First", crop_diff: "Crop Diff", fallback: "Fallback",
 };
 function body(e) {
   const b = el("div", "body");
@@ -238,6 +238,7 @@ function body(e) {
   else if (e.e === "grammar_hit") b.textContent = (e.cmd || "") + " (" + (e.ms ?? 0) + " ms) — " + (e.text || "");
   else if (e.e === "local_try") b.textContent = (e.reason || "try locally first") + (e.app ? " [" + e.app + "]" : "");
   else if (e.e === "crop_diff") b.textContent = (e.what || "") + ": " + (e.changed_px ?? 0) + " px -> " + (e.ok ? "changed" : "unchanged");
+  else if (e.e === "fallback") b.textContent = "-> " + (e.to || e.why || "fallback");
   else if (e.e === "page") { b.append(el("span", e.counted ? "pass" : "fail", e.counted ? "Counted" : "Not counted: " + e.why), el("div", "", e.title), el("div", "small", e.url)); if (e.text) b.append(fold("Text of the page", e.text)); }
   else if (e.e === "box_start") b.textContent = "Box " + e.box + " (pages " + e.range + ") · mode=" + e.mode + (e.query ? " · query=" + e.query : "");
   else if (e.e === "box_fetch") b.textContent = "[B" + e.box + " #" + e.rank + " T" + e.tier + "] " + e.host + " -> " + e.status + " (" + (e.chars ?? 0) + " chars, " + (e.ms ?? 0) + " ms) -> " + e.next + (e.why ? " (" + e.why + ")" : "");

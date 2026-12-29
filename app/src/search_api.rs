@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const VERSION: &str = "10.10.3";
+pub const VERSION: &str = "10.10.4";
 const MAX_BODY: u64 = 2_000_000;
 const CONNECT_TIMEOUT_SECS: &str = "3";
 const MAX_TIMEOUT_SECS: &str = "8";
@@ -459,6 +459,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                         let hits = parse_brave(&val, cfg.allow_loopback, limit);
                         if !hits.is_empty() {
                             trail.push("brave:ok".into());
+                            if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Brave Search".into())); }
                             return finish_ok("brave", hits, trail, started);
                         }
                         clean_empty_provider.get_or_insert("brave");
@@ -505,6 +506,7 @@ fn search_with_cfg(query: &str, max_results: usize, cfg: &SearchCfg<'_>) -> (Res
                         let hits = parse_gemini(&val, cfg.allow_loopback, limit);
                         if !hits.is_empty() {
                             trail.push(format!("{model}:ok"));
+                            if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback(format!("Gemini search ({model})"))); }
                             return finish_ok(model, hits, trail, started);
                         }
                         clean_empty_provider.get_or_insert(model);

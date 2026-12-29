@@ -3,7 +3,7 @@
 //! the voice itself, when somebody talks at once; so until then no room counts as louder than 250. The built-in microphone is empty for 0.16 s at its start;
 //! that is no quiet room, so in the first 0.5 s the measuring starts anew after a nearly empty piece and the three behind it, which only get louder.
 use std::collections::VecDeque;
-const PAUSE: u32 = 10; // 200 ms of quiet ends a piece (20 ms frames)
+const PAUSE: u32 = 12; // 240 ms of quiet ends a piece (20 ms frames), gentler so long words aren't clipped
 const START: u32 = 2; // a click is not speech
 #[derive(Default)] pub struct Pauses { last: VecDeque<f32>, pub speaking: bool, quiet: u32, loud: u32, heard: u32, rise: u32,
     /// Long speech without a pause is cut too, in the short dip between two words, so that work starts while the user talks on. Whether the last end was such a cut.
@@ -19,7 +19,8 @@ impl Pauses {
         else if self.quiet >= PAUSE { self.speaking = false; self.torn = false; self.loud = 0; return Now::Ends }
         else if self.eager {
             self.long += 1; if rms < self.voice * 0.35 { self.dip += 1 } else { self.dip = 0; self.voice += (rms - self.voice) * 0.05 }
-            if self.long >= 60 && self.dip >= match self.long { 0..=89 => 4, 90..=139 => 3, _ => 2 } { self.speaking = false; self.torn = true; self.loud = 0; return Now::Ends }
+            // Wait at least 2.0 s and require an 80-120 ms quiet dip so plosives inside long words never slice them.
+            if self.long >= 100 && self.dip >= match self.long { 0..=149 => 6, 150..=219 => 5, _ => 4 } { self.speaking = false; self.torn = true; self.loud = 0; return Now::Ends }
         }
         Now::Same
     }
@@ -35,9 +36,11 @@ mod tests { use super::*;
     fn pieces(x: &[u16], gain: f32) -> usize { let mut p = Pauses::default(); x.iter().filter(|v| p.hear(**v as f32 * gain) == Now::Starts).count() }
     fn all(x: &[u16]) -> Pauses { let mut p = Pauses::default(); for v in x { p.hear(*v as f32); } p }
     #[test] fn long_speech_is_cut_between_words() {
-        let word = |n: usize, gap: usize| [vec![2000u16; n], vec![300; gap]].concat(); let x: Vec<u16> = [vec![200; 20], word(20, 4).repeat(12)].concat();
+        let word = |n: usize, gap: usize| [vec![2000u16; n], vec![300; gap]].concat(); let x: Vec<u16> = [vec![200; 20], word(20, 6).repeat(12)].concat();
         let ends = |eager: bool| { let mut p = Pauses { eager, ..Pauses::default() }; x.iter().enumerate().filter(|(_, v)| p.hear(**v as f32) == Now::Ends).map(|(i, _)| i).collect::<Vec<_>>() };
-        assert!(ends(false).is_empty()); let e = ends(true); assert!(e.len() >= 3 && e[0] > 80 && e[0] < 100, "{e:?}"); // the first cut comes after 1.2 s of speech, never sooner
+        assert!(ends(false).is_empty()); let e = ends(true); assert!(e.len() >= 2 && e[0] >= 120 && e[0] < 160, "{e:?}"); // the first cut comes after 2.0 s of speech, never inside a 40-80 ms plosive dip
+        let short_dip: Vec<u16> = [vec![200; 20], word(20, 3).repeat(6)].concat();
+        let mut pe = Pauses { eager: true, ..Pauses::default() }; assert!(short_dip.iter().all(|v| pe.hear(*v as f32) != Now::Ends)); // 60 ms dip never slices a word
         let mut p = Pauses { eager: true, ..Pauses::default() }; assert!([2000; 140].iter().all(|v| p.hear(*v as f32) != Now::Ends)); // never inside a word
     }
     #[test] fn words_said_at_once_count() {

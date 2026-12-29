@@ -76,6 +76,9 @@ struct Panel {
     gen: u64,
     mode: Mode,
     words: String,
+    fallback: String,
+    status_text: String,
+    spinner_layer: Id,
     cap_layer: Id,
     cap_rect: NSRect,
     countdown_layer: Id,
@@ -321,11 +324,75 @@ unsafe fn draw_sign(p: &mut Panel, parent: Id, x: f64, y: f64, kind: &str) {
     }
 }
 
+/// Pure color selector for the top-right circular working ring (amber when a fallback is active).
+fn spinner_color(has_fallback: bool) -> u32 { if has_fallback { WARN } else { WORKING } }
+/// Formats the secondary pill line when a fallback is active.
+fn fallback_sub(reason: &str) -> String { format!("Fallback: {}", reason.trim()) }
+
+/// Lightweight GPU-composited circular spinner ring orbiting the top-right 26x26 Stop button (0% CPU when idle).
+unsafe fn draw_spinner(p: &mut Panel, x: f64, y: f64, size: f64, hex: u32, reduced: bool) {
+    let container = layer(class!(CALayer), p.content, r(x, y, size, size), 0.0);
+    let pad = 1.5;
+    let d = size - pad * 2.0;
+    let cx = size / 2.0;
+    let cy = size / 2.0;
+    let rad = d / 2.0;
+    // Full faint track ring.
+    let track = CGPathCreateMutable();
+    let k = 0.5522847498 * rad;
+    CGPathMoveToPoint(track, ptr::null(), cx, cy - rad);
+    CGPathAddCurveToPoint(track, ptr::null(), cx + k, cy - rad, cx + rad, cy - k, cx + rad, cy);
+    CGPathAddCurveToPoint(track, ptr::null(), cx + rad, cy + k, cx + k, cy + rad, cx, cy + rad);
+    CGPathAddCurveToPoint(track, ptr::null(), cx - k, cy + rad, cx - rad, cy + k, cx - rad, cy);
+    CGPathAddCurveToPoint(track, ptr::null(), cx - rad, cy - k, cx - k, cy - rad, cx, cy - rad);
+    CGPathCloseSubpath(track);
+    let tl = layer(class!(CAShapeLayer), container, r(0.0, 0.0, size, size), 0.0);
+    let _: () = msg_send![tl, setPath: track as *const CgPath];
+    ffi::CFRelease(track);
+    set(tl, "fillColor", NIL);
+    set(tl, "strokeColor", color(hex, 0.22));
+    set(tl, "lineWidth", num(2.0));
+    // Active rotating arc (28% of circumference).
+    let arc_path = CGPathCreateMutable();
+    CGPathMoveToPoint(arc_path, ptr::null(), cx, cy - rad);
+    CGPathAddCurveToPoint(arc_path, ptr::null(), cx + k, cy - rad, cx + rad, cy - k, cx + rad, cy);
+    CGPathAddCurveToPoint(arc_path, ptr::null(), cx + rad, cy + k, cx + k, cy + rad, cx, cy + rad);
+    let al = layer(class!(CAShapeLayer), container, r(0.0, 0.0, size, size), 0.0);
+    let _: () = msg_send![al, setPath: arc_path as *const CgPath];
+    ffi::CFRelease(arc_path);
+    set(al, "fillColor", NIL);
+    set(al, "strokeColor", color(hex, 1.0));
+    set(al, "lineWidth", num(2.0));
+    let cap = NSString::from_str("round");
+    let _: () = msg_send![al, setLineCap: &*cap];
+    set(al, "strokeStart", num(0.0));
+    set(al, "strokeEnd", num(0.65));
+    if !reduced {
+        let kp = NSString::from_str("transform.rotation.z");
+        let anim: Id = msg_send![class!(CABasicAnimation), animationWithKeyPath: &*kp];
+        set(anim, "fromValue", num(0.0));
+        set(anim, "toValue", num(std::f64::consts::TAU));
+        set(anim, "duration", num(0.95));
+        let rep: f32 = f32::INFINITY;
+        let _: () = msg_send![anim, setRepeatCount: rep];
+        let timing_name = NSString::from_str("linear");
+        let timing: Id = msg_send![class!(CAMediaTimingFunction), functionWithName: &*timing_name];
+        let _: () = msg_send![anim, setTimingFunction: timing];
+        let _: () = msg_send![anim, setRemovedOnCompletion: false];
+        let key = NSString::from_str("spin");
+        let _: () = msg_send![container, addAnimation: anim, forKey: &*key];
+    }
+    p.spinner_layer = container;
+}
+
 /// 26x26 Stop button (raised circle + 12x12 X).
 unsafe fn stop_button(p: &mut Panel, shell_x: f64, shell_y: f64, x: f64, y: f64, act: Act) {
     let b = layer(class!(CALayer), p.content, r(x, y, 26.0, 26.0), 13.0);
     set(b, "backgroundColor", color(RAISED, 1.0));
     shape(b, 0.0, 0.0, 10.0, 10.0, "M 0 0 L 6 6 M 6 0 L 0 6", Some((TEXT, 2.0)), None);
+    if p.mode == Mode::Working {
+        draw_spinner(p, x - 3.0, y - 3.0, 32.0, spinner_color(!p.fallback.is_empty()), reduce_motion());
+    }
     p.hits.push((r(shell_x + x - 3.0, shell_y + y - 3.0, 32.0, 32.0), act));
 }
 
@@ -358,6 +425,7 @@ unsafe fn set_shell(p: &Panel, w: f64, h: f64, border_hex: u32, border_w: f64) -
 }
 
 unsafe fn update_caption(p: &mut Panel) {
+    if p.mode == Mode::Working && !p.fallback.is_empty() { return }
     if !p.cap_layer.is_null() {
         let _: () = msg_send![p.cap_layer, removeFromSuperlayer];
         p.cap_layer = NIL;
@@ -659,7 +727,7 @@ pub fn setup(tx: Sender<Cmd>) {
         let rv: Id = msg_send![ring, contentView];
         let _: () = msg_send![rv, setWantsLayer: true];
         let (font_desc, cg_font) = load_font_data();
-        P.set(Some(Panel { win, ring, shell, content, bars: vec![], hits: vec![], tx, x: pl.x, top: pl.top, scale: pl.scale, primary_h: pl.primary_h, gen: 0, mode: Mode::None, words: String::new(), cap_layer: NIL, cap_rect: r(0.0, 0.0, 0.0, 0.0), countdown_layer: NIL, font_desc, cg_font }));
+        P.set(Some(Panel { win, ring, shell, content, bars: vec![], hits: vec![], tx, x: pl.x, top: pl.top, scale: pl.scale, primary_h: pl.primary_h, gen: 0, mode: Mode::None, words: String::new(), fallback: String::new(), status_text: String::new(), spinner_layer: NIL, cap_layer: NIL, cap_rect: r(0.0, 0.0, 0.0, 0.0), countdown_layer: NIL, font_desc, cg_font }));
     }
 }
 
@@ -679,7 +747,8 @@ unsafe fn draw_pill(p: &mut Panel, sign: &str, title: &str, sub: &str, width_hin
     if two {
         text(p, p.content, title, r(text_x, 10.0, text_w, 18.0), 13.0, 600, TEXT, false, false);
         p.cap_rect = r(text_x, 29.0, text_w, 16.0);
-        p.cap_layer = text(p, p.content, sub, p.cap_rect, 11.5, 400, MUTED, false, false);
+        let sub_color = if p.mode == Mode::Working && !p.fallback.is_empty() && sub.starts_with("Fallback:") { WARN } else { MUTED };
+        p.cap_layer = text(p, p.content, sub, p.cap_rect, 11.5, if sub_color == WARN { 500 } else { 400 }, sub_color, false, false);
     } else {
         p.cap_rect = r(text_x, 13.0, text_w, 19.0);
         let l = text(p, p.content, title, p.cap_rect, 13.0, 500, TEXT, false, false);
@@ -907,6 +976,28 @@ pub fn show(u: Ui) {
             }
             return;
         }
+        if let Ui::Fallback(reason) = u {
+            let reason = reason.trim().to_string();
+            p.fallback = reason.clone();
+            if p.mode != Mode::Working {
+                return;
+            }
+            let title = if p.status_text.is_empty() { "Working".to_string() } else { p.status_text.clone() };
+            let sub = fallback_sub(&reason);
+            let _: () = msg_send![class!(CATransaction), begin];
+            let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+            set(p.content, "sublayers", NIL);
+            p.hits.clear();
+            p.bars.clear();
+            p.spinner_layer = NIL;
+            let sign = search_sign(&title).unwrap_or("pointer");
+            draw_pill(p, sign, &title, &sub, Some(SMALL_W), (WARN, 1.5), None, Some(Act::Send(Cmd::Stop)));
+            let _: () = msg_send![class!(CATransaction), commit];
+            let _: () = msg_send![p.win, setIgnoresMouseEvents: false];
+            bring_to_front(p.win);
+            *HOT.lock().unwrap() = p.hits.iter().map(|(h, _)| hot_rect(p.x, p.top, p.primary_h, RectF::from_ns(*h))).collect();
+            return;
+        }
         if let Ui::Words(w) = u {
             p.words = w;
             let _: () = msg_send![class!(CATransaction), begin];
@@ -921,16 +1012,19 @@ pub fn show(u: Ui) {
         reposition(p);
 
         let asking = matches!(u, Ui::Ask(..));
-        if matches!(u, Ui::Starting) { p.words.clear(); }
+        if matches!(u, Ui::Starting) { p.words.clear(); p.fallback.clear(); p.status_text.clear(); }
+        if matches!(u, Ui::Done(..) | Ui::Stopped | Ui::Undone(_) | Ui::Answer(_) | Ui::Again(..) | Ui::Problem(..)) { p.fallback.clear(); p.status_text.clear(); }
         p.mode = match &u {
             Ui::Ready | Ui::Listening => Mode::Listening,
             Ui::Working(_) => Mode::Working,
             _ => Mode::Passive,
         };
+        if let Ui::Working(s) = &u { p.status_text = s.clone(); }
         p.gen += 1;
         let g = p.gen;
         p.hits.clear();
         p.bars.clear();
+        p.spinner_layer = NIL;
         p.cap_layer = NIL;
         p.countdown_layer = NIL;
 
@@ -961,18 +1055,22 @@ pub fn show(u: Ui) {
             }
             Ui::Working(s) => {
                 let l = s.to_lowercase();
+                let fb = (!p.fallback.is_empty()).then(|| fallback_sub(&p.fallback));
+                let border = if fb.is_some() { (WARN, 1.5) } else { (ACCENT, 2.0) };
                 if l == "understood" {
-                    let sub = if p.words.is_empty() { "Working on it" } else { &p.words.clone() };
-                    draw_pill(p, "dots", "Understood", sub, Some(SMALL_W), (EDGE, 1.0), None, Some(stop));
+                    let sub = fb.clone().unwrap_or_else(|| if p.words.is_empty() { "Working on it".into() } else { p.words.clone() });
+                    draw_pill(p, "dots", "Understood", &sub, Some(SMALL_W), if fb.is_some() { border } else { (EDGE, 1.0) }, None, Some(stop));
                 } else if l.starts_with("waiting for") {
-                    draw_pill(p, "dots", &s, "", Some(SMALL_W), (ACCENT, 2.0), None, Some(stop));
+                    let sub = fb.unwrap_or_default();
+                    draw_pill(p, "dots", &s, &sub, Some(SMALL_W), border, None, Some(stop));
                 } else if let Some(sign) = search_sign(&s) {
-                    draw_pill(p, sign, &s, "You can go on using your Mac", Some(SMALL_W), (EDGE, 1.0), None, Some(stop));
+                    let sub = fb.unwrap_or_else(|| "You can go on using your Mac".into());
+                    draw_pill(p, sign, &s, &sub, Some(SMALL_W), if border.0 == WARN { border } else { (EDGE, 1.0) }, None, Some(stop));
                 } else if l == "undoing" {
                     draw_pill(p, "dots", "Undoing", "", None, (EDGE, 1.0), None, Some(stop));
                 } else {
-                    let sub = if p.words.is_empty() { String::new() } else { format!("“{}”", p.words) };
-                    draw_pill(p, "pointer", &s, &sub, Some(SMALL_W), (ACCENT, 2.0), None, Some(stop));
+                    let sub = fb.unwrap_or_else(|| if p.words.is_empty() { String::new() } else { format!("“{}”", p.words) });
+                    draw_pill(p, "pointer", &s, &sub, Some(SMALL_W), border, None, Some(stop));
                 }
             }
             Ui::Ask(q, c, risky) => { draw_ask_card(p, &q, &c, risky); }
@@ -1045,7 +1143,7 @@ pub fn show(u: Ui) {
                     }
                 }
             }
-            Ui::Level(_) | Ui::Ring(_) | Ui::Words(_) => {}
+            Ui::Level(_) | Ui::Ring(_) | Ui::Words(_) | Ui::Fallback(_) => {}
         }
         let _: () = msg_send![class!(CATransaction), commit];
         let _: () = msg_send![p.win, setIgnoresMouseEvents: p.hits.is_empty()];
@@ -1077,10 +1175,16 @@ fn fade(g: u64) {
 
 pub fn hide() { hide_if(P.with_borrow(|p| p.as_ref().map_or(0, |p| p.gen))); }
 fn hide_if(g: u64) {
-    P.with_borrow(|p| {
+    P.with_borrow_mut(|p| {
         if let Some(p) = p {
             if p.gen == g {
-                unsafe { let _: () = msg_send![p.win, orderOut: NIL]; }
+                unsafe {
+                    if !p.spinner_layer.is_null() {
+                        let _: () = msg_send![p.spinner_layer, removeAllAnimations];
+                        p.spinner_layer = NIL;
+                    }
+                    let _: () = msg_send![p.win, orderOut: NIL];
+                }
                 HOT.lock().unwrap().clear();
             }
         }
@@ -1122,6 +1226,12 @@ mod tests {
         assert_eq!(search_sign("Researching, 3 of 3 done"), Some("search-3"));
         assert_eq!(search_sign("Making up my mind"), Some("search-3"));
         assert_eq!(search_sign("Opening Mail"), None);
+    }
+    #[test]
+    fn fallback_sub_and_spinner_color() {
+        assert_eq!(spinner_color(false), WORKING);
+        assert_eq!(spinner_color(true), WARN);
+        assert_eq!(fallback_sub("  Headless Chrome  "), "Fallback: Headless Chrome");
     }
     #[test]
     fn audio_bars_centered_bounded_and_match_initial() {

@@ -11,7 +11,7 @@ extern "C" {
 }
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
-pub const VERSION: &str = "10.10.3";
+pub const VERSION: &str = "10.10.4";
 
 const BOX_SIZE: usize = 10;
 const MAX_BOXES: usize = 2;
@@ -919,6 +919,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                         "ms": meta.latency_ms,
                     })));
                     on(Event::Log(format!("  Search API failed ({e}, {} ms); falling back to isolated browser", meta.latency_ms)));
+                    if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Isolated Chrome".into())); }
                 }
             }
         }
@@ -1171,6 +1172,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 }
                 Combined::AllFailed => {
                     on(Event::Log("  All flash-lite workers failed -> passing top passages to Live".into()));
+                    if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Raw passages".into())); }
                     on(Event::Box("box_route", json!({"box": box_num, "decision": "raw_fallback", "reason": "all workers failed, sent passages to Live"})));
                     for p in ready_pages.iter().take(4) {
                         rep.raw.push(format!("From {} ({}{}), look yourself whether it solves this:\n{}", p.title, google::place(&Hit { title: p.title.clone(), url: p.url.clone() }), address_of(&p.url), cut(&p.text, 2200)));
@@ -1206,6 +1208,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                 }
             }
             if !tier2_list.is_empty() {
+                if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Headless Chrome".into())); }
                 let mut t2_pages: Vec<BoxPage> = vec![];
                 let mut windowed_retry: Vec<(usize, Hit, u8)> = vec![];
                 for (rank, hit, depth) in tier2_list.drain(..) {
@@ -1237,6 +1240,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                     }
                 }
                 if t2_pages.is_empty() && !windowed_retry.is_empty() && !off() {
+                    if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Isolated Chrome tab".into())); }
                     if keep.is_none() {
                         match Desk::open_isolated(&windowed_retry[0].1.url, true) {
                             Ok((d, _)) => *keep = Some(d),
@@ -1264,6 +1268,7 @@ fn work(job: &Job, off: &dyn Fn() -> bool, on: &dyn Fn(Event), keep: &mut Option
                                         }
                                     } else if shot_tried < TIER3_LIMIT {
                                         shot_tried += 1;
+                                        if !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback("Screen OCR".into())); }
                                         if let Some(ocr) = tier3_screenshot(desk, &job.want, on) {
                                             if let Some(bp) = accept_local(box_num, 3, false, ms, &hit, rank, ocr, vec![], depth, far, &seen, &job.want, q_text, 60, &mut had, on, &mut rep) {
                                                 rep.good += 1; t2_pages.push(bp);

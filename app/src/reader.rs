@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 use std::{io::Write, process::{Command, Stdio}};
 /// Small models, fastest healthy pool first. Each has its own free limit (500/day for 3.5-flash-lite and 2.5-flash, 20/day for 2.5-flash-lite).
-pub const VERSION: &str = "10.10.3";
+pub const VERSION: &str = "10.10.4";
 const MODELS: [&str; 4] = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
 /// Which model answered, the failover trail, and total wall time.
 #[derive(Debug, Clone, Default)]
@@ -45,6 +45,7 @@ fn ask_from_cancel(hint: usize, body: Value, secs: u32, cancel: Option<&std::syn
         if SPENT.lock().unwrap_or_else(|e| e.into_inner())[i].is_some_and(|u| u > t) { meta.trail.push(format!("{m}:cooldown")); continue }
         let left = secs.saturating_sub(t.elapsed().as_secs() as u32); if left < 2 { break }
         meta.trail.push(m.into()); meta.model = m.into();
+        if offset > 0 && !cfg!(test) && !crate::hidden::on() { crate::ui(crate::Ui::Fallback(format!("Backup {m}"))); }
         let v = match one(m, &body, if offset + 1 < MODELS.len() { left.min((secs / 2).max(4)) } else { left }) { Ok(v) => v, Err(e) => { last = Err(e); continue } }; last = text(&v);
         match spent(&v) { Some(s) => { eprintln!("  {m} is used up or busy for {s} s; asking the next one"); SPENT.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(std::time::Instant::now() + std::time::Duration::from_secs(s)) } None => { meta.latency_ms = t.elapsed().as_millis(); return (last, meta) } }
     }

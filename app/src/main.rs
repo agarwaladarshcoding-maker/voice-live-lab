@@ -5,7 +5,7 @@ use objc2::{class, msg_send, runtime::AnyObject};
 use std::{ffi::c_void, ptr, sync::{atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst}, mpsc::{channel, Sender}, OnceLock}};
 
 #[derive(Clone, Debug)] pub enum Cmd { /** With the number of the press. */ TalkDown(u64), TalkUp, /** This press gets no sound, and why. */ NoSound(u64, String), Audio(Vec<i16>), Stop, Answer(usize), Text(String), Settings, Advice(u64, Option<String>), Written(u64, Option<String>), Thought(u64, Option<String>), Found(u64, Result<String, String>), Finding(u64, usize, Option<String>), Verdict(u64, Option<String>), /** From the reader, with the number of its search. */ Read(u64, research::Event), /** Take the last job back: the button, not the voice. */ Undo }
-#[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), Ask(String, Vec<String>, bool), Answer(String), /** The last answer once more, and how old it is. */ Again(String, String), /** What was done, when that is worth saying, and whether to offer Undo. */ Done(String, bool), Undone(String), Stopped, /** A second line says what to do. */ Problem(String, Fix), Level(f32), /** The last words that were understood. */ Words(String), Ring(Option<CGRect>) }
+#[derive(Clone, Debug)] pub enum Ui { Starting, Hint(String), Ready, Listening, Working(String), /** Active fallback notice shown on the pill and spinner (amber). */ Fallback(String), Ask(String, Vec<String>, bool), Answer(String), /** The last answer once more, and how old it is. */ Again(String, String), /** What was done, when that is worth saying, and whether to offer Undo. */ Done(String, bool), Undone(String), Stopped, /** A second line says what to do. */ Problem(String, Fix), Level(f32), /** The last words that were understood. */ Words(String), Ring(Option<CGRect>) }
 
 /// The one button that helps with a problem.
 #[derive(Clone, Copy, Debug, PartialEq)] pub enum Fix { No, Key, /** Seconds until it can go on. */ Wait(u64), Helper, Access }
@@ -32,7 +32,14 @@ pub fn on_main<F: FnOnce() + Send + 'static>(f: F) {
     let b: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f)); unsafe { dispatch_async_f(&raw const _dispatch_main_q, Box::into_raw(b) as _, go) }
 }
 /// For the working thread. While the talk key was pressed and it does not know yet, what it shows is old and would cover "Okay, starting".
-pub fn ui(u: Ui) { if let Ui::Working(s) = &u { runlog::doing(s) } if !talk::unseen() || matches!(u, Ui::Level(_) | Ui::Ring(_)) { ui_now(u) } }
+pub fn ui(u: Ui) {
+    match &u {
+        Ui::Working(s) => runlog::doing(s),
+        Ui::Fallback(s) => runlog::note("fallback", serde_json::json!({"to": s})),
+        _ => {}
+    }
+    if !talk::unseen() || matches!(u, Ui::Level(_) | Ui::Ring(_)) { ui_now(u) }
+}
 pub fn ui_now(u: Ui) { if hidden::on() { if !matches!(u, Ui::Level(_) | Ui::Ring(_)) { eprintln!("UI {u:?}") } return } on_main(move || { let first = matches!(u, Ui::Starting); window::now(&u); overlay::show(u); if first { talk::mark("first sign on the screen") } }) }
 /// A test: nothing goes into the user's log.
 pub fn practice() -> bool { DRY.load(SeqCst) || DEAF.load(SeqCst) }
@@ -104,7 +111,8 @@ fn main() {
 fn demo(d: String) {
     std::thread::spawn(move || {
         let s = |x: &str| x.to_string();
-        ui(match d.as_str() { "ask" => Ui::Ask(s("I found two Rahuls. Which one?"), vec![s("Rahul Sharma: Lunch today at 1"), s("Rahul Verma: Invoice question")], false), "risk" => Ui::Ask(s("Delete “Weekly Digest”?"), vec![s("Don’t delete"), s("Delete")], true), "work" => Ui::Working(s("Opening Rahul’s mail")), "stop" => Ui::Stopped, "start" => Ui::Starting, "ready" => Ui::Ready, "hint" => Ui::Hint(s("Hold right ⌥ to talk")), "answer" => Ui::Answer(s("Your Mac has 412 GB free.")), "done" => Ui::Done(String::new(), false), "undo" => Ui::Done(s("12 files moved\nto Screenshots"), true), "notset" => Ui::Problem(s("Not set up. Set it up first"), Fix::Access), _ => Ui::Listening });
+        ui(match d.as_str() { "ask" => Ui::Ask(s("I found two Rahuls. Which one?"), vec![s("Rahul Sharma: Lunch today at 1"), s("Rahul Verma: Invoice question")], false), "risk" => Ui::Ask(s("Delete “Weekly Digest”?"), vec![s("Don’t delete"), s("Delete")], true), "work" => Ui::Working(s("Opening Rahul’s mail")), "fallback" => Ui::Working(s("Searching the web")), "stop" => Ui::Stopped, "start" => Ui::Starting, "ready" => Ui::Ready, "hint" => Ui::Hint(s("Hold right ⌥ to talk")), "answer" => Ui::Answer(s("Your Mac has 412 GB free.")), "done" => Ui::Done(String::new(), false), "undo" => Ui::Done(s("12 files moved\nto Screenshots"), true), "notset" => Ui::Problem(s("Not set up. Set it up first"), Fix::Access), _ => Ui::Listening });
+        if d == "fallback" { ui(Ui::Fallback(s("Headless Chrome"))); }
         if ["listen", "work", "done"].contains(&d.as_str()) { ui(Ui::Words(s("find Rahul’s latest mail"))) }
         if d == "listen" { for i in 0..12 { ui(Ui::Level([0.3, 0.8, 0.5, 1.0][i % 4])); std::thread::sleep(std::time::Duration::from_millis(100)) } }
         std::thread::sleep(std::time::Duration::from_secs(2)); std::process::exit(0)
