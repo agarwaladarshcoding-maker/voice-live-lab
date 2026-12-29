@@ -87,17 +87,32 @@ fn curl_args(pin: &str, url: &str, max_time: &str) -> Vec<String> {
         "-A".into(), BROWSER_UA.into(),
         "-H".into(), "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".into(),
         "-H".into(), "Accept-Language: en-US,en;q=0.9".into(),
+        "-H".into(), "Sec-Fetch-Dest: document".into(),
+        "-H".into(), "Sec-Fetch-Mode: navigate".into(),
+        "-H".into(), "Sec-Fetch-Site: none".into(),
+        "-H".into(), "Sec-Fetch-User: ?1".into(),
+        "-H".into(), "Upgrade-Insecure-Requests: 1".into(),
         "--resolve".into(), pin.into(),
-        "-w".into(), "%{stderr}%{http_code}\n%{content_type}\n%{redirect_url}".into(),
+        "-w".into(), "%{stderr}\nADASTATUS:%{http_code}\n%{content_type}\n%{redirect_url}\n".into(),
         "--url".into(), url.into(),
     ]
+}
+fn parse_curl_meta(stderr: &str) -> Option<(u16, String, String)> {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let idx = lines.iter().rposition(|l| l.starts_with("ADASTATUS:"))?;
+    let code_s = lines[idx].strip_prefix("ADASTATUS:")?.trim();
+    let code: u16 = code_s.parse().ok()?;
+    let kind = lines.get(idx + 1).copied().unwrap_or("").trim().to_lowercase();
+    let next = lines.get(idx + 2).copied().unwrap_or("").trim().to_string();
+    Some((code, kind, next))
 }
 fn run_curl(pin: &str, u: &str, max_time: &str) -> Result<(u16, String, String, Vec<u8>), String> {
     // -q: no settings file of the user. No -L: each redirect comes back here and is checked like the first address.
     let args = curl_args(pin, u, max_time);
     let mut p = Command::new("/usr/bin/curl").args(&args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let mut b = vec![]; let _ = p.stdout.take().ok_or("no answer")?.take(BIG).read_to_end(&mut b); let mut e = String::new(); if b.len() as u64 >= BIG { let _ = p.kill(); let _ = p.wait(); return Err("it is too big".into()) } let _ = p.stderr.take().ok_or("no answer")?.read_to_string(&mut e); let _ = p.wait();
-    let l: Vec<&str> = e.lines().collect(); let from = l.iter().position(|x| x.len() == 3 && x.chars().all(|c| c.is_ascii_digit())).ok_or("no answer")?; Ok((l[from].parse().unwrap_or(0), l.get(from + 1).unwrap_or(&"").to_lowercase(), l.get(from + 2).unwrap_or(&"").to_string(), b))
+    let (code, kind, next) = parse_curl_meta(&e).ok_or("no answer")?;
+    Ok((code, kind, next, b))
 }
 fn get(u: &str) -> Result<(u16, String, String, Vec<u8>), String> {
     let (host, port) = target(u).ok_or("it is not a plain public address")?; let ip = checked(&host, port)?; let pin = format!("{host}:{port}:{}", match ip { IpAddr::V6(a) => format!("[{a}]"), a => a.to_string() });
@@ -243,8 +258,19 @@ mod tests { use super::*;
         let args = curl_args("example.com:443:93.184.216.34", "https://example.com/", TIER1_TIMEOUT_SECS);
         assert!(args.iter().any(|a| a == "-A") && args.iter().any(|a| a.contains("Mozilla/5.0")));
         assert!(args.iter().any(|a| a == "--resolve"));
+        assert!(args.iter().any(|a| a == "Sec-Fetch-Mode: navigate"));
+        assert!(args.iter().any(|a| a == "Sec-Fetch-Dest: document"));
         assert!(args.windows(2).any(|w| w == ["--connect-timeout", "2"]));
         assert!(args.windows(2).any(|w| w == ["--max-time", "2.5"]));
+        // Stray 3-digit line before ADASTATUS sentinel must not corrupt status parsing.
+        assert_eq!(
+            parse_curl_meta("curl warning\n404\nADASTATUS:200\ntext/html; charset=utf-8\n\n"),
+            Some((200, "text/html; charset=utf-8".into(), String::new()))
+        );
+        assert_eq!(
+            parse_curl_meta("ADASTATUS:302\n\nhttps://example.com/next\n"),
+            Some((302, String::new(), "https://example.com/next".into()))
+        );
         let (_, x, l) = plain_with_links("<nav><a href='/skip'>Menu</a></nav><main><p>Read <a href='/guide/step-2'>Step Two Guide</a></p></main><footer><a href='/privacy'>Privacy</a></footer>", "https://example.com/guide/step-1");
         assert!(!x.contains("Menu") && !x.contains("Privacy") && x.contains("Step Two Guide"));
         assert_eq!(l, vec![("Step Two Guide".into(), "https://example.com/guide/step-2".into())]);
